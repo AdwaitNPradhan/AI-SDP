@@ -1,6 +1,8 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 05:02 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 05:02
+
+**The governor stopped at 05:02: the usage limit of the account was reached.** The builders use the same account, so they can stop too. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it. Not done tonight: milestone 2 is not on `main` (10 of 23 tasks are on branch `milestone-2`, plus a list of 10 fixes from the early review); the app shell has a spec and part 1 of its plan, no code; the office view has a reviewed spec and no code (branch `office-view` holds `main` plus the milestone 2 commit `ab6e0ca`, ready for the build); no release `.app` was built. To continue: tell the governor session "continue" when the limit is back. Its next steps are in section 4. (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -46,6 +48,7 @@ Last update: 2026-12-24 05:02 (night run, owner away). This file is the morning 
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
 | 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list. A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
 | 05:00 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
+| 05:02 | Usage limit reached. The governor stopped. A plan for the office view and a plan for milestone 3 part 1 were in work and are not finished. |
 
 Sessions that work now:
 
