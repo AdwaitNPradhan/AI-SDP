@@ -7,6 +7,7 @@
 #   FAKE_EXIT      exit code (default 0)
 #   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
 #   FAKE_STDIN_OUT file that collects this run's stdin, then a "---" line
+#   FAKE_RESET_IN  seconds from now that replace __RESET_AT__ in a fixture line (default 3)
 # In a fixture, a line "#stderr <text>" goes to stderr and "#exit <n>" sets the exit code.
 if [ -n "$FAKE_STDIN_OUT" ]; then
   { cat; printf -- '\n---\n'; } >> "$FAKE_STDIN_OUT"
@@ -30,6 +31,9 @@ if [ -n "$fixture" ] && [ -f "$fixture" ]; then
     case "$line" in
       "#stderr "*) printf '%s\n' "${line#\#stderr }" >&2; continue ;;
       "#exit "*) code="${line#\#exit }"; continue ;;
+    esac
+    case "$line" in
+      *__RESET_AT__*) line=$(printf '%s' "$line" | sed "s/__RESET_AT__/$(( $(date +%s) + ${FAKE_RESET_IN:-3} ))/g") ;;
     esac
     printf '%s\n' "$line"
     if [ "${FAKE_DELAY:-0}" != "0" ]; then sleep "$FAKE_DELAY"; fi

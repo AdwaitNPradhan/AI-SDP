@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"s1","model":"claude-haiku-4-5","tools":["Read","Glob","Grep"]}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1798761600,"rateLimitType":"five_hour","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.85,"resetsAt":1798761600,"status":"allowed_warning"},"seven_day":{"utilization":0.4,"resetsAt":1799280000,"status":"allowed"}}},"session_id":"s1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"session_id":"s1"}
+{"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"s1","total_cost_usd":0.18,"usage":{"input_tokens":12000,"output_tokens":400,"cache_read_input_tokens":9000}}

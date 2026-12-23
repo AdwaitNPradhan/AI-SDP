@@ -511,12 +511,7 @@ mod tests {
     fn thread_round_trip() {
         let (_d, s) = studio();
         s.create_project(&acme()).unwrap();
-        let e = ThreadEntry::RunStarted {
-            ts: Utc::now(),
-            run_id: "r1".into(),
-            agent: "a".into(),
-            purpose: RunPurpose::Research { feature: "Login".into() },
-        };
+        let e = ThreadEntry::run_started(Utc::now(), "r1", "a", RunPurpose::Research { feature: "Login".into() });
         s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
         assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), vec![e]);
     }

@@ -113,6 +113,26 @@ async fn live_read_only_run() {
     save(d.path(), "live-text.jsonl");
 }
 
+/// Keeps the raw `system`/`init` and `rate_limit_event` lines of 1 short run in
+/// `target/live-limit.jsonl`, to read the real field names. The file stays out of the repo: it
+/// holds account limits and local paths.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn records_rate_limit_event() {
+    if !live() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let ev = run(spec(d.path(), "Reply with the word ok.", ToolPolicy::ReadOnly, None)).await;
+    assert!(done(&ev).is_some(), "run did not end Done: {:?}", ev.last());
+    let raw = std::fs::read_to_string(d.path().join("runs/live/raw.log")).expect("raw.log");
+    let wanted = |l: &&str| l.contains("\"rate_limit_event\"") || l.contains("\"subtype\":\"init\"");
+    let lines: Vec<&str> = raw.lines().filter(wanted).collect();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/live-limit.jsonl");
+    std::fs::write(&out, lines.join("\n")).unwrap();
+    eprintln!("saved {} lines to {}", lines.len(), out.display());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_schema_run() {

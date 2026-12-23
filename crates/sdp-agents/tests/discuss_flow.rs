@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{Level, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{LimitState, Level, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -401,6 +401,80 @@ async fn settings_and_project_models_apply_in_order() {
     send(&engine, "the plan again");
     eventually(|| ended(&h) == 5).await;
     assert_eq!(models(&h)[3..], ["sonnet", "sonnet"], "project.toml wins for chat and sets the score model");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_entries_carry_level_model_and_usage() {
+    let mut h = Harness::new(&["init-limit.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let thread = h.thread();
+    let started = thread.iter().find_map(|e| match e {
+        ThreadEntry::RunStarted { level, model, chat, .. } => Some((*level, model.clone(), chat.clone())),
+        _ => None,
+    });
+    assert_eq!(started, Some((Some(Level::Balanced), Some("sonnet".to_string()), None)));
+    let (usage, model) = thread
+        .iter()
+        .find_map(|e| match e {
+            ThreadEntry::RunEnded { usage, model, .. } => Some((usage.clone().unwrap(), model.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(model.as_deref(), Some("claude-haiku-4-5"), "the model that the CLI reported");
+    assert_eq!((usage.tokens, usage.cost_usd), (12_400, Some(0.18)), "new input and output; cache reads are not counted");
+    assert!(usage.duration_ms < 20_000);
+    assert_eq!(h.engine.cost_today(SLUG).unwrap(), 0.18, "runs that ended today, over all stages");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn warning_limit_lowers_auto_but_not_the_score() {
+    let mut h = Harness::new(&["init-limit.jsonl", "text.jsonl", "low.jsonl"], &[]);
+    assert_eq!(h.engine.limit(), None);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let limit = h.engine.limit().expect("the engine keeps the latest limit");
+    assert_eq!((limit.status, limit.used_pct), (LimitState::Warning, Some(85)));
+    h.send("@product-manager again").unwrap();
+    h.until_runs_end(1).await;
+    h.send("the plan").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["sonnet", "haiku", "opus"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejected_limit_holds_runs_until_reset() {
+    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let limit = h.engine.limit().unwrap();
+    let reset = limit.resets_at.unwrap();
+    assert_eq!(limit.status, LimitState::Rejected);
+    assert!(reset > chrono::Utc::now(), "the test machine is too slow for this test's 3 s window");
+
+    // New runs wait, in order, and the thread says so.
+    h.send("@product-manager again").unwrap();
+    h.send("@research-synthesist you too").unwrap();
+    assert_eq!(started(&h.thread()).len(), 1, "no new run before the reset");
+    let notes = |h: &Harness| {
+        let held = |e: &ThreadEntry| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("The usage limit is reached."));
+        h.thread().iter().filter(|e| held(e)).count()
+    };
+    assert_eq!(notes(&h), 2);
+
+    h.until_runs_end(2).await;
+    let thread = h.thread();
+    let starts: Vec<_> = thread
+        .iter()
+        .filter_map(|e| match e {
+            ThreadEntry::RunStarted { ts, agent, .. } => Some((*ts, agent.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert!(starts[1].0 >= reset, "{:?} before {reset:?}", starts[1].0);
+    assert_eq!((starts[1].1.as_str(), starts[2].1.as_str()), ("product-manager", "research-synthesist"));
+    assert_ne!(h.engine.limit().map(|l| l.status), Some(LimitState::Rejected), "the limit is over");
 }
 
 #[tokio::test(flavor = "multi_thread")]

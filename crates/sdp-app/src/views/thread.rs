@@ -128,7 +128,7 @@ impl ThreadView {
                 self.push(ThreadItem::Person { ts, author, text, attachments, to_agent }, cx)
             }
             ThreadEntry::System { ts, text } => self.push(ThreadItem::System { ts, text }, cx),
-            ThreadEntry::RunStarted { ts, run_id, agent, purpose } => {
+            ThreadEntry::RunStarted { ts, run_id, agent, purpose, level, model, .. } => {
                 self.live.entry(run_id.clone()).or_default();
                 let run = RunView {
                     run_id,
@@ -138,16 +138,21 @@ impl ThreadView {
                     text: String::new(),
                     structured: None,
                     started: ts,
+                    level,
+                    model,
+                    usage: None,
                 };
                 self.push(ThreadItem::Run(run), cx)
             }
-            ThreadEntry::RunEnded { run_id, status, text, structured, .. } => {
+            ThreadEntry::RunEnded { run_id, status, text, structured, model, usage, .. } => {
                 self.forget_live(&run_id, status, &text);
                 if let Some(i) = self.index_of(&run_id) {
                     if let ThreadItem::Run(r) = &mut self.items[i] {
                         r.state = RunState::Ended(status);
                         r.text = text;
                         r.structured = structured;
+                        r.usage = usage;
+                        r.model = model.or(r.model.take());
                     }
                     self.remeasure(i, cx);
                     self.update_latest_score(cx);
@@ -294,6 +299,12 @@ impl ThreadView {
                 )
             });
 
+        // Level, model, time, tokens and cost of the run, as far as they are known.
+        let parts = crate::state::readout_parts(run.level, run.model.as_deref(), run.usage.as_ref());
+        let readout = (!parts.is_empty()).then(|| {
+            div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(parts.join(" · "))
+        });
+
         let body: AnyElement = match &status {
             CardStatus::Waiting => div().text_sm().text_color(t.mute).child("Waiting to start…").into_any_element(),
             // Plain text while streaming: no Markdown parse on every chunk.
@@ -332,7 +343,7 @@ impl ThreadView {
                 .when(open, |d| d.child(div().text_xs().text_color(t.mute).child(live.tool_names.join(", "))))
         });
 
-        v_flex().w_full().gap_2().child(header).children(tools).child(body).children(cards)
+        v_flex().w_full().gap_2().child(header).children(readout).children(tools).child(body).children(cards)
     }
 
     fn render_score(&self, review: &PlanReview, list_questions: bool, t: Tokens) -> Div {
@@ -453,15 +464,7 @@ mod tests {
                 },
                 cx,
             );
-            v.on_entry(
-                ThreadEntry::RunStarted {
-                    ts: now,
-                    run_id: "r1".into(),
-                    agent: "lead".into(),
-                    purpose: RunPurpose::Score,
-                },
-                cx,
-            );
+            v.on_entry(ThreadEntry::run_started(now, "r1", "lead", RunPurpose::Score), cx);
             v.on_run_event("r1", AgentEvent::Spawned { pid: 1 }, cx);
             v.on_run_event("r1", AgentEvent::Text("thinking".into()), cx);
         });
@@ -473,16 +476,7 @@ mod tests {
         view.update(cx, |v, cx| {
             v.on_run_event("r1", AgentEvent::Done { result: String::new(), structured: None }, cx);
             let structured = Some(serde_json::to_value(&review).unwrap());
-            v.on_entry(
-                ThreadEntry::RunEnded {
-                    ts: now,
-                    run_id: "r1".into(),
-                    status: RunStatus::Done,
-                    text: String::new(),
-                    structured,
-                },
-                cx,
-            );
+            v.on_entry(ThreadEntry::run_ended(now, "r1", RunStatus::Done, "", structured), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |v, _| {

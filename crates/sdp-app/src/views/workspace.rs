@@ -51,6 +51,10 @@ pub struct Workspace {
     /// Why the person unlocks a stage; asked for before Unlock.
     pub unlock_reason: Entity<InputState>,
     pub push_status: Option<String>,
+    /// The latest usage limit that the CLI reported, for the top bar.
+    limit: Option<sdp_core::LimitStatus>,
+    /// The cost of today's runs in the open project; read only while the CLI reports no limit share.
+    today_cost: f64,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -88,6 +92,8 @@ impl Workspace {
                 InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
             }),
             push_status: None,
+            limit: None,
+            today_cost: 0.0,
             focus,
             _subs: vec![sub, cards_sub],
         };
@@ -120,6 +126,9 @@ impl Workspace {
                 });
                 self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
                 self.view = Some(view);
+                if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
+                    self.today_cost = self.engine.cost_today(&slug).unwrap_or(0.0);
+                }
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
@@ -144,6 +153,11 @@ impl Workspace {
         let (slug, stage) = self.selected.as_ref()?;
         let name = self.projects.iter().find(|p| &p.config.slug == slug).map_or(slug.as_str(), |p| &p.config.name);
         Some(format!("{name} · {}", stage.label()))
+    }
+
+    /// The usage note of the top bar, and whether it needs attention.
+    pub fn usage_note(&self) -> Option<(String, bool)> {
+        crate::state::usage_note(self.limit.as_ref(), self.today_cost)
     }
 
     fn is_selected(&self, project: &str, stage: StageKind) -> bool {
@@ -180,6 +194,7 @@ impl Workspace {
                 }
             }
         }
+        self.limit = self.engine.limit();
         if reload {
             self.reload();
         }

@@ -93,16 +93,23 @@ impl Render for AppRoot {
         #[cfg(feature = "dev-seed")]
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
-        let (title, body) = match &self.screen {
-            Screen::Setup(v) => (None, v.clone().into_any_element()),
-            Screen::Work(v) => (v.read(cx).title(), v.clone().into_any_element()),
+        let (title, usage, body) = match &self.screen {
+            Screen::Setup(v) => (None, None, v.clone().into_any_element()),
+            Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
         };
+        let usage = usage.map(|(text, warn)| {
+            let color = if warn { t.warn } else { t.mute };
+            div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
+        });
         let bar = TitleBar::new().h(px(48.)).child(
             h_flex()
+                .flex_1()
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
-                .children(title.map(|s| div().text_sm().text_color(t.mute).child(s))),
+                .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
+                .child(div().flex_1())
+                .children(usage),
         );
         v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
     }
