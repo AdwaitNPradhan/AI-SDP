@@ -198,6 +198,11 @@ impl Engine {
         Ok(())
     }
 
+    /// The agent's display name ("Master Plan Architect"), or its id if it is unknown.
+    pub fn agent_name(&self, id: &str) -> String {
+        self.library.get(id).map_or_else(|| id.to_string(), |d| d.name.clone())
+    }
+
     pub fn create_project(&self, cfg: ProjectConfig) -> Result<(), EngineError> {
         let _io = lock(&self.io);
         self.studio.create_project(&cfg)?;

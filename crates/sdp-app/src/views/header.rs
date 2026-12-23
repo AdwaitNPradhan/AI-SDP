@@ -33,8 +33,8 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
     match ws.confirm {
         Some(c) => {
             let ask = match c {
-                Confirm::Lock => "Lock this stage? It commits to the studio repo.",
-                Confirm::Pass => "Pass to the next stage? It copies the artifacts and commits.",
+                Confirm::Lock => "Lock this stage? Its plan is then fixed and saved to git.",
+                Confirm::Pass => "Move to the next stage? The results go with it.",
             };
             row.child(div().text_sm().child(ask))
                 .child(
@@ -63,7 +63,7 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
                 Button::new("pass")
                     .small()
                     .primary()
-                    .label("Pass to next stage ▸")
+                    .label("Next stage ▸")
                     .disabled(!actions.pass)
                     .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Pass), cx))),
             ),

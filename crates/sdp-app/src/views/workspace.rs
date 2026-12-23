@@ -92,7 +92,9 @@ impl Workspace {
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
                 let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
                 let items = with_thread.then(|| view.thread.clone());
+                let dir = self.engine.stage_dir(&slug, stage);
                 self.thread.update(cx, |th, cx| {
+                    th.set_dir(dir);
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
@@ -104,6 +106,13 @@ impl Workspace {
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
+    }
+
+    /// "Project · Stage" for the top bar.
+    pub fn title(&self) -> Option<String> {
+        let (slug, stage) = self.selected.as_ref()?;
+        let name = self.projects.iter().find(|p| &p.config.slug == slug).map_or(slug.as_str(), |p| &p.config.name);
+        Some(format!("{name} · {}", stage.label()))
     }
 
     fn is_selected(&self, project: &str, stage: StageKind) -> bool {
@@ -180,8 +189,10 @@ impl Workspace {
         let task = cx.background_spawn(async move { engine.push_to_team() });
         cx.spawn(async move |this, cx| {
             let status = match task.await {
-                Ok(sdp_agents::PushOutcome::Pushed) => "Pushed".to_string(),
-                Ok(sdp_agents::PushOutcome::NoRemote) => "No remote set for the studio repo".to_string(),
+                Ok(sdp_agents::PushOutcome::Pushed) => "Pushed to the team.".to_string(),
+                Ok(sdp_agents::PushOutcome::NoRemote) => {
+                    "Not pushed: the studio repo has no remote. Run git remote add origin <url> in it.".to_string()
+                }
                 Err(e) => format!("Push failed: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
@@ -238,7 +249,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .text_color(t.muted)
-                .child("Create a project to start: + Project.")
+                .child("Click + Project to start.")
                 .into_any_element();
         };
         let (slug, stage) = (slug.clone(), *stage);

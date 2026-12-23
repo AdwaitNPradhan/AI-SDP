@@ -1,19 +1,25 @@
-//! The message box: text, dropped files, model choice, Send.
+//! The message box: text, attached or pasted files, model choice, Send.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
 use sdp_core::StageKind;
 
+use crate::state::{is_image, save_pasted_image};
 use crate::theme::Tokens;
 
-const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
+const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+
+/// Pasted images wait here until they are sent; the engine copies them into the stage inputs.
+fn pasted_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("AI-SDP").join("pasted")
+}
 
 pub enum ComposerEvent {
     Notice(String),
@@ -34,7 +40,8 @@ impl EventEmitter<ComposerEvent> for Composer {}
 impl Composer {
     pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Composer {
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("Paste the plan, ask a question, or @agent …  (⌘↩ sends)")
+            TextareaState::new(window, cx)
+                .placeholder("Paste a plan or ask a question. Use @name to ask one agent. ⌘↩ sends.")
         });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: true, .. } = ev {
@@ -67,7 +74,12 @@ impl Composer {
         let msg = PersonMessage { text, attachments: self.attachments.clone(), model };
         match self.engine.send_message(&slug, stage, msg) {
             Ok(()) => {
-                self.attachments.clear();
+                let pasted = pasted_dir();
+                for p in self.attachments.drain(..) {
+                    if p.starts_with(&pasted) {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
             }
             Err(e) => cx.emit(ComposerEvent::Notice(format!("Message not sent: {e}"))),
@@ -83,6 +95,40 @@ impl Composer {
     #[cfg(test)]
     pub fn enabled_for_test(&self) -> bool {
         self.enabled && self.target.is_some()
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.add_paths(&paths);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// ⌘V with a picture and no text on the clipboard attaches the picture. Text always pastes
+    /// as text, because rich text from other apps often carries a picture of itself too.
+    fn paste_image(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        if item.text().is_some_and(|t| !t.trim().is_empty()) {
+            return;
+        }
+        let image = item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::Image(i) => Some(i.clone()),
+            _ => None,
+        });
+        let Some(image) = image else { return };
+        cx.stop_propagation();
+        match save_pasted_image(&pasted_dir(), image.format, &image.bytes) {
+            Ok(Some(path)) => self.attachments.push(path),
+            Ok(None) => cx.emit(ComposerEvent::Notice("Paste PNG, JPEG, GIF or WebP images.".to_string())),
+            Err(e) => cx.emit(ComposerEvent::Notice(format!("Could not keep the pasted image: {e}"))),
+        }
+        cx.notify();
     }
 
     fn add_paths(&mut self, paths: &[PathBuf]) {
@@ -110,6 +156,7 @@ impl Render for Composer {
                     .border_1()
                     .border_color(t.border)
                     .text_xs()
+                    .when(is_image(&name), |c| c.child(img(path.clone()).size(px(28.)).rounded_sm()))
                     .child(name)
                     .child(
                         Button::new(SharedString::from(format!("unattach-{i}"))).xsmall().ghost().label("×").on_click(
@@ -122,8 +169,8 @@ impl Render for Composer {
             );
         }
         let mut models = h_flex().gap_1();
-        for m in MODELS {
-            let b = Button::new(SharedString::from(format!("model-{m}"))).xsmall().label(format!("Claude · {m}"));
+        for (m, label) in MODELS {
+            let b = Button::new(SharedString::from(format!("model-{m}"))).xsmall().label(label);
             let b = if self.model == m { b.primary() } else { b.ghost() };
             models = models.child(b.on_click(cx.listener(move |this, _, _, cx| {
                 this.model = m.to_string();
@@ -137,6 +184,7 @@ impl Render for Composer {
             .p_3()
             .border_t_1()
             .border_color(t.border)
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| this.paste_image(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths());
                 cx.notify();
@@ -155,16 +203,28 @@ impl Render for Composer {
                     .border_color(t.border)
                     .text_sm()
                     .text_color(t.muted)
-                    .child("Stage locked")
+                    .child("This stage is locked.")
             })
             .child(
-                h_flex().gap_2().child(models).child(div().flex_1()).child(
-                    Button::new("send")
-                        .primary()
-                        .label("Send")
-                        .disabled(!enabled)
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("attach")
+                            .xsmall()
+                            .ghost()
+                            .label("Attach files…")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                    )
+                    .child(models)
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("send")
+                            .primary()
+                            .label("Send")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
             )
     }
 }

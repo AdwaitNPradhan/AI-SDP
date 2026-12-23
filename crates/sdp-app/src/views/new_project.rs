@@ -49,7 +49,7 @@ impl NewProjectForm {
         }
         let bar = self.score_bar.read(cx).value().trim().parse::<u8>().ok().filter(|b| (1..=100).contains(b));
         let Some(score_bar) = bar else {
-            return self.set_error("The score bar must be a number from 1 to 100.".to_string(), cx);
+            return self.set_error("Use a number from 1 to 100 for the score.".to_string(), cx);
         };
         let mut cfg = ProjectConfig::new(&name, &client, self.track);
         cfg.score_bar = score_bar;
@@ -88,7 +88,7 @@ impl Render for NewProjectForm {
                     .child(track_button("track-fixed", "One-time payment", Track::Fixed, self.track))
                     .child(track_button("track-retainer", "Monthly", Track::Retainer, self.track)),
             ))
-            .child(field(t, "Plan score bar (1–100)", Input::new(&self.score_bar)))
+            .child(field(t, "Score needed to pass (1–100)", Input::new(&self.score_bar)))
             .child(field(t, "Stack brief", Textarea::new(&self.stack)))
             .children(self.error.clone().map(|e| div().text_sm().text_color(t.danger).child(e)))
             .child(

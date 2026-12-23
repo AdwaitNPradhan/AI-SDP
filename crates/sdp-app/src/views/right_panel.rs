@@ -52,8 +52,8 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .gap_2()
                     .text_xs()
                     .child(div().text_color(t.muted).child(short))
-                    .child(div().flex_1().child(r.agent.clone()))
-                    .child(div().child(status.label())),
+                    .child(div().flex_1().min_w_0().truncate().child(ws.engine.agent_name(&r.agent)))
+                    .child(div().flex_none().child(status.label())),
             );
         }
     }

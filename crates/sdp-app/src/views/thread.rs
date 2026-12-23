@@ -1,6 +1,7 @@
 //! The stage thread: person messages, streaming run cards, the score card and system notes.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
@@ -12,6 +13,7 @@ use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
 use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
 
+use crate::state::is_image;
 use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
 use crate::theme::Tokens;
 
@@ -24,6 +26,8 @@ pub struct ThreadView {
     scroller: Entity<MessageScrollerState>,
     score_bar: u8,
     research: (usize, usize),
+    /// The shown stage's folder; attachment paths are relative to it.
+    dir: Option<PathBuf>,
 }
 
 impl ThreadView {
@@ -36,7 +40,12 @@ impl ThreadView {
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             score_bar: 80,
             research: (0, 0),
+            dir: None,
         }
+    }
+
+    pub fn set_dir(&mut self, dir: PathBuf) {
+        self.dir = Some(dir);
     }
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
@@ -147,7 +156,7 @@ impl ThreadView {
         let Some(item) = self.items.get(i) else { return div().into_any_element() };
         let row = match item {
             ThreadItem::Person { author, text, attachments, to_agent, .. } => {
-                let to = to_agent.as_ref().map(|a| format!(" → {a}")).unwrap_or_default();
+                let to = to_agent.as_ref().map(|a| format!(" → {}", self.engine.agent_name(a))).unwrap_or_default();
                 h_flex().justify_end().child(
                     v_flex()
                         .max_w(px(560.))
@@ -157,12 +166,17 @@ impl ThreadView {
                         .bg(t.accent.opacity(0.10))
                         .child(div().text_xs().text_color(t.muted).child(format!("{author}{to}")))
                         .child(div().text_sm().child(text.clone()))
-                        .when(!attachments.is_empty(), |d| {
+                        .when_some(self.dir.as_ref(), |d, dir| {
+                            let images = attachments.iter().filter(|a| is_image(a)).map(|a| {
+                                img(dir.join(a)).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md()
+                            });
+                            d.child(h_flex().gap_2().flex_wrap().children(images))
+                        })
+                        .when(attachments.iter().any(|a| !is_image(a)), |d| {
+                            let files: Vec<&str> =
+                                attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
                             d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.muted)
-                                    .child(format!("Attached: {}", attachments.join(", "))),
+                                div().text_xs().text_color(t.muted).child(format!("Attached: {}", files.join(", "))),
                             )
                         }),
                 )
@@ -190,7 +204,7 @@ impl ThreadView {
         let run_id = run.run_id.clone();
         let header = h_flex()
             .gap_2()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(run.agent.clone()))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.engine.agent_name(&run.agent)))
             .child(div().text_xs().text_color(t.muted).child(purpose_label(&run.purpose)))
             .child(div().flex_1())
             .child(div().text_xs().text_color(status_color).child(status.label()))
@@ -206,9 +220,7 @@ impl ThreadView {
             });
 
         let body: AnyElement = match &status {
-            CardStatus::Waiting => {
-                div().text_sm().text_color(t.muted).child("Waiting for a free slot…").into_any_element()
-            }
+            CardStatus::Waiting => div().text_sm().text_color(t.muted).child("Waiting to start…").into_any_element(),
             // Plain text while streaming: no Markdown parse on every chunk.
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
@@ -231,7 +243,12 @@ impl ThreadView {
                         .text_xs()
                         .text_color(t.muted)
                         .cursor_pointer()
-                        .child(format!("{} {} tool calls", if open { "▾" } else { "▸" }, live.tool_calls))
+                        .child(format!(
+                            "{} {} tool call{}",
+                            if open { "▾" } else { "▸" },
+                            live.tool_calls,
+                            if live.tool_calls == 1 { "" } else { "s" }
+                        ))
                         .on_click(move |_, _, cx| {
                             let _ = me.update(cx, |v, cx| v.toggle_tools(&id, cx));
                         }),
@@ -258,21 +275,26 @@ impl ThreadView {
         let total_color = if total >= self.score_bar { t.ok } else { t.warn };
         let mut rows = v_flex().gap_1();
         for (label, weight, score, reason) in score_rows(review) {
+            // The reason gets its own line: in the bar row it could not wrap and ran past the card.
             rows = rows.child(
-                h_flex()
-                    .gap_2()
+                v_flex()
                     .text_xs()
-                    .child(div().w(px(200.)).child(format!("{label} ({weight})")))
                     .child(
-                        div()
-                            .w(px(100.))
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(t.border)
-                            .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(220.)).child(format!("{label} ({weight})")))
+                            .child(
+                                div()
+                                    .w(px(100.))
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(t.border)
+                                    .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
+                            )
+                            .child(div().w(px(28.)).child(score.to_string())),
                     )
-                    .child(div().w(px(28.)).child(score.to_string()))
-                    .child(div().flex_1().text_color(t.muted).child(reason)),
+                    .child(div().w_full().text_color(t.muted).child(reason)),
             );
         }
         let (done, n) = self.research;
@@ -292,7 +314,11 @@ impl ThreadView {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
                     .children(review.missing_questions.iter().map(|q| div().text_sm().child(format!("• {q}"))))
             })
-            .child(div().text_xs().text_color(t.muted).child(format!("Research {done}/{n}")))
+            .child(div().text_xs().text_color(t.muted).child(if total >= self.score_bar {
+                format!("Research {done}/{n}")
+            } else {
+                format!("Research starts when the score reaches {}.", self.score_bar)
+            }))
     }
 }
 

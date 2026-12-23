@@ -10,6 +10,44 @@ const DOC_EXT: [&str; 9] = ["pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", 
 /// Arguments for macOS `open`. Studio files can come from a teammate through git, without the
 /// quarantine flag, so anything that could run (a `.command`, a binary, a symlink) is only shown
 /// in Finder, never launched.
+const IMAGE_EXT: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// Image types the app shows inline and Claude can read.
+pub fn is_image(path: &str) -> bool {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    IMAGE_EXT.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// Saves a clipboard image as `dir/pasted-<ms>.<ext>`. None for types Claude cannot read.
+pub fn save_pasted_image(
+    dir: &std::path::Path,
+    format: gpui_kit::ImageFormat,
+    bytes: &[u8],
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    use gpui_kit::ImageFormat as F;
+    let ext = match format {
+        F::Png => "png",
+        F::Jpeg => "jpg",
+        F::Gif => "gif",
+        F::Webp => "webp",
+        _ => return Ok(None),
+    };
+    std::fs::create_dir_all(dir)?;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let mut n = 0;
+    loop {
+        let path = dir.join(format!("pasted-{ms}{}.{ext}", if n == 0 { String::new() } else { format!("-{n}") }));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f, bytes)?;
+                return Ok(Some(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Agent text is untrusted (research reads the web): only http(s) links with a host stay
 /// clickable. Other schemes (file:, app URL schemes) would launch local programs.
 pub fn web_link(url: &str) -> bool {
@@ -177,6 +215,7 @@ pub fn coalesce(updates: Vec<EngineUpdate>) -> Vec<EngineUpdate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
     use sdp_core::{StageKind, StageStatus};
 
@@ -293,6 +332,28 @@ mod tests {
         assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    }
+
+    #[test]
+    fn images_are_known_by_extension() {
+        for yes in ["inputs/shot.png", "a.JPG", "b.jpeg", "c.webp", "d.gif"] {
+            assert!(is_image(yes), "{yes}");
+        }
+        for no in ["plan.pdf", "notes.md", "image", "x.svg", "png"] {
+            assert!(!is_image(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn pasted_image_is_saved_with_its_type() {
+        let d = tempfile::tempdir().unwrap();
+        let png = save_pasted_image(d.path(), ImageFormat::Png, b"png-bytes").unwrap().unwrap();
+        assert!(png.starts_with(d.path()) && png.extension().unwrap() == "png", "{png:?}");
+        assert_eq!(std::fs::read(&png).unwrap(), b"png-bytes");
+        let jpg = save_pasted_image(d.path(), ImageFormat::Jpeg, b"j").unwrap().unwrap();
+        assert_ne!(png, jpg);
+        // Claude reads png, jpeg, gif and webp only.
+        assert!(save_pasted_image(d.path(), ImageFormat::Tiff, b"t").unwrap().is_none());
     }
 
     #[test]

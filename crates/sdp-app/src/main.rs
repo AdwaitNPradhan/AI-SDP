@@ -1,5 +1,6 @@
 //! AI-SDP desktop app: one window, a sidebar of projects and a chat per stage.
 
+mod agents;
 mod bridge;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
@@ -12,6 +13,7 @@ mod views;
 
 use std::time::Duration;
 
+use gpui_kit::component::{TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
@@ -53,10 +55,14 @@ impl AppRoot {
     }
 
     fn start(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let agents_dir = match s.agents() {
+            Ok(dir) => dir,
+            Err(e) => return self.show_setup(Some(format!("Could not set up the agents: {e}")), window, cx),
+        };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cfg = EngineConfig {
             studio_root: s.studio_repo.clone(),
-            agents_dir: s.agents_dir.clone(),
+            agents_dir,
             max_parallel: s.max_parallel,
             default_model: s.default_model.clone(),
             claude_program: "claude".into(),
@@ -68,6 +74,8 @@ impl AppRoot {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
+                // The top bar shows the selected project and stage.
+                self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
                 self.screen = Screen::Work(ws);
             }
@@ -80,13 +88,22 @@ impl AppRoot {
 }
 
 impl Render for AppRoot {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "dev-seed")]
         dev_seed::first_frame();
-        match &self.screen {
-            Screen::Setup(v) => div().size_full().child(v.clone()),
-            Screen::Work(v) => div().size_full().child(v.clone()),
-        }
+        let t = theme::Tokens::get(cx);
+        let (title, body) = match &self.screen {
+            Screen::Setup(v) => (None, v.clone().into_any_element()),
+            Screen::Work(v) => (v.read(cx).title(), v.clone().into_any_element()),
+        };
+        let bar = TitleBar::new().child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
+                .children(title.map(|s| div().text_sm().text_color(t.muted).child(s))),
+        );
+        v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
     }
 }
 
@@ -103,9 +120,9 @@ fn main() {
         theme::apply(cx);
         views::workspace::bind_keys(cx);
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some("AI-SDP".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("AI-SDP".into()), ..TitleBar::title_bar_options() }),
             window_min_size: Some(size(px(1000.), px(640.))),
-            ..Default::default()
+            ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, window, cx)))
             .detach_and_log_err(cx);
