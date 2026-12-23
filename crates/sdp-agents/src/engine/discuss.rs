@@ -1,5 +1,6 @@
 //! Discuss stage: score the plan, research each feature, and update the gate.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -107,6 +108,49 @@ pub(super) fn after_score(
     update_gate(engine, project, stage, Some(&review))
 }
 
+pub(super) const ANSWERS_MD: &str = "answers.md";
+
+/// The question ids that `inputs/answers.md` answers.
+pub(super) fn answered(engine: &Engine, project: &str, stage: StageKind) -> Result<BTreeSet<String>, EngineError> {
+    let md = engine.studio.read_input(project, stage, ANSWERS_MD)?.unwrap_or_default();
+    Ok(sdp_core::answered_ids(&String::from_utf8_lossy(&md)))
+}
+
+/// Appends one round to `inputs/answers.md` and returns the re-score message for the critic.
+pub(super) fn save_answers(
+    engine: &Engine,
+    project: &str,
+    stage: StageKind,
+    answers: &[sdp_core::Answer],
+) -> Result<String, EngineError> {
+    let round = score_round(engine, project, stage)?;
+    let mut md = engine.studio.read_input(project, stage, ANSWERS_MD)?.unwrap_or_default();
+    if !md.is_empty() {
+        md.push(b'\n');
+    }
+    md.extend_from_slice(sdp_core::render_round(round, chrono::Local::now(), answers).as_bytes());
+    engine.studio.write_input(project, stage, ANSWERS_MD, &md)?;
+    let web_checked = answers.iter().filter(|a| a.from_web).count();
+    let data = json!({ "round": round, "count": answers.len(), "web_checked": web_checked });
+    engine.event(project, stage, None, EventKind::AnswersSubmitted, data);
+
+    let done = sdp_core::answered_ids(&String::from_utf8_lossy(&md));
+    let review = read_review(engine, project, stage)?;
+    let open: Vec<String> = review
+        .iter()
+        .flat_map(|r| &r.questions)
+        .filter(|q| !done.contains(&q.id))
+        .map(|q| format!("{}: {}", q.id, clip(&q.text, 200)))
+        .collect();
+    let n = answers.len();
+    let earlier =
+        if open.is_empty() { String::new() } else { format!(" Earlier open questions: {}.", open.join("; ")) };
+    Ok(format!(
+        "The person answered {n} question{} in inputs/{ANSWERS_MD} (round {round}).{earlier} Read it and score the plan again.",
+        if n == 1 { "" } else { "s" }
+    ))
+}
+
 /// The number of the next score round: saved rounds + 1.
 pub(super) fn score_round(engine: &Engine, project: &str, stage: StageKind) -> Result<u32, EngineError> {
     let saved = engine.studio.list_files(project, stage, "artifacts")?;
@@ -146,13 +190,17 @@ pub(super) fn after_research(
 /// Only the feature and the plan summary, short and without control characters: this text comes
 /// from the critic, which read untrusted inputs, and goes to an agent with web access.
 fn research_message(f: &FeatureBrief, plan_summary: &str) -> String {
-    let clip = |s: &str, max: usize| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>();
     format!(
         "Feature: {}\nSummary: {}\n\nPlan summary: {}",
         clip(&f.name, 80),
         clip(&f.summary, 300),
         clip(plan_summary, 600)
     )
+}
+
+/// Text from an agent, cut short and without control characters, before it goes into a message.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {

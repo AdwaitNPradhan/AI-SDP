@@ -246,6 +246,29 @@ impl Engine {
         Ok(())
     }
 
+    /// Saves the answers to `inputs/answers.md`, then asks the critic to score the plan again.
+    /// The re-score goes the normal message way, so it waits when the critic is busy.
+    pub fn submit_answers(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        answers: Vec<sdp_core::Answer>,
+    ) -> Result<(), EngineError> {
+        let answers: Vec<_> = answers.into_iter().filter(|a| !a.text.trim().is_empty()).collect();
+        if answers.is_empty() {
+            return Err(EngineError::NotAllowed("Answer at least 1 question.".to_string()));
+        }
+        let message = {
+            let _io = lock(&self.io);
+            if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
+                let text = format!("{} is locked. Reopen it to send answers.", stage.label());
+                return Err(EngineError::NotAllowed(text));
+            }
+            discuss::save_answers(self, project, stage, &answers)?
+        };
+        self.send_message(project, stage, PersonMessage { text: message, attachments: vec![], model: None })
+    }
+
     pub fn send_message(
         self: &Arc<Self>,
         project: &str,
@@ -358,7 +381,7 @@ impl Engine {
             review,
             researched,
             estimate: None,
-            answered: BTreeSet::new(),
+            answered: discuss::answered(self, project, StageKind::Discuss)?,
             web_answers: BTreeMap::new(),
             runs: vec![],
             limit: None,

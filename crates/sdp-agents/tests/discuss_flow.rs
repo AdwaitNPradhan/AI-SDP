@@ -137,6 +137,10 @@ impl Harness {
         out
     }
 
+    fn submit(&self, answers: Vec<sdp_core::Answer>) -> Result<(), EngineError> {
+        self.engine.submit_answers(SLUG, StageKind::Discuss, answers)
+    }
+
     fn thread(&self) -> Vec<ThreadEntry> {
         let text = std::fs::read_to_string(self.stage_dir().join("thread.jsonl")).unwrap();
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
@@ -207,9 +211,54 @@ async fn score_then_research_then_gate_passes() {
     assert!(calls[1..].iter().all(|c| c.iter().any(|a| a == "WebSearch,WebFetch")));
 }
 
-fn events(h: &Harness) -> String {
+fn ans(id: &str, text: &str) -> sdp_core::Answer {
+    sdp_core::Answer {
+        question_id: id.into(),
+        criterion: "acceptance".into(),
+        question: "Who signs off each release?".into(),
+        text: text.into(),
+        from_web: false,
+    }
+}
+
+fn score_runs(h: &Harness) -> usize {
+    started(&h.thread()).iter().filter(|(_, p)| *p == RunPurpose::Score).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_append_and_rescore() {
+    let mut h = Harness::new(&["low-v2.jsonl", "low-v2.jsonl"], &[]);
+    h.send("Here is the plan").unwrap();
+    h.until_runs_end(1).await;
+    assert!(matches!(h.submit(vec![]), Err(EngineError::NotAllowed(_))));
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(1).await;
+    let md = std::fs::read_to_string(h.stage_dir().join("inputs/answers.md")).unwrap();
+    assert!(md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both"));
+    assert_eq!(score_runs(&h), 2);
+    let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
+    assert!(stdin.contains("The person answered 1 question in inputs/answers.md (round 2)."), "{stdin}");
+    assert!(stdin.contains("r1-q3: What is the target launch date?"), "open questions keep their ids: {stdin}");
+    assert!(!stdin.contains("r1-q1: Who signs off"), "an answered question is not open");
+    assert_eq!(event_data(&h, "answers_submitted"), [serde_json::json!({ "round": 2, "count": 1, "web_checked": 0 })]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_during_live_score_are_queued() {
+    let mut h = Harness::new(&["low-v2.jsonl", "low-v2.jsonl"], &["FAKE_DELAY=0.2"]);
+    h.send("plan").unwrap();
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(score_runs(&h), 2);
+}
+
+/// The data of every event of one kind, from all event files.
+fn event_data(h: &Harness, kind: &str) -> Vec<serde_json::Value> {
     let dir = h.root().join("projects").join(SLUG).join("events");
-    std::fs::read_dir(dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect()
+    let text: String =
+        std::fs::read_dir(dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    let events = text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    events.filter(|e| e["kind"] == kind).map(|e| e["data"].clone()).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -219,7 +268,7 @@ async fn score_writes_round_and_event() {
     let round: sdp_core::PlanReview =
         serde_json::from_slice(&std::fs::read(h.stage_dir().join("artifacts/reviews/round-1.json")).unwrap()).unwrap();
     assert_eq!(round.questions[0].options, ["Client PM", "You", "Both"]);
-    assert!(events(&h).contains(r#""kind":"score_recorded","data":{"round":1,"total":86}"#), "{}", events(&h));
+    assert_eq!(event_data(&h, "score_recorded"), [serde_json::json!({ "round": 1, "total": 86 })]);
     assert!(!h.state().score_failed);
 }
 
