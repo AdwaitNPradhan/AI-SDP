@@ -269,7 +269,7 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .text_color(t.muted)
+                .text_color(t.mute)
                 .child("Click + Project to start.")
                 .into_any_element();
         };
@@ -307,7 +307,7 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .bg(t.bg)
-            .text_color(t.text)
+            .text_color(t.ink)
             .child(
                 div()
                     .flex()
@@ -317,7 +317,7 @@ impl Render for Workspace {
                     .child(div().flex_1().min_w_0().child(main)),
             )
             .children(self.notice.clone().map(|n| {
-                div().px_3().py_1().border_t_1().border_color(t.border).text_xs().text_color(t.muted).child(n)
+                div().px_3().py_1().border_t_1().border_color(t.line).text_xs().text_color(t.mute).child(n)
             }))
     }
 }

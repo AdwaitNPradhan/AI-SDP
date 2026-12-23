@@ -59,7 +59,7 @@ impl NewProjectForm {
 }
 
 fn field(t: Tokens, label: &'static str, input: impl IntoElement) -> Div {
-    v_flex().gap_1().child(div().text_sm().text_color(t.muted).child(label)).child(input)
+    v_flex().gap_1().child(div().text_sm().text_color(t.mute).child(label)).child(input)
 }
 
 impl Render for NewProjectForm {

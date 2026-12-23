@@ -101,7 +101,7 @@ impl Render for AppRoot {
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
-                .children(title.map(|s| div().text_sm().text_color(t.muted).child(s))),
+                .children(title.map(|s| div().text_sm().text_color(t.mute).child(s))),
         );
         v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
     }
@@ -117,6 +117,7 @@ fn main() {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        theme::register_fonts(cx);
         theme::apply(cx);
         views::workspace::bind_keys(cx);
         let options = WindowOptions {

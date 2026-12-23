@@ -152,9 +152,9 @@ impl Render for Composer {
                     .gap_1()
                     .px_2()
                     .rounded_md()
-                    .bg(t.panel)
+                    .bg(t.side)
                     .border_1()
-                    .border_color(t.border)
+                    .border_color(t.line)
                     .text_xs()
                     .when(is_image(&name), |c| c.child(img(path.clone()).size(px(28.)).rounded_sm()))
                     .child(name)
@@ -183,7 +183,7 @@ impl Render for Composer {
             .gap_2()
             .p_3()
             .border_t_1()
-            .border_color(t.border)
+            .border_color(t.line)
             .capture_action(cx.listener(|this, _: &Paste, _, cx| this.paste_image(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths());
@@ -200,9 +200,9 @@ impl Render for Composer {
                     .justify_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(t.border)
+                    .border_color(t.line)
                     .text_sm()
-                    .text_color(t.muted)
+                    .text_color(t.mute)
                     .child("This stage is locked.")
             })
             .child(

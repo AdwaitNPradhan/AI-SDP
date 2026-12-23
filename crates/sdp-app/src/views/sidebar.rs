@@ -41,7 +41,7 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                             .tooltip(move |window, cx| Tooltip::new(status).build(window, cx)),
                     )
                     .child(div().flex_1().text_sm().child(stage_label(*stage)))
-                    .child(div().text_xs().text_color(t.muted).child(score)),
+                    .child(div().text_xs().text_color(t.mute).child(score)),
             );
         }
         list = list.child(
@@ -52,19 +52,19 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         );
     }
     if ws.projects.is_empty() {
-        list = list.child(div().text_sm().text_color(t.muted).child("No projects yet."));
+        list = list.child(div().text_sm().text_color(t.mute).child("No projects yet."));
     }
     v_flex()
         .w(px(260.))
         .h_full()
         .flex_none()
-        .bg(t.panel)
+        .bg(t.side)
         .border_r_1()
-        .border_color(t.border)
+        .border_color(t.line)
         .p_3()
         .gap_3()
         .child(
-            h_flex().justify_between().child(div().text_sm().text_color(t.muted).child("Projects")).child(
+            h_flex().justify_between().child(div().text_sm().text_color(t.mute).child("Projects")).child(
                 Button::new("new-project")
                     .small()
                     .label("+ Project")

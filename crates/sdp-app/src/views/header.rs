@@ -18,16 +18,16 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
         .px_4()
         .py_3()
         .border_b_1()
-        .border_color(t.border)
+        .border_color(t.line)
         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title));
     let Some(view) = &ws.view else { return row };
     if stage == StageKind::Discuss {
         let bar = ws.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
         let score = view.state.score.map_or("–".to_string(), |s| s.to_string());
-        row = row.child(div().text_sm().text_color(t.muted).child(format!("Score {score} / bar {bar}")));
+        row = row.child(div().text_sm().text_color(t.mute).child(format!("Score {score} / bar {bar}")));
     }
     let gate = gate_label(&view.gate);
-    let gate_color = if view.gate.passed { t.ok } else { t.muted };
+    let gate_color = if view.gate.passed { t.accent } else { t.mute };
     row = row.child(div().text_sm().text_color(gate_color).child(gate)).child(div().flex_1());
 
     let live = ws.thread.read(cx).live_count();

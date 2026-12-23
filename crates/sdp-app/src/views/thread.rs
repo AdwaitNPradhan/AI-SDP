@@ -163,7 +163,7 @@ impl ThreadView {
                         .p_3()
                         .rounded_lg()
                         .bg(t.accent.opacity(0.10))
-                        .child(div().text_xs().text_color(t.muted).child(format!("{author}{to}")))
+                        .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
                         .child(div().text_sm().child(text.clone()))
                         .when_some(self.place.as_ref(), |d, (slug, stage)| {
                             // Thread files can come from teammates: draw only plain files inside this stage.
@@ -178,13 +178,13 @@ impl ThreadView {
                             let files: Vec<&str> =
                                 attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
                             d.child(
-                                div().text_xs().text_color(t.muted).child(format!("Attached: {}", files.join(", "))),
+                                div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))),
                             )
                         }),
                 )
             }
             ThreadItem::System { text, .. } => {
-                h_flex().justify_center().child(div().text_xs().text_color(t.muted).child(text.clone()))
+                h_flex().justify_center().child(div().text_xs().text_color(t.mute).child(text.clone()))
             }
             ThreadItem::Run(run) => h_flex().child(self.render_card(run, me, t)),
         };
@@ -198,16 +198,16 @@ impl ThreadView {
             RunState::Running => live.status.clone(),
         };
         let status_color = match status {
-            CardStatus::Done => t.ok,
+            CardStatus::Done => t.accent,
             CardStatus::Failed(_) | CardStatus::Interrupted => t.danger,
-            CardStatus::Cancelled => t.muted,
+            CardStatus::Cancelled => t.mute,
             CardStatus::Waiting | CardStatus::Running => t.accent,
         };
         let run_id = run.run_id.clone();
         let header = h_flex()
             .gap_2()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.engine.agent_name(&run.agent)))
-            .child(div().text_xs().text_color(t.muted).child(purpose_label(&run.purpose)))
+            .child(div().text_xs().text_color(t.mute).child(purpose_label(&run.purpose)))
             .child(div().flex_1())
             .child(div().text_xs().text_color(status_color).child(status.label()))
             .when(status.is_live(), |h| {
@@ -222,7 +222,7 @@ impl ThreadView {
             });
 
         let body: AnyElement = match &status {
-            CardStatus::Waiting => div().text_sm().text_color(t.muted).child("Waiting to start…").into_any_element(),
+            CardStatus::Waiting => div().text_sm().text_color(t.mute).child("Waiting to start…").into_any_element(),
             // Plain text while streaming: no Markdown parse on every chunk.
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
@@ -243,7 +243,7 @@ impl ThreadView {
                     div()
                         .id(SharedString::from(format!("tools-{}", run.run_id)))
                         .text_xs()
-                        .text_color(t.muted)
+                        .text_color(t.mute)
                         .cursor_pointer()
                         .child(format!(
                             "{} {} tool call{}",
@@ -255,7 +255,7 @@ impl ThreadView {
                             let _ = me.update(cx, |v, cx| v.toggle_tools(&id, cx));
                         }),
                 )
-                .when(open, |d| d.child(div().text_xs().text_color(t.muted).child(live.tool_names.join(", "))))
+                .when(open, |d| d.child(div().text_xs().text_color(t.mute).child(live.tool_names.join(", "))))
         });
 
         v_flex()
@@ -265,8 +265,8 @@ impl ThreadView {
             .p_3()
             .rounded_lg()
             .border_1()
-            .border_color(t.border)
-            .bg(t.panel)
+            .border_color(t.line)
+            .bg(t.side)
             .child(header)
             .children(tools)
             .child(body)
@@ -274,7 +274,7 @@ impl ThreadView {
 
     fn render_score(&self, review: &PlanReview, t: Tokens) -> Div {
         let total = review.total();
-        let total_color = if total >= self.score_bar { t.ok } else { t.warn };
+        let total_color = if total >= self.score_bar { t.accent } else { t.warn };
         let mut rows = v_flex().gap_1();
         for (label, weight, score, reason) in score_rows(review) {
             // The reason gets its own line: in the bar row it could not wrap and ran past the card.
@@ -291,12 +291,12 @@ impl ThreadView {
                                     .w(px(100.))
                                     .h(px(6.))
                                     .rounded_full()
-                                    .bg(t.border)
+                                    .bg(t.line)
                                     .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
                             )
                             .child(div().w(px(28.)).child(score.to_string())),
                     )
-                    .child(div().w_full().text_color(t.muted).child(reason)),
+                    .child(div().w_full().text_color(t.mute).child(reason)),
             );
         }
         let (done, n) = self.research;
@@ -308,7 +308,7 @@ impl ThreadView {
                     .child(
                         div().text_2xl().font_weight(FontWeight::BOLD).text_color(total_color).child(total.to_string()),
                     )
-                    .child(div().text_sm().text_color(t.muted).child(format!("of 100 · bar {}", self.score_bar))),
+                    .child(div().text_sm().text_color(t.mute).child(format!("of 100 · bar {}", self.score_bar))),
             )
             .child(div().text_sm().child(review.summary.clone()))
             .child(rows)
@@ -316,7 +316,7 @@ impl ThreadView {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
                     .children(review.missing_questions.iter().map(|q| div().text_sm().child(format!("• {q}"))))
             })
-            .child(div().text_xs().text_color(t.muted).child(if total >= self.score_bar {
+            .child(div().text_xs().text_color(t.mute).child(if total >= self.score_bar {
                 format!("Research {done}/{n}")
             } else {
                 format!("Research starts when the score reaches {}.", self.score_bar)
