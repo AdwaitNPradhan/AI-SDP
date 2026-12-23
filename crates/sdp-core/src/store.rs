@@ -32,10 +32,17 @@ impl Studio {
     pub fn open(root: &Path) -> Result<Studio, StoreError> {
         fs::create_dir_all(root.join("projects"))?;
         let gi = root.join(".gitignore");
-        let current = fs::read_to_string(&gi).unwrap_or_default();
-        if !current.lines().any(|l| l.trim() == RUNS_IGNORE) {
-            let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
-            fs::write(&gi, format!("{current}{sep}{RUNS_IGNORE}\n"))?;
+        let current = match fs::read(&gi) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        if !current.split(|b| *b == b'\n').any(|l| l.trim_ascii() == RUNS_IGNORE.as_bytes()) {
+            let mut f = fs::OpenOptions::new().create(true).append(true).open(&gi)?;
+            if !current.is_empty() && !current.ends_with(b"\n") {
+                f.write_all(b"\n")?;
+            }
+            f.write_all(format!("{RUNS_IGNORE}\n").as_bytes())?;
         }
         Ok(Studio { root: root.to_path_buf() })
     }
@@ -53,10 +60,9 @@ impl Studio {
     }
 
     pub fn create_project(&self, cfg: &ProjectConfig) -> Result<(), StoreError> {
+        check_slug(&cfg.slug)?;
         let dir = self.project_dir(&cfg.slug);
-        if cfg.slug.is_empty() || sanitize_file_name(&cfg.slug).as_deref() != Some(cfg.slug.as_str()) {
-            return Err(StoreError::UnsafeName(cfg.slug.clone()));
-        }
+        self.guard(&dir)?;
         if dir.exists() {
             return Err(StoreError::ProjectExists(cfg.slug.clone()));
         }
@@ -68,9 +74,16 @@ impl Studio {
     pub fn list_projects(&self) -> Result<Vec<ProjectConfig>, StoreError> {
         let mut out = Vec::new();
         for entry in fs::read_dir(self.root.join("projects"))? {
-            let path = entry?.path().join("project.toml");
-            if path.is_file() {
-                out.push(from_toml(&fs::read_to_string(path)?)?);
+            let entry = entry?;
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path().join("project.toml");
+            if check_slug(&dir_name).is_err() || self.guard(&path).is_err() || !path.is_file() {
+                continue;
+            }
+            let cfg: ProjectConfig = from_toml(&fs::read_to_string(path)?)?;
+            // A project.toml whose slug names another folder could steer writes elsewhere: skip it.
+            if cfg.slug == dir_name {
+                out.push(cfg);
             }
         }
         out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
@@ -78,11 +91,19 @@ impl Studio {
     }
 
     pub fn read_project(&self, slug: &str) -> Result<ProjectConfig, StoreError> {
-        from_toml(&fs::read_to_string(self.project_dir(slug).join("project.toml"))?)
+        let path = self.project_dir(slug).join("project.toml");
+        self.checked(slug, &path)?;
+        let cfg: ProjectConfig = from_toml(&fs::read_to_string(path)?)?;
+        if cfg.slug != slug {
+            return Err(StoreError::UnsafeName(cfg.slug));
+        }
+        Ok(cfg)
     }
 
     pub fn read_stage(&self, slug: &str, stage: StageKind) -> Result<StageState, StoreError> {
-        match fs::read_to_string(self.stage_dir(slug, stage).join("state.toml")) {
+        let path = self.stage_dir(slug, stage).join("state.toml");
+        self.checked(slug, &path)?;
+        match fs::read_to_string(path) {
             Ok(s) => from_toml(&s),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StageState::default()),
             Err(e) => Err(e.into()),
@@ -90,12 +111,15 @@ impl Studio {
     }
 
     pub fn write_stage(&self, slug: &str, stage: StageKind, s: &StageState) -> Result<(), StoreError> {
-        write_atomic(&self.stage_dir(slug, stage).join("state.toml"), to_toml(s)?.as_bytes())?;
+        let path = self.stage_dir(slug, stage).join("state.toml");
+        self.checked(slug, &path)?;
+        write_atomic(&path, to_toml(s)?.as_bytes())?;
         Ok(())
     }
 
     pub fn append_thread(&self, slug: &str, stage: StageKind, e: &ThreadEntry) -> Result<(), StoreError> {
         let dir = self.stage_dir(slug, stage);
+        self.checked(slug, &dir.join("thread.jsonl"))?;
         fs::create_dir_all(&dir)?;
         let mut line = serde_json::to_string(e).map_err(|e| StoreError::Json(e.to_string()))?;
         line.push('\n');
@@ -107,7 +131,9 @@ impl Studio {
 
     /// Reads the thread. A last line that does not parse was torn by a crash and is skipped.
     pub fn read_thread(&self, slug: &str, stage: StageKind) -> Result<Vec<ThreadEntry>, StoreError> {
-        let raw = match fs::read_to_string(self.stage_dir(slug, stage).join("thread.jsonl")) {
+        let path = self.stage_dir(slug, stage).join("thread.jsonl");
+        self.checked(slug, &path)?;
+        let raw = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -128,6 +154,7 @@ impl Studio {
     pub fn save_input(&self, slug: &str, stage: StageKind, file_name: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
         let name = sanitize_file_name(file_name).ok_or_else(|| StoreError::UnsafeName(file_name.to_string()))?;
         let dir = self.stage_dir(slug, stage).join("inputs");
+        self.checked(slug, &dir.join(&name))?;
         let (stem, ext) = match name.rfind('.') {
             Some(i) if i > 0 => (&name[..i], &name[i..]),
             _ => (name.as_str(), ""),
@@ -144,12 +171,15 @@ impl Studio {
 
     pub fn write_artifact(&self, slug: &str, stage: StageKind, rel: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
         let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
+        self.checked(slug, &path)?;
         write_atomic(&path, bytes)?;
         Ok(path)
     }
 
     pub fn read_artifact(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        match fs::read(self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?)) {
+        let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
+        self.checked(slug, &path)?;
+        match fs::read(path) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -159,6 +189,7 @@ impl Studio {
     /// Files under `<stage>/<sub>/`, recursive, as `/`-joined paths relative to `sub`, sorted.
     pub fn list_files(&self, slug: &str, stage: StageKind, sub: &str) -> Result<Vec<String>, StoreError> {
         let base = self.stage_dir(slug, stage).join(safe_rel(sub)?);
+        self.checked(slug, &base)?;
         let mut out = Vec::new();
         if base.is_dir() {
             walk(&base, &base, &mut out)?;
@@ -168,11 +199,43 @@ impl Studio {
     }
 }
 
+impl Studio {
+    /// Valid slug, and no symlink between the studio root and `path`.
+    fn checked(&self, slug: &str, path: &Path) -> Result<(), StoreError> {
+        check_slug(slug)?;
+        self.guard(path)
+    }
+
+    /// The studio repo is shared through git, which can carry symlinks: never write or read through one.
+    fn guard(&self, path: &Path) -> Result<(), StoreError> {
+        let rel = path.strip_prefix(&self.root).map_err(|_| StoreError::UnsafeName(path.display().to_string()))?;
+        let mut cur = self.root.clone();
+        for part in rel.components() {
+            cur.push(part);
+            if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(StoreError::UnsafeName(cur.display().to_string()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_slug(slug: &str) -> Result<(), StoreError> {
+    if slug.is_empty() || crate::slugify(slug) != slug {
+        return Err(StoreError::UnsafeName(slug.to_string()));
+    }
+    Ok(())
+}
+
 fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), StoreError> {
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let kind = entry.file_type()?; // does not follow symlinks
+        let path = entry.path();
+        if kind.is_dir() {
             walk(base, &path, out)?;
+        } else if !kind.is_file() {
+            continue;
         } else if let Ok(rel) = path.strip_prefix(base) {
             let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             out.push(parts.join("/"));
@@ -216,9 +279,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().expect("store paths always have a parent");
     fs::create_dir_all(dir)?;
     let name = path.file_name().expect("store paths have a file name").to_string_lossy();
-    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_data()?;
     }
@@ -393,5 +457,54 @@ mod tests {
             hash_file(&p).unwrap(),
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn bad_slugs_are_refused_and_mismatched_projects_skipped() {
+        let (d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        assert!(matches!(s.read_stage("../x", StageKind::Discuss), Err(StoreError::UnsafeName(_))));
+        assert!(matches!(s.read_project(".."), Err(StoreError::UnsafeName(_))));
+        assert!(matches!(s.append_thread("a/b", StageKind::Discuss, &ThreadEntry::System { ts: Utc::now(), text: String::new() }), Err(StoreError::UnsafeName(_))));
+        // A project.toml whose slug points elsewhere is not listed.
+        let mut evil = ProjectConfig::new("Evil", "x", Track::Fixed);
+        evil.slug = "../../outside".into();
+        std::fs::create_dir_all(d.path().join("projects/evil")).unwrap();
+        std::fs::write(d.path().join("projects/evil/project.toml"), toml::to_string(&evil).unwrap()).unwrap();
+        let names: Vec<String> = s.list_projects().unwrap().into_iter().map(|p| p.slug).collect();
+        assert_eq!(names, vec!["acme-crm".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_inside_the_studio_are_refused() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let artifacts = s.stage_dir("acme-crm", StageKind::Discuss).join("artifacts");
+        std::fs::create_dir_all(artifacts.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &artifacts).unwrap();
+        assert!(matches!(
+            s.write_artifact("acme-crm", StageKind::Discuss, "x.md", b"x"),
+            Err(StoreError::UnsafeName(_))
+        ));
+        assert!(matches!(s.read_artifact("acme-crm", StageKind::Discuss, "x.md"), Err(StoreError::UnsafeName(_))));
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+        // list_files never follows a link.
+        std::fs::remove_file(&artifacts).unwrap();
+        std::fs::create_dir_all(&artifacts).unwrap();
+        std::os::unix::fs::symlink(outside.path(), artifacts.join("link")).unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "s").unwrap();
+        assert!(s.list_files("acme-crm", StageKind::Discuss, "artifacts").unwrap().is_empty());
+    }
+
+    #[test]
+    fn gitignore_that_is_not_utf8_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), b"bin\xff\n").unwrap();
+        Studio::open(dir.path()).unwrap();
+        let raw = std::fs::read(dir.path().join(".gitignore")).unwrap();
+        assert!(raw.starts_with(b"bin\xff\n"));
+        assert!(raw.ends_with(b"projects/*/runs/\n"));
     }
 }
