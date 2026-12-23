@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 05:02 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -45,7 +45,7 @@ Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning 
 | 04:45 | The fresh reviewer of the office view spec found 6 open questions and 10 places where the map could show something untrue. The spec has a fix for each (`3dc26e8`). |
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
 | 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list. A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
-| 05:05 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
+| 05:00 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
 
 Sessions that work now:
 
@@ -174,7 +174,7 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 7. What the owner must do
 
-- **Free disk space.** The disk was at 100% at 05:00 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
+- **Free disk space.** The disk was at 100% at 04:56 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
 - Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
 - Check 1 point with the vendor of the CLI: its rules say that a product that starts the CLI needs the vendor's commercial terms. The research note (section 3) has the details. This is a plain reading of a public page, not legal advice.
