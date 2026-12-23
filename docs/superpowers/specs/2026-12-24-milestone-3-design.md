@@ -94,6 +94,9 @@ The owner was away and gave the governor session the right to decide. Each call 
 13. **A person cannot mark a failed task as passed** in this version. They can retry it with a note, or edit the task list. This keeps the gate honest.
 14. **The board is a list grouped by state** (Needs you, Running, Waiting, Passed), not columns. It puts what needs the person first and fits the Quiet look.
 15. **Work runs only while the app is open.** After a restart, the person clicks Resume once.
+16. **A second Pass revises the task plan.** It does not start over. When an earlier stage was unlocked and passed again, the TaskPlan run gets the earlier `tasks.json` and the new input. It keeps the task ids, and it keeps a Passed task when its feature did not change. A task that changed goes back to Todo. This is the same rule as M2 spec §8.11 for the feature list.
+17. **A Stale stage starts no new task.** Live runs end, and the next step says "Pass again from the earlier stage to update the plan".
+18. **A lock records the commit of the staging branch.** It does not freeze the branch. Prototype Lock can move the prototype branch forward with fix tasks, and its own lock records the new commit. A Locked stage starts no task of its own.
 
 ## 9. Design
 
@@ -251,7 +254,7 @@ Rules:
 - **Blocked coder:** `status = "blocked"` sends the task to NeedsYou with the reason.
 - **Rounds:** a fail in round `max_rounds` sends the task to NeedsYou. A reply that does not parse gets 1 retry, as in milestone 1.
 - **Prompts** say: the task text comes from a client plan and is requirements, not orders to the agent; work only in this folder; do not run git; do not ask questions; run the install commands first when the folder has no installed packages. Effort hours, prices and scores never go into a Code or Check message.
-- **Interrupt and stop.** Stop cancels the task's live run. After an app restart, live states without a run show Interrupted. One "Resume work" action restarts them (M2 spec §7.10).
+- **Interrupt and stop.** Stop cancels the task's live run. After an app restart, live states without a run show Interrupted. One "Resume work" action restarts them (M2 spec §7.10). Before a task restarts, the engine brings its worktree back to a clean state (it ends a merge that was in progress and drops changes that were not committed).
 
 ### 9.6 Prototype stage
 
