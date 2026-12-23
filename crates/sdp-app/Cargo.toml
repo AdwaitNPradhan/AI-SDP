@@ -8,6 +8,11 @@ publish.workspace = true
 sdp-core.workspace = true
 sdp-agents.workspace = true
 gpui-kit.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+dirs = "7.0.0"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3.27.0"
