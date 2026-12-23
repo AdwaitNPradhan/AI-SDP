@@ -81,6 +81,8 @@ pub struct StageView {
     pub review: Option<PlanReview>,
     /// Suggested answers from question research, by question id (Discuss only).
     pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
+    /// The question ids that `inputs/answers.md` answers (Discuss only).
+    pub answered: BTreeSet<String>,
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
@@ -248,6 +250,16 @@ impl Engine {
         Ok(())
     }
 
+    /// The person accepted a suggested answer from question research. Only a question that has a
+    /// web answer counts.
+    pub fn mark_web_checked(&self, project: &str, stage: StageKind, question_id: &str) -> Result<(), EngineError> {
+        if !discuss::web_answers(self, project, stage)?.contains_key(question_id) {
+            return Err(EngineError::NotAllowed(format!("No web answer for question {question_id}.")));
+        }
+        self.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": question_id }));
+        Ok(())
+    }
+
     /// Saves the answers to `inputs/answers.md`, then asks the critic to score the plan again.
     /// The re-score goes the normal message way, so it waits when the critic is busy.
     pub fn submit_answers(
@@ -394,14 +406,18 @@ impl Engine {
         let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
         let flow = self.flow_data(project)?;
         let gate = sdp_core::gate(stage, &flow.input());
-        let (review, web_answers) =
-            if stage == StageKind::Discuss { (flow.review, flow.web_answers) } else { (None, BTreeMap::new()) };
+        let (review, web_answers, answered) = if stage == StageKind::Discuss {
+            (flow.review, flow.web_answers, flow.answered)
+        } else {
+            (None, BTreeMap::new(), BTreeSet::new())
+        };
         Ok(StageView {
             state: self.studio.read_stage(project, stage)?,
             gate,
             thread,
             review,
             web_answers,
+            answered,
             inputs: self.studio.list_files(project, stage, "inputs")?,
             artifacts: self.studio.list_files(project, stage, "artifacts")?,
             next_state: stage.next().map(|n| self.studio.read_stage(project, n)).transpose()?,
@@ -422,6 +438,24 @@ impl Engine {
             }
         }
         let before = self.studio.read_stage(project, stage)?;
+        // The stored status can be older than the files (a sync, a hand edit): check the gate again.
+        if before.status == StageStatus::GatePassed {
+            let report = sdp_core::gate(stage, &self.flow_data(project)?.input());
+            if !report.passed {
+                let dropped = StageAction::GateResult { passed: false, score: before.score };
+                if let Ok(state) = apply(&before, dropped, &NO_CTX) {
+                    self.set_stage(project, stage, &state)?;
+                }
+                let missing: Vec<&str> = report
+                    .checks
+                    .iter()
+                    .filter(|c| !c.ok)
+                    .map(|c| if c.needs.is_empty() { c.label.as_str() } else { c.needs.as_str() })
+                    .collect();
+                let text = format!("The gate does not pass now. Needs: {}.", missing.join(", "));
+                return Err(EngineError::NotAllowed(text));
+            }
+        }
         let action = StageAction::Lock { by: self.author.clone(), at: Utc::now(), input_hashes };
         let after = apply(&before, action, &NO_CTX)?;
         self.set_stage(project, stage, &after)?;

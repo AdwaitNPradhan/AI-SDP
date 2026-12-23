@@ -315,6 +315,31 @@ async fn an_answered_web_question_is_not_researched() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lock_checks_the_gate_again() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    // The stored status says "gate passed", but a research file is gone (a sync, a hand edit).
+    std::fs::remove_file(h.stage_dir().join("artifacts").join(research_file("Billing"))).unwrap();
+    assert_eq!(h.state().status, StageStatus::GatePassed);
+    let refused = h.engine.lock(SLUG, StageKind::Discuss).unwrap_err().to_string();
+    assert!(refused.contains("research 1 of 2"), "{refused}");
+    assert_ne!(h.state().status, StageStatus::Locked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_web_answer_is_recorded() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| answer_files(&h) == ["r1-q2.json"]).await;
+    h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q2").unwrap();
+    assert!(h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q1").is_err(), "no web answer for r1-q1");
+    assert_eq!(event_data(&h, "web_answer_checked"), [serde_json::json!({ "question_id": "r1-q2" })]);
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert!(view.answered.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_review_file_counts_as_no_review() {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
     h.pass_gate().await;

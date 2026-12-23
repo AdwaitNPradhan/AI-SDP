@@ -293,7 +293,8 @@ fn set_score_failed(engine: &Engine, project: &str, stage: StageKind, failed: bo
 fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
     let mut state = engine.studio.read_stage(project, stage)?;
     state.score_failed = true;
-    let score = read_review(engine, project, stage)?.map(|r| r.total());
+    // The review read must not stop this write: on an error the stored score stays.
+    let score = read_review(engine, project, stage).ok().flatten().map(|r| r.total()).or(state.score);
     let action = StageAction::GateResult { passed: false, score };
     // A stage that takes no gate result (locked, not started) keeps its status and gets the flag.
     let after = apply(&state, action, &MachineCtx { feature_lock_locked: false }).unwrap_or(state);
