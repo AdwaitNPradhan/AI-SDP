@@ -122,7 +122,8 @@ mod tests {
 
     #[test]
     fn gate_result_moves_between_active_and_gate_passed() {
-        let r = apply(&st(StageStatus::Active), StageAction::GateResult { passed: true, score: Some(86) }, &ctx(false)).unwrap();
+        let r = apply(&st(StageStatus::Active), StageAction::GateResult { passed: true, score: Some(86) }, &ctx(false))
+            .unwrap();
         assert_eq!((r.status, r.score), (StageStatus::GatePassed, Some(86)));
         let r = apply(&r, StageAction::GateResult { passed: true, score: Some(90) }, &ctx(false)).unwrap();
         assert_eq!((r.status, r.score), (StageStatus::GatePassed, Some(90)));

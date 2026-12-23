@@ -154,7 +154,13 @@ impl Studio {
     }
 
     /// Saves an attachment under `inputs/` with a safe, unique name.
-    pub fn save_input(&self, slug: &str, stage: StageKind, file_name: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+    pub fn save_input(
+        &self,
+        slug: &str,
+        stage: StageKind,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, StoreError> {
         let name = sanitize_file_name(file_name).ok_or_else(|| StoreError::UnsafeName(file_name.to_string()))?;
         let dir = self.stage_dir(slug, stage).join("inputs");
         self.checked(slug, &dir.join(&name))?;
@@ -464,10 +470,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.txt");
         std::fs::write(&p, "abc").unwrap();
-        assert_eq!(
-            hash_file(&p).unwrap(),
-            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
+        assert_eq!(hash_file(&p).unwrap(), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     #[test]
@@ -476,7 +479,10 @@ mod tests {
         s.create_project(&acme()).unwrap();
         assert!(matches!(s.read_stage("../x", StageKind::Discuss), Err(StoreError::UnsafeName(_))));
         assert!(matches!(s.read_project(".."), Err(StoreError::UnsafeName(_))));
-        assert!(matches!(s.append_thread("a/b", StageKind::Discuss, &ThreadEntry::System { ts: Utc::now(), text: String::new() }), Err(StoreError::UnsafeName(_))));
+        assert!(matches!(
+            s.append_thread("a/b", StageKind::Discuss, &ThreadEntry::System { ts: Utc::now(), text: String::new() }),
+            Err(StoreError::UnsafeName(_))
+        ));
         // A project.toml whose slug points elsewhere is not listed.
         let mut evil = ProjectConfig::new("Evil", "x", Track::Fixed);
         evil.slug = "../../outside".into();

@@ -131,7 +131,10 @@ mod tests {
     fn nested_paragraph_closes_do_not_repeat_text() {
         let text = "x".repeat(1000);
         let closes = "</w:p>".repeat(500);
-        let xml = format!("<w:document><w:body>{}<w:r><w:t>{text}</w:t></w:r>{closes}</w:body></w:document>", "<w:p>".repeat(500));
+        let xml = format!(
+            "<w:document><w:body>{}<w:r><w:t>{text}</w:t></w:r>{closes}</w:body></w:document>",
+            "<w:p>".repeat(500)
+        );
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(xml.as_bytes()).unwrap();

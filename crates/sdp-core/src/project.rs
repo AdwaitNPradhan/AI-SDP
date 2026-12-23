@@ -71,10 +71,7 @@ const DEFAULT_AGENTS: [(StageKind, &[&str]); 6] = [
             "testing-test-automation-engineer",
         ],
     ),
-    (
-        StageKind::Ship,
-        &["engineering-devops-automator", "testing-reality-checker", "security-senior-secops"],
-    ),
+    (StageKind::Ship, &["engineering-devops-automator", "testing-reality-checker", "security-senior-secops"]),
 ];
 
 impl ProjectConfig {

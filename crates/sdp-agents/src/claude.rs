@@ -98,11 +98,13 @@ impl LineParser for ClaudeParser {
         match v["type"].as_str() {
             Some("stream_event") => {
                 let delta = &v["event"]["delta"];
-                if v["event"]["type"] == "content_block_delta" && delta["type"] == "text_delta"
-                    && let Some(t) = delta["text"].as_str() {
-                        self.saw_delta = true;
-                        out.push(AgentEvent::Text(t.to_string()));
-                    }
+                if v["event"]["type"] == "content_block_delta"
+                    && delta["type"] == "text_delta"
+                    && let Some(t) = delta["text"].as_str()
+                {
+                    self.saw_delta = true;
+                    out.push(AgentEvent::Text(t.to_string()));
+                }
             }
             Some("assistant") => {
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
@@ -217,7 +219,12 @@ mod tests {
 
     const U1: &str = "0193f1d2-6c8e-7a00-8000-000000000001";
 
-    fn spec(dir: &std::path::Path, policy: ToolPolicy, session: SessionMode, schema: Option<serde_json::Value>) -> RunSpec {
+    fn spec(
+        dir: &std::path::Path,
+        policy: ToolPolicy,
+        session: SessionMode,
+        schema: Option<serde_json::Value>,
+    ) -> RunSpec {
         RunSpec {
             run_id: "r1".into(),
             model: Some("opus".into()),
@@ -322,7 +329,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("runs/r1")).unwrap();
         std::fs::write(d.path().join("runs/r1/system.md"), "old").unwrap();
-        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        let r =
+            ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(d.path().join("runs/r1/system.md")).unwrap(), "old");
     }
@@ -331,7 +339,8 @@ mod tests {
     fn existing_run_dir_is_refused() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("runs/r1")).unwrap();
-        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        let r =
+            ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert!(r.is_err());
     }
 
@@ -342,7 +351,8 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("runs")).unwrap();
         std::os::unix::fs::symlink(outside.path(), d.path().join("runs/r1")).unwrap();
-        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        let r =
+            ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert!(matches!(r, Err(BackendError::UnsafePath(_))));
         assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
     }

@@ -31,7 +31,9 @@ fn run(root: &Path, args: &[&str]) -> Result<Output, GitError> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0") // fail instead of waiting for a password nobody sees
         .output()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { GitError::NotFound } else { failed(args, &e.to_string()) })
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { GitError::NotFound } else { failed(args, &e.to_string()) }
+        })
 }
 
 fn failed(args: &[&str], stderr: &str) -> GitError {

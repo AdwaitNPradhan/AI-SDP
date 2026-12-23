@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{Refusal, ThreadItem};
 use sdp_core::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{Refusal, ThreadItem};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const SLUG: &str = "acme-crm";
@@ -43,7 +43,11 @@ impl Harness {
         let agents = dir.path().join("agents");
         std::fs::create_dir_all(&agents).unwrap();
         for id in [LEAD, "product-trend-researcher", "research-synthesist", "product-manager"] {
-            std::fs::write(agents.join(format!("{id}.md")), format!("---\nname: {id}\ndescription: Test.\n---\nYou are {id}.\n")).unwrap();
+            std::fs::write(
+                agents.join(format!("{id}.md")),
+                format!("---\nname: {id}\ndescription: Test.\n---\nYou are {id}.\n"),
+            )
+            .unwrap();
         }
 
         let seq_dir = dir.path().join("seq");
@@ -104,7 +108,11 @@ impl Harness {
     }
 
     fn send(&self, text: &str) -> Result<(), EngineError> {
-        self.engine.send_message(SLUG, StageKind::Discuss, PersonMessage { text: text.into(), attachments: vec![], model: None })
+        self.engine.send_message(
+            SLUG,
+            StageKind::Discuss,
+            PersonMessage { text: text.into(), attachments: vec![], model: None },
+        )
     }
 
     /// Collects thread entries until `n` runs have ended.
@@ -263,7 +271,9 @@ async fn long_text_saved_as_input() {
     h.send(&"x".repeat(2001)).unwrap();
     let entries = h.until_runs_end(1).await;
     assert_eq!(std::fs::read_to_string(h.stage_dir().join("inputs/paste-001.md")).unwrap().len(), 2001);
-    assert!(matches!(&entries[0], ThreadEntry::Person { text, .. } if text == "Pasted text saved as inputs/paste-001.md."));
+    assert!(
+        matches!(&entries[0], ThreadEntry::Person { text, .. } if text == "Pasted text saved as inputs/paste-001.md.")
+    );
     // The agent gets the file name, not the text, and a list of files to read (it has no search tools).
     let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
     assert!(stdin.contains("- inputs/paste-001.md") && !stdin.contains("xxxxxxxx"), "{stdin}");
@@ -316,7 +326,8 @@ async fn pass_copies_artifacts_and_starts_next() {
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
     assert_eq!(h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap(), StageKind::FeatureLock);
     let next = h.root().join("projects").join(SLUG).join("stages").join(StageKind::FeatureLock.dir_name());
-    let state: sdp_core::StageState = toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
+    let state: sdp_core::StageState =
+        toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
     assert_eq!(state.status, StageStatus::Active);
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
     assert!(next.join("inputs/from-01-discuss/research/billing.md").is_file());

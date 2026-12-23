@@ -55,12 +55,22 @@ pub struct Usage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     /// The process started (until then the run only waits for a pool slot).
-    Spawned { pid: u32 },
+    Spawned {
+        pid: u32,
+    },
     Text(String),
-    ToolUse { name: String, input: Value },
-    ToolResult { ok: bool },
+    ToolUse {
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        ok: bool,
+    },
     Usage(Usage),
-    Done { result: String, structured: Option<Value> },
+    Done {
+        result: String,
+        structured: Option<Value>,
+    },
     Error(String),
 }
 

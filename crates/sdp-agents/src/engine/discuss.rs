@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use sdp_core::{
-    EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind, StageStatus, ThreadEntry, apply,
-    discuss_gate, slugify,
+    EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind,
+    StageStatus, ThreadEntry, apply, discuss_gate, slugify,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +16,8 @@ const RESEARCHER: &str = "product-trend-researcher";
 const REVIEW_JSON: &str = "plan-review.json";
 
 pub(super) fn score_instructions() -> String {
-    let rubric: String = RUBRIC.iter().map(|(id, label, weight)| format!("\n- {id}: {label} (weight {weight})")).collect();
+    let rubric: String =
+        RUBRIC.iter().map(|(id, label, weight)| format!("\n- {id}: {label} (weight {weight})")).collect();
     format!("{}\nRubric:{rubric}\n", include_str!("../prompts/discuss_score.md"))
 }
 
@@ -60,7 +61,12 @@ pub(super) fn after_score(
                 ..info.clone()
             };
             let message = format!("Your last reply did not match the schema: {e}. Reply again with JSON only.");
-            return engine.start_run(retry, message, ToolPolicy::ReadOnly, Some(engine.studio.stage_dir(project, stage)));
+            return engine.start_run(
+                retry,
+                message,
+                ToolPolicy::ReadOnly,
+                Some(engine.studio.stage_dir(project, stage)),
+            );
         }
         Err(e) => {
             let entry = ThreadEntry::System { ts: Utc::now(), text: format!("Plan review failed: {e}") };
@@ -112,7 +118,12 @@ pub(super) fn after_research(
 /// from the critic, which read untrusted inputs, and goes to an agent with web access.
 fn research_message(f: &FeatureBrief, plan_summary: &str) -> String {
     let clip = |s: &str, max: usize| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>();
-    format!("Feature: {}\nSummary: {}\n\nPlan summary: {}", clip(&f.name, 80), clip(&f.summary, 300), clip(plan_summary, 600))
+    format!(
+        "Feature: {}\nSummary: {}\n\nPlan summary: {}",
+        clip(&f.name, 80),
+        clip(&f.summary, 300),
+        clip(plan_summary, 600)
+    )
 }
 
 fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
@@ -126,7 +137,12 @@ pub(super) fn read_review(engine: &Engine, project: &str, stage: StageKind) -> R
 }
 
 /// How many of the review's features have a research file.
-pub(super) fn researched(engine: &Engine, project: &str, stage: StageKind, review: Option<&PlanReview>) -> Result<usize, EngineError> {
+pub(super) fn researched(
+    engine: &Engine,
+    project: &str,
+    stage: StageKind,
+    review: Option<&PlanReview>,
+) -> Result<usize, EngineError> {
     let mut n = 0;
     for f in review.map_or(&[][..], |r| r.features.as_slice()) {
         if engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some() {

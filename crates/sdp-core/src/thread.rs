@@ -94,9 +94,11 @@ pub fn fold_thread(entries: &[ThreadEntry], live: &HashSet<String>) -> Vec<Threa
     }
     for item in &mut items {
         if let ThreadItem::Run(r) = item
-            && r.state == RunState::Running && !live.contains(&r.run_id) {
-                r.state = RunState::Ended(RunStatus::Interrupted);
-            }
+            && r.state == RunState::Running
+            && !live.contains(&r.run_id)
+        {
+            r.state = RunState::Ended(RunStatus::Interrupted);
+        }
     }
     items
 }
@@ -110,7 +112,13 @@ mod tests {
     fn entries() -> Vec<ThreadEntry> {
         let ts = Utc::now();
         vec![
-            ThreadEntry::Person { ts, author: "owner".into(), text: "plan".into(), attachments: vec![], to_agent: None },
+            ThreadEntry::Person {
+                ts,
+                author: "owner".into(),
+                text: "plan".into(),
+                attachments: vec![],
+                to_agent: None,
+            },
             ThreadEntry::RunStarted { ts, run_id: "r1".into(), agent: "critic".into(), purpose: RunPurpose::Score },
             ThreadEntry::RunStarted { ts, run_id: "r2".into(), agent: "researcher".into(), purpose: RunPurpose::Chat },
             ThreadEntry::RunEnded {

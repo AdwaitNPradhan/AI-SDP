@@ -102,7 +102,8 @@ mod tests {
     fn skips_files_without_front_matter_and_unquotes_values() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("plain.md"), "# no front matter").unwrap();
-        std::fs::write(dir.path().join("q.md"), "---\nname: \"Quoted: Name\"\ndescription: d\n---\n\nBody here.\n").unwrap();
+        std::fs::write(dir.path().join("q.md"), "---\nname: \"Quoted: Name\"\ndescription: d\n---\n\nBody here.\n")
+            .unwrap();
         let lib = AgentLibrary::load(dir.path()).unwrap();
         assert_eq!(lib.len(), 1);
         let q = lib.get("q").unwrap();

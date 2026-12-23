@@ -72,7 +72,8 @@ fn alive(pid: u32) -> bool {
 async fn streams_and_ends_with_done() {
     let d = tempfile::tempdir().unwrap();
     let sup = Supervisor::new(4);
-    let ev = collect(sup.start(fake(&[("FAKE_FIXTURE", "text.jsonl")]), spec(d.path(), "r1", Duration::from_secs(10)))).await;
+    let ev = collect(sup.start(fake(&[("FAKE_FIXTURE", "text.jsonl")]), spec(d.path(), "r1", Duration::from_secs(10))))
+        .await;
     assert!(matches!(ev[0], AgentEvent::Spawned { .. }));
     assert!(matches!(ev.last(), Some(AgentEvent::Done { result, .. }) if result == "Hello"));
     assert_eq!(ev.iter().filter(|e| e.is_final()).count(), 1);
@@ -86,7 +87,10 @@ async fn missing_binary_yields_error() {
     let backend: Arc<dyn Backend> = Arc::new(ClaudeBackend { program: "/nonexistent/claude".into() });
     let ev = collect(Supervisor::new(1).start(backend, spec(d.path(), "r1", Duration::from_secs(5)))).await;
     assert_eq!(ev.len(), 1);
-    assert!(matches!(&ev[0], AgentEvent::Error(e) if e.starts_with("claude not found at /nonexistent/claude")), "{ev:?}");
+    assert!(
+        matches!(&ev[0], AgentEvent::Error(e) if e.starts_with("claude not found at /nonexistent/claude")),
+        "{ev:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

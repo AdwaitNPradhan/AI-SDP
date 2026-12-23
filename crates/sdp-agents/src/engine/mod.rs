@@ -168,7 +168,12 @@ impl Engine {
         Ok(())
     }
 
-    pub fn send_message(self: &Arc<Self>, project: &str, stage: StageKind, msg: PersonMessage) -> Result<(), EngineError> {
+    pub fn send_message(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        msg: PersonMessage,
+    ) -> Result<(), EngineError> {
         let _io = lock(&self.io);
         let cfg = self.studio.read_project(project)?;
         if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
@@ -199,13 +204,21 @@ impl Engine {
                         let md_path = self.studio.save_input(project, stage, &format!("{stem}.md"), md.as_bytes())?;
                         saved.push(format!("inputs/{}", md_path.file_name().unwrap_or_default().to_string_lossy()));
                     }
-                    Err(e) => notes.push(format!("Could not turn {dest_name} into Markdown: {e}. The original file is kept.")),
+                    Err(e) => {
+                        notes.push(format!("Could not turn {dest_name} into Markdown: {e}. The original file is kept."))
+                    }
                 }
             }
         }
 
         let to_agent = Some(agent.clone());
-        let person = ThreadEntry::Person { ts: Utc::now(), author: self.author.clone(), text: thread_text, attachments: saved, to_agent };
+        let person = ThreadEntry::Person {
+            ts: Utc::now(),
+            author: self.author.clone(),
+            text: thread_text,
+            attachments: saved,
+            to_agent,
+        };
         self.append(project, stage, person)?;
         for text in notes {
             self.append(project, stage, ThreadEntry::System { ts: Utc::now(), text })?;
@@ -293,7 +306,8 @@ impl Engine {
         if self.studio.read_stage(project, stage)?.status != StageStatus::Locked {
             return Err(EngineError::NotAllowed(format!("Lock {} before you pass it on.", stage.label())));
         }
-        let next = stage.next().ok_or_else(|| EngineError::NotAllowed(format!("{} is the last stage.", stage.label())))?;
+        let next =
+            stage.next().ok_or_else(|| EngineError::NotAllowed(format!("{} is the last stage.", stage.label())))?;
         let next_before = self.studio.read_stage(project, next)?;
         if next_before.status != StageStatus::NotStarted {
             return Err(EngineError::NotAllowed(format!("{} has already started.", next.label())));
@@ -347,7 +361,11 @@ impl Engine {
                 SessionMode::New(id)
             }
         };
-        let purpose = if stage == StageKind::Discuss && agent == lead(&cfg, stage)? { RunPurpose::Score } else { RunPurpose::Chat };
+        let purpose = if stage == StageKind::Discuss && agent == lead(&cfg, stage)? {
+            RunPurpose::Score
+        } else {
+            RunPurpose::Chat
+        };
         let message = format!("{text}{}", self.inputs_listing(project, stage)?);
         let info = RunInfo {
             run_id: new_run_id(),
@@ -416,17 +434,28 @@ impl Engine {
         while let Some(ev) = handle.events.recv().await {
             let run = Some(info.run_id.as_str());
             match &ev {
-                AgentEvent::Text(t) => self.event(&info.project, info.stage, run, EventKind::AgentText, json!({ "text": t })),
-                AgentEvent::ToolUse { name, input } => {
-                    self.event(&info.project, info.stage, run, EventKind::ToolUse, json!({ "name": name, "input": input }))
+                AgentEvent::Text(t) => {
+                    self.event(&info.project, info.stage, run, EventKind::AgentText, json!({ "text": t }))
                 }
+                AgentEvent::ToolUse { name, input } => self.event(
+                    &info.project,
+                    info.stage,
+                    run,
+                    EventKind::ToolUse,
+                    json!({ "name": name, "input": input }),
+                ),
                 AgentEvent::Usage(u) => self.event(&info.project, info.stage, run, EventKind::Usage, json!(u)),
                 _ => {}
             }
             if ev.is_final() {
                 last = Some(ev.clone());
             }
-            let update = EngineUpdate::Run { project: info.project.clone(), stage: info.stage, run_id: info.run_id.clone(), event: ev };
+            let update = EngineUpdate::Run {
+                project: info.project.clone(),
+                stage: info.stage,
+                run_id: info.run_id.clone(),
+                event: ev,
+            };
             let _ = self.updates.send(update);
         }
         let engine = self.clone();
@@ -542,7 +571,14 @@ impl Engine {
 
     /// The event log is a record for the visualizer; a failed write must not stop the work.
     fn event(&self, project: &str, stage: StageKind, run_id: Option<&str>, kind: EventKind, data: Value) {
-        let e = Event { ts: Utc::now(), project: project.to_string(), stage, run_id: run_id.map(str::to_string), kind, data };
+        let e = Event {
+            ts: Utc::now(),
+            project: project.to_string(),
+            stage,
+            run_id: run_id.map(str::to_string),
+            kind,
+            data,
+        };
         let _ = EventLog::new(&self.studio.project_dir(project), &self.session_id).append(&e);
     }
 
@@ -562,7 +598,10 @@ fn stage_agents(cfg: &ProjectConfig, stage: StageKind) -> &[AgentRef] {
 }
 
 fn lead(cfg: &ProjectConfig, stage: StageKind) -> Result<String, EngineError> {
-    stage_agents(cfg, stage).first().map(|a| a.agent.clone()).ok_or_else(|| EngineError::UnknownAgent("lead".to_string()))
+    stage_agents(cfg, stage)
+        .first()
+        .map(|a| a.agent.clone())
+        .ok_or_else(|| EngineError::UnknownAgent("lead".to_string()))
 }
 
 /// `@x rest` goes to the one agent whose id is `x` or starts with `x`; anything else goes to the lead.
