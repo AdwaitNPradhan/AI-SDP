@@ -149,8 +149,8 @@ pub(super) fn researched(
     Ok(n)
 }
 
-fn update_gate(
-    engine: &Arc<Engine>,
+pub(super) fn update_gate(
+    engine: &Engine,
     project: &str,
     stage: StageKind,
     review: Option<&PlanReview>,

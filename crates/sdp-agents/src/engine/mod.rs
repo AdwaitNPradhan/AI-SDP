@@ -12,7 +12,7 @@ use chrono::Utc;
 use sdp_core::{
     AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, MachineCtx, PlanReview, ProjectConfig, Refusal,
     RunPurpose, RunStatus, StageAction, StageKind, StageState, StageStatus, StoreError, Studio, ThreadEntry,
-    ThreadItem, apply, compose_system_prompt, docx_to_markdown, fold_thread, hash_file,
+    ThreadItem, apply, compose_system_prompt, docx_to_markdown, fold_thread, hash_file, stages_to_mark_stale,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -198,6 +198,11 @@ impl Engine {
         Ok(())
     }
 
+    /// A stage input named in the thread, if it is a plain file inside the stage folder.
+    pub fn input_path(&self, project: &str, stage: StageKind, rel: &str) -> Option<PathBuf> {
+        self.studio.input_path(project, stage, rel).ok()
+    }
+
     /// The agent's display name ("Master Plan Architect"), or its id if it is unknown.
     pub fn agent_name(&self, id: &str) -> String {
         self.library.get(id).map_or_else(|| id.to_string(), |d| d.name.clone())
@@ -355,6 +360,40 @@ impl Engine {
         Ok(after)
     }
 
+    /// A person unlocks a locked stage and says why. Later stages that have started go Stale.
+    pub fn reopen(&self, project: &str, stage: StageKind, reason: &str) -> Result<StageState, EngineError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(EngineError::NotAllowed("Give a reason to unlock.".to_string()));
+        }
+        let _io = lock(&self.io);
+        let before = self.studio.read_stage(project, stage)?;
+        let feature_lock_locked =
+            self.studio.read_stage(project, StageKind::FeatureLock)?.status == StageStatus::Locked;
+        let after =
+            apply(&before, StageAction::Reopen { by: self.author.clone() }, &MachineCtx { feature_lock_locked })?;
+        self.set_stage(project, stage, &after)?;
+        let mut states = std::collections::BTreeMap::new();
+        for kind in StageKind::ALL {
+            states.insert(kind, self.studio.read_stage(project, kind)?);
+        }
+        for later in stages_to_mark_stale(stage, &states) {
+            let stale = apply(&states[&later], StageAction::MarkStale, &NO_CTX)?;
+            self.set_stage(project, later, &stale)?;
+            self.event(project, later, None, EventKind::StageStale, json!({ "because": stage.dir_name() }));
+        }
+        let text = format!("Unlocked by {}: {reason}", self.author);
+        self.append(project, stage, ThreadEntry::System { ts: Utc::now(), text })?;
+        if stage == StageKind::Discuss {
+            // Nothing changed yet, so the old score and research may pass the gate again.
+            let review = discuss::read_review(self, project, stage)?;
+            discuss::update_gate(self, project, stage, review.as_ref())?;
+        }
+        let message = format!("Reopen {} v{} ({project})\n\n{reason}", stage.dir_name(), after.version);
+        self.commit(&Path::new("projects").join(project), &message);
+        Ok(self.studio.read_stage(project, stage)?)
+    }
+
     /// Carries a locked stage's artifacts into the next stage and starts it. No agent run starts.
     pub fn pass_to_next(&self, project: &str, stage: StageKind) -> Result<StageKind, EngineError> {
         let _io = lock(&self.io);
@@ -364,7 +403,7 @@ impl Engine {
         let next =
             stage.next().ok_or_else(|| EngineError::NotAllowed(format!("{} is the last stage.", stage.label())))?;
         let next_before = self.studio.read_stage(project, next)?;
-        if next_before.status != StageStatus::NotStarted {
+        if !matches!(next_before.status, StageStatus::NotStarted | StageStatus::Stale) {
             return Err(EngineError::NotAllowed(format!("{} has already started.", next.label())));
         }
         let files = self.studio.list_files(project, stage, "artifacts")?;

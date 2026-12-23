@@ -1,7 +1,9 @@
 //! Stage title, score, gate, and the Lock and Pass buttons (each asks first).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::StageKind;
 
@@ -35,8 +37,15 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
             let ask = match c {
                 Confirm::Lock => "Lock this stage? Its plan is then fixed and saved to git.",
                 Confirm::Pass => "Move to the next stage? The results go with it.",
+                Confirm::Unlock => "Unlock? Later stages must then be done again.",
+            };
+            let yes = match c {
+                Confirm::Lock => "Lock",
+                Confirm::Pass => "Pass",
+                Confirm::Unlock => "Unlock",
             };
             row.child(div().text_sm().child(ask))
+                .when(c == Confirm::Unlock, |r| r.child(div().w(px(300.)).child(Input::new(&ws.unlock_reason).small())))
                 .child(
                     Button::new("confirm-no")
                         .small()
@@ -47,25 +56,32 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
                     Button::new("confirm-yes")
                         .small()
                         .primary()
-                        .label(if c == Confirm::Lock { "Lock" } else { "Pass" })
-                        .on_click(cx.listener(move |this, _, _, cx| this.confirmed(c, cx))),
+                        .label(yes)
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirmed(c, window, cx))),
                 )
         }
-        None => row
-            .child(
-                Button::new("lock")
-                    .small()
-                    .label("Lock")
-                    .disabled(!actions.lock)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Lock), cx))),
-            )
-            .child(
-                Button::new("pass")
-                    .small()
-                    .primary()
-                    .label("Next stage ▸")
-                    .disabled(!actions.pass)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Pass), cx))),
-            ),
+        None if actions.unlock => row.child(
+            Button::new("unlock")
+                .small()
+                .label("Unlock")
+                .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Unlock), cx))),
+        ),
+        None => row.child(
+            Button::new("lock")
+                .small()
+                .label("Lock")
+                .disabled(!actions.lock)
+                .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Lock), cx))),
+        ),
     }
+    .when(ws.confirm.is_none(), |row| {
+        row.child(
+            Button::new("pass")
+                .small()
+                .primary()
+                .label("Next stage ▸")
+                .disabled(!actions.pass)
+                .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Pass), cx))),
+        )
+    })
 }

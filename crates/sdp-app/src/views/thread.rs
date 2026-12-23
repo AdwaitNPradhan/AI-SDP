@@ -1,7 +1,6 @@
 //! The stage thread: person messages, streaming run cards, the score card and system notes.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
@@ -11,7 +10,7 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
-use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
+use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
 
 use crate::state::is_image;
 use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
@@ -26,8 +25,8 @@ pub struct ThreadView {
     scroller: Entity<MessageScrollerState>,
     score_bar: u8,
     research: (usize, usize),
-    /// The shown stage's folder; attachment paths are relative to it.
-    dir: Option<PathBuf>,
+    /// The shown project and stage; attachment paths are relative to its folder.
+    place: Option<(String, StageKind)>,
 }
 
 impl ThreadView {
@@ -40,12 +39,12 @@ impl ThreadView {
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             score_bar: 80,
             research: (0, 0),
-            dir: None,
+            place: None,
         }
     }
 
-    pub fn set_dir(&mut self, dir: PathBuf) {
-        self.dir = Some(dir);
+    pub fn set_place(&mut self, slug: String, stage: StageKind) {
+        self.place = Some((slug, stage));
     }
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
@@ -166,10 +165,13 @@ impl ThreadView {
                         .bg(t.accent.opacity(0.10))
                         .child(div().text_xs().text_color(t.muted).child(format!("{author}{to}")))
                         .child(div().text_sm().child(text.clone()))
-                        .when_some(self.dir.as_ref(), |d, dir| {
-                            let images = attachments.iter().filter(|a| is_image(a)).map(|a| {
-                                img(dir.join(a)).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md()
-                            });
+                        .when_some(self.place.as_ref(), |d, (slug, stage)| {
+                            // Thread files can come from teammates: draw only plain files inside this stage.
+                            let images = attachments
+                                .iter()
+                                .filter(|a| is_image(a))
+                                .filter_map(|a| self.engine.input_path(slug, *stage, a))
+                                .map(|p| img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md());
                             d.child(h_flex().gap_2().flex_wrap().children(images))
                         })
                         .when(attachments.iter().any(|a| !is_image(a)), |d| {

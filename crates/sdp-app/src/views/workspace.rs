@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -32,6 +33,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Confirm {
     Lock,
     Pass,
+    Unlock,
 }
 
 pub struct Workspace {
@@ -45,6 +47,8 @@ pub struct Workspace {
     pub composer: Entity<Composer>,
     pub show_right: bool,
     pub confirm: Option<Confirm>,
+    /// Why the person unlocks a stage; asked for before Unlock.
+    pub unlock_reason: Entity<InputState>,
     pub push_status: Option<String>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -72,6 +76,9 @@ impl Workspace {
             composer,
             show_right: true,
             confirm: None,
+            unlock_reason: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
+            }),
             push_status: None,
             focus,
             _subs: vec![sub],
@@ -92,9 +99,8 @@ impl Workspace {
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
                 let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
                 let items = with_thread.then(|| view.thread.clone());
-                let dir = self.engine.stage_dir(&slug, stage);
                 self.thread.update(cx, |th, cx| {
-                    th.set_dir(dir);
+                    th.set_place(slug.clone(), stage);
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
@@ -162,8 +168,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The person said yes to Lock or Pass.
-    pub fn confirmed(&mut self, what: Confirm, cx: &mut Context<Self>) {
+    /// The person said yes to Lock, Pass or Unlock.
+    pub fn confirmed(&mut self, what: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm = None;
         let Some((slug, stage)) = self.selected.clone() else { return };
         match what {
@@ -178,6 +184,21 @@ impl Workspace {
                 }
                 Err(e) => self.notice = Some(format!("Could not pass on: {e}")),
             },
+            Confirm::Unlock => {
+                let reason = self.unlock_reason.read(cx).value().to_string();
+                match self.engine.reopen(&slug, stage, &reason) {
+                    Ok(_) => {
+                        self.unlock_reason.update(cx, |s, cx| s.set_value("", window, cx));
+                        self.reload();
+                        self.refresh_view(false, cx);
+                    }
+                    Err(e) => {
+                        // Keep the question open so the person can fix the reason.
+                        self.confirm = Some(Confirm::Unlock);
+                        self.notice = Some(format!("Could not unlock: {e}"));
+                    }
+                }
+            }
         }
         cx.notify();
     }

@@ -194,6 +194,17 @@ impl Studio {
         Ok(path)
     }
 
+    /// The path of a stage input named in a thread entry (`inputs/<name>`): only a plain file in that folder.
+    pub fn input_path(&self, slug: &str, stage: StageKind, rel: &str) -> Result<PathBuf, StoreError> {
+        let rest = rel.strip_prefix("inputs/").ok_or_else(|| StoreError::UnsafeName(rel.to_string()))?;
+        let path = self.stage_dir(slug, stage).join("inputs").join(safe_rel(rest)?);
+        self.checked(slug, &path)?;
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(StoreError::UnsafeName(rel.to_string()));
+        }
+        Ok(path)
+    }
+
     pub fn read_artifact(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
         let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
         self.checked(slug, &path)?;
@@ -358,6 +369,30 @@ mod tests {
     }
     fn acme() -> ProjectConfig {
         ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)
+    }
+
+    #[test]
+    fn input_path_only_allows_plain_input_files() {
+        let (dir, s) = studio();
+        s.create_project(&acme()).unwrap();
+        s.save_input("acme-crm", StageKind::Discuss, "shot.png", b"png").unwrap();
+        let ok = s.input_path("acme-crm", StageKind::Discuss, "inputs/shot.png").unwrap();
+        assert!(ok.ends_with("stages/01-discuss/inputs/shot.png"), "{}", ok.display());
+        for bad in [
+            "inputs/../../../etc/passwd",
+            "/etc/passwd",
+            "artifacts/x.png",
+            "inputs/missing.png",
+            "inputs/",
+            "shot.png",
+        ] {
+            assert!(s.input_path("acme-crm", StageKind::Discuss, bad).is_err(), "{bad}");
+        }
+        let outside = dir.path().join("outside.png");
+        fs::write(&outside, b"x").unwrap();
+        let link = s.stage_dir("acme-crm", StageKind::Discuss).join("inputs/link.png");
+        std::os::unix::fs::symlink(&outside, link).unwrap();
+        assert!(s.input_path("acme-crm", StageKind::Discuss, "inputs/link.png").is_err());
     }
 
     #[test]

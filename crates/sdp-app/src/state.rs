@@ -73,13 +73,16 @@ pub struct HeaderActions {
     pub lock: bool,
     pub pass: bool,
     pub composer: bool,
+    pub unlock: bool,
 }
 
 pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: usize) -> HeaderActions {
     HeaderActions {
         lock: state.status == StageStatus::GatePassed && live_runs == 0,
-        pass: state.status == StageStatus::Locked && next.is_some_and(|n| n.status == StageStatus::NotStarted),
+        pass: state.status == StageStatus::Locked
+            && next.is_some_and(|n| matches!(n.status, StageStatus::NotStarted | StageStatus::Stale)),
         composer: state.status != StageStatus::Locked,
+        unlock: state.status == StageStatus::Locked && live_runs == 0,
     }
 }
 
@@ -319,7 +322,10 @@ mod tests {
         let a = header_actions(&st(GatePassed), Some(&st(NotStarted)), 1);
         assert_eq!((a.lock, a.pass), (false, false));
         let a = header_actions(&st(Locked), Some(&st(NotStarted)), 0);
-        assert_eq!((a.lock, a.pass, a.composer), (false, true, false));
+        assert_eq!((a.lock, a.pass, a.composer, a.unlock), (false, true, false, true));
+        assert!(header_actions(&st(Locked), Some(&st(Stale)), 0).pass);
+        assert!(!header_actions(&st(Locked), Some(&st(Stale)), 1).unlock);
+        assert!(!header_actions(&st(GatePassed), None, 0).unlock);
         assert!(!header_actions(&st(Locked), Some(&st(Active)), 0).pass);
         assert!(!header_actions(&st(Locked), None, 0).pass);
         assert!(header_actions(&st(Active), None, 0).composer);

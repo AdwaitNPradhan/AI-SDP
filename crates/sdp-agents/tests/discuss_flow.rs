@@ -392,6 +392,37 @@ async fn pass_copies_artifacts_and_starts_next() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn unlock_needs_a_reason_and_marks_later_stages_stale() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    assert!(matches!(h.engine.reopen(SLUG, StageKind::Discuss, "not locked"), Err(EngineError::Refused(_))));
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap();
+    assert!(matches!(h.engine.reopen(SLUG, StageKind::Discuss, "  "), Err(EngineError::NotAllowed(_))));
+
+    let state = h.engine.reopen(SLUG, StageKind::Discuss, "Client wants a map").unwrap();
+    // Nothing changed since the score, so the gate passes again at once.
+    assert_eq!((state.status, state.version), (StageStatus::GatePassed, 2));
+    assert_eq!(state.locked_by, None);
+    assert_eq!(h.state(), state);
+    let next = h.root().join("projects").join(SLUG).join("stages").join(StageKind::FeatureLock.dir_name());
+    let read_next =
+        || toml::from_str::<sdp_core::StageState>(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
+    assert_eq!(read_next().status, StageStatus::Stale);
+    let unlocked = h.thread().into_iter().any(
+        |e| matches!(e, ThreadEntry::System { text, .. } if text == "Unlocked by Test Person: Client wants a map"),
+    );
+    assert!(unlocked, "{:?}", h.thread());
+    assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Reopen 01-discuss v2 (acme-crm)");
+    assert_eq!(git(&h.root(), &["log", "-1", "--format=%b"]).trim(), "Client wants a map");
+
+    // Lock again and pass on to the stale stage.
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap(), StageKind::FeatureLock);
+    assert_eq!(read_next().status, StageStatus::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stage_view_reports_gate_and_lists() {
     let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
     h.pass_gate().await;
