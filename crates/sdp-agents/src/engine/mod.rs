@@ -3,7 +3,7 @@
 
 mod discuss;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -82,6 +82,35 @@ pub struct StageView {
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
+}
+
+/// Owned copies of what `sdp_core::FlowInput` borrows.
+pub(crate) struct FlowData {
+    pub cfg: ProjectConfig,
+    pub stages: BTreeMap<StageKind, StageState>,
+    pub review: Option<PlanReview>,
+    pub researched: usize,
+    pub estimate: Option<sdp_core::Estimate>,
+    pub answered: BTreeSet<String>,
+    pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
+    pub runs: Vec<sdp_core::RunBrief>,
+    pub limit: Option<sdp_core::LimitStatus>,
+}
+
+impl FlowData {
+    pub fn input(&self) -> sdp_core::FlowInput<'_> {
+        sdp_core::FlowInput {
+            cfg: &self.cfg,
+            stages: &self.stages,
+            review: self.review.as_ref(),
+            researched: self.researched,
+            estimate: self.estimate.as_ref(),
+            answered: &self.answered,
+            web_answers: &self.web_answers,
+            runs: &self.runs,
+            limit: self.limit.as_ref(),
+        }
+    }
 }
 
 const NO_CTX: MachineCtx = MachineCtx { feature_lock_locked: false };
@@ -314,17 +343,33 @@ impl Engine {
         Ok(out)
     }
 
-    pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
+    /// Reads what the app rules (`sdp_core::flow`) need for one project.
+    pub(crate) fn flow_data(&self, project: &str) -> Result<FlowData, EngineError> {
         let cfg = self.studio.read_project(project)?;
+        let mut stages = BTreeMap::new();
+        for stage in StageKind::ALL {
+            stages.insert(stage, self.studio.read_stage(project, stage)?);
+        }
+        let review = discuss::read_review(self, project, StageKind::Discuss)?;
+        let researched = discuss::researched(self, project, StageKind::Discuss, review.as_ref())?;
+        Ok(FlowData {
+            cfg,
+            stages,
+            review,
+            researched,
+            estimate: None,
+            answered: BTreeSet::new(),
+            web_answers: BTreeMap::new(),
+            runs: vec![],
+            limit: None,
+        })
+    }
+
+    pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
         let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
-        let (review, gate) = if stage == StageKind::Discuss {
-            let review = discuss::read_review(self, project, stage)?;
-            let researched = discuss::researched(self, project, stage, review.as_ref())?;
-            let gate = sdp_core::discuss_gate(review.as_ref(), researched, cfg.score_bar);
-            (review, gate)
-        } else {
-            (None, GateReport { passed: false, checks: vec![] })
-        };
+        let flow = self.flow_data(project)?;
+        let gate = sdp_core::gate(stage, &flow.input());
+        let review = if stage == StageKind::Discuss { flow.review } else { None };
         Ok(StageView {
             state: self.studio.read_stage(project, stage)?,
             gate,

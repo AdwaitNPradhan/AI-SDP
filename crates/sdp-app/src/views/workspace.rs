@@ -354,7 +354,7 @@ mod tests {
             assert_eq!(ws.selected, Some(("acme-crm".to_string(), StageKind::Discuss)));
             assert_eq!(ws.projects.len(), 1);
             assert_eq!(ws.projects[0].stages[0].1.status, StageStatus::Active);
-            assert_eq!(ws.view.as_ref().unwrap().gate.checks.len(), 2);
+            assert_eq!(ws.view.as_ref().unwrap().gate.checks.len(), 3);
         });
         let studio = te.dir.path().join("studio");
         let log =
@@ -397,7 +397,7 @@ mod tests {
     #[gpui_kit::test]
     fn header_shows_needs_line(cx: &mut TestAppContext) {
         let (_te, ws, cx) = with_project(cx);
-        ws.read_with(cx, |ws, _| assert!(ws.gate_text().unwrap().starts_with("Needs: Plan score ≥ 80")));
+        ws.read_with(cx, |ws, _| assert!(ws.gate_text().unwrap().starts_with("Needs: score 80")));
     }
 
     #[gpui_kit::test]

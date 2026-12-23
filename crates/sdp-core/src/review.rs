@@ -152,6 +152,9 @@ pub fn plan_review_schema() -> Value {
 pub struct GateCheck {
     pub label: String,
     pub ok: bool,
+    /// Short words for what is still missing, such as "score 80 (now 72)".
+    #[serde(default)]
+    pub needs: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,18 +163,24 @@ pub struct GateReport {
     pub checks: Vec<GateCheck>,
 }
 
-/// Discuss gate: plan score at or above the bar, and research written for every feature.
+/// Discuss gate from a review alone. The engine uses `flow::gate`, which also knows a failed score round.
 pub fn discuss_gate(review: Option<&PlanReview>, researched: usize, bar: u8) -> GateReport {
-    let n = review.map_or(0, |r| r.features.len());
-    let score_ok = review.is_some_and(|r| r.total() >= bar);
-    let research_ok = n > 0 && researched >= n;
-    GateReport {
-        passed: score_ok && research_ok,
-        checks: vec![
-            GateCheck { label: format!("Plan score ≥ {bar}"), ok: score_ok },
-            GateCheck { label: format!("Research done for every feature ({researched}/{n})"), ok: research_ok },
-        ],
-    }
+    let mut cfg = crate::ProjectConfig::new("x", "x", crate::Track::Fixed);
+    cfg.score_bar = bar;
+    let stages = std::collections::BTreeMap::new();
+    let (answered, web_answers) = (BTreeSet::new(), std::collections::BTreeMap::new());
+    let input = crate::FlowInput {
+        cfg: &cfg,
+        stages: &stages,
+        review,
+        researched,
+        estimate: None,
+        answered: &answered,
+        web_answers: &web_answers,
+        runs: &[],
+        limit: None,
+    };
+    crate::gate(crate::StageKind::Discuss, &input)
 }
 
 /// Where a feature's research is kept. The slug keeps it readable; the hash of the full name keeps
@@ -281,11 +290,11 @@ mod tests {
         let g = discuss_gate(Some(&r), 2, 80);
         assert!(g.passed);
         assert_eq!(g.checks[0].label, "Plan score ≥ 80");
-        assert_eq!(g.checks[1].label, "Research done for every feature (2/2)");
+        assert_eq!(g.checks[2].label, "Research done for every feature");
         assert!(!discuss_gate(Some(&review_with(|_| 70)), 2, 80).passed);
         let none = discuss_gate(None, 0, 80);
-        assert_eq!(none.checks.len(), 2);
-        assert!(!none.passed && none.checks.iter().all(|c| !c.ok));
+        assert_eq!(none.checks.len(), 3);
+        assert!(!none.passed && none.checks.iter().filter(|c| !c.ok).count() == 2);
     }
 
     #[test]

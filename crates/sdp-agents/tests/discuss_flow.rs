@@ -428,14 +428,15 @@ async fn stage_view_reports_gate_and_lists() {
     h.pass_gate().await;
     let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
     assert!(view.gate.passed);
-    assert_eq!(view.gate.checks.len(), 2);
+    assert_eq!(view.gate.checks.len(), 3);
     assert!(view.artifacts.contains(&"plan-review.md".to_string()));
     assert_eq!(view.inputs, ["plan.md"]);
     assert_eq!(view.review.unwrap().total(), 86);
     assert_eq!(view.thread.iter().filter(|i| matches!(i, ThreadItem::Run(_))).count(), 3);
     assert_eq!(view.next_state.unwrap().status, StageStatus::NotStarted);
     let other = h.engine.stage_view(SLUG, StageKind::Build).unwrap();
-    assert!(!other.gate.passed && other.gate.checks.is_empty());
+    assert!(!other.gate.passed);
+    assert_eq!(other.gate.checks[0].label, "No gate in this version");
     let projects = h.engine.list_projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].stages.len(), 6);

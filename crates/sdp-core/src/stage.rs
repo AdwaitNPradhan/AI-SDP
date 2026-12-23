@@ -88,6 +88,9 @@ pub struct StageState {
     /// Agent id -> CLI session id, so each (stage, agent) pair resumes one conversation.
     #[serde(default)]
     pub sessions: BTreeMap<String, String>,
+    /// The latest score round failed twice, so the stored score is not current.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub score_failed: bool,
 }
 
 impl Default for StageState {
@@ -100,6 +103,7 @@ impl Default for StageState {
             locked_at: None,
             input_hashes: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            score_failed: false,
         }
     }
 }

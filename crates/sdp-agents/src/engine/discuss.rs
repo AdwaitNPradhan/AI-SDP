@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use sdp_core::{
     EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind,
-    StageStatus, ThreadEntry, apply, discuss_gate, research_file,
+    StageStatus, ThreadEntry, apply, research_file,
 };
 use serde_json::{Value, json};
 
@@ -155,8 +155,7 @@ pub(super) fn update_gate(
     stage: StageKind,
     review: Option<&PlanReview>,
 ) -> Result<(), EngineError> {
-    let cfg = engine.studio.read_project(project)?;
-    let report = discuss_gate(review, researched(engine, project, stage, review)?, cfg.score_bar);
+    let report = sdp_core::gate(stage, &engine.flow_data(project)?.input());
     let before = engine.studio.read_stage(project, stage)?;
     let action = StageAction::GateResult { passed: report.passed, score: review.map(PlanReview::total) };
     // A stage locked or reset meanwhile keeps its state.
