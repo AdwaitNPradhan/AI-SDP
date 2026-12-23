@@ -505,7 +505,11 @@ impl Engine {
         } else {
             RunPurpose::Chat
         };
-        let message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        let mut message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        if purpose == RunPurpose::Score {
+            let round = discuss::score_round(self, project, stage)?;
+            message.push_str(&format!("\n\nThis is score round {round}. New question ids start with r{round}-q."));
+        }
         let model_choice = model.clone();
         let info = RunInfo {
             run_id: new_run_id(),

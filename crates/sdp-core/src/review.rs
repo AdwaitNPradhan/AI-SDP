@@ -30,13 +30,63 @@ pub struct FeatureBrief {
     pub summary: String,
 }
 
+/// A question whose answer would raise the score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// "r{round}-q{n}"; the critic keeps the id when it asks the same question again.
+    pub id: String,
+    pub text: String,
+    /// Rubric id the answer helps. Empty for questions from a version 1 review.
+    pub criterion: String,
+    /// About how many points the answer is worth (0..=20).
+    #[serde(default)]
+    pub gain: u8,
+    /// Up to 4 short suggested answers.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Public web sources can answer it, so the app may research it.
+    #[serde(default)]
+    pub web: bool,
+}
+
 /// The Plan Critic's structured reply (`artifacts/plan-review.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawReview")]
 pub struct PlanReview {
     pub summary: String,
     pub criteria: Vec<CriterionScore>,
-    pub missing_questions: Vec<String>,
+    pub questions: Vec<Question>,
     pub features: Vec<FeatureBrief>,
+}
+
+/// What is on disk: version 2 has `questions`, version 1 had `missing_questions` (plain strings).
+#[derive(Deserialize)]
+struct RawReview {
+    summary: String,
+    criteria: Vec<CriterionScore>,
+    #[serde(default)]
+    questions: Option<Vec<Question>>,
+    #[serde(default)]
+    missing_questions: Vec<String>,
+    features: Vec<FeatureBrief>,
+}
+
+impl From<RawReview> for PlanReview {
+    fn from(raw: RawReview) -> PlanReview {
+        let questions = raw.questions.unwrap_or_else(|| {
+            let old = raw.missing_questions.into_iter().enumerate();
+            old.map(|(i, text)| Question {
+                id: format!("r1-q{}", i + 1),
+                text,
+                criterion: String::new(),
+                gain: 0,
+                options: vec![],
+                web: false,
+            })
+            .collect()
+        });
+        PlanReview { summary: raw.summary, criteria: raw.criteria, questions, features: raw.features }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -51,6 +101,12 @@ pub enum ReviewError {
     ScoreOutOfRange(String, u8),
     #[error("the review lists no features")]
     NoFeatures,
+    #[error("question `{0}` has gain {1}; gain runs from 0 to 20")]
+    BadGain(String, u8),
+    #[error("question `{0}` has more than 4 options")]
+    TooManyOptions(String),
+    #[error("question id `{0}` appears more than once")]
+    DuplicateQuestion(String),
 }
 
 impl PlanReview {
@@ -72,6 +128,22 @@ impl PlanReview {
         }
         if self.features.is_empty() {
             return Err(ReviewError::NoFeatures);
+        }
+        let mut ids = BTreeSet::new();
+        for q in &self.questions {
+            // Version 1 questions carry no criterion.
+            if !q.criterion.is_empty() && !RUBRIC.iter().any(|(id, _, _)| *id == q.criterion) {
+                return Err(ReviewError::UnknownCriterion(q.criterion.clone()));
+            }
+            if q.gain > 20 {
+                return Err(ReviewError::BadGain(q.id.clone(), q.gain));
+            }
+            if q.options.len() > 4 {
+                return Err(ReviewError::TooManyOptions(q.id.clone()));
+            }
+            if !ids.insert(q.id.as_str()) {
+                return Err(ReviewError::DuplicateQuestion(q.id.clone()));
+            }
         }
         Ok(())
     }
@@ -97,9 +169,12 @@ impl PlanReview {
                 let _ = writeln!(md, "| {label} | {weight} | {} | {} |", c.score, c.reason.replace('|', "\\|"));
             }
         }
-        md.push_str("\n## Missing questions\n\n");
-        for q in &self.missing_questions {
-            let _ = writeln!(md, "- {q}");
+        md.push_str("\n## Questions\n\n");
+        for q in &self.questions {
+            let _ = writeln!(md, "- {} (about +{})", q.text, q.gain);
+            for o in &q.options {
+                let _ = writeln!(md, "  - {o}");
+            }
         }
         md.push_str("\n## Features\n\n");
         for f in &self.features {
@@ -115,7 +190,7 @@ pub fn plan_review_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["summary", "criteria", "missing_questions", "features"],
+        "required": ["summary", "criteria", "questions", "features"],
         "properties": {
             "summary": { "type": "string" },
             "criteria": {
@@ -131,7 +206,22 @@ pub fn plan_review_schema() -> Value {
                     }
                 }
             },
-            "missing_questions": { "type": "array", "items": { "type": "string" } },
+            "questions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "text", "criterion", "gain", "options", "web"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "text": { "type": "string", "minLength": 1 },
+                        "criterion": { "type": "string", "enum": ids },
+                        "gain": { "type": "integer", "minimum": 0, "maximum": 20 },
+                        "options": { "type": "array", "maxItems": 4, "items": { "type": "string" } },
+                        "web": { "type": "boolean" }
+                    }
+                }
+            },
             "features": {
                 "type": "array",
                 "items": {
@@ -204,7 +294,14 @@ mod tests {
                 .iter()
                 .map(|(id, _, _)| CriterionScore { id: (*id).into(), score: f(id), reason: format!("{id} ok") })
                 .collect(),
-            missing_questions: vec!["Who signs off releases?".into()],
+            questions: vec![Question {
+                id: "r1-q1".into(),
+                text: "Who signs off releases?".into(),
+                criterion: "acceptance".into(),
+                gain: 4,
+                options: vec![],
+                web: false,
+            }],
             features: vec![
                 FeatureBrief { name: "Login".into(), summary: "Email login".into() },
                 FeatureBrief { name: "Billing".into(), summary: "Monthly invoices".into() },
@@ -269,10 +366,59 @@ mod tests {
     fn json_round_trip_matches_schema_field_names() {
         let r = review_with(|_| 70);
         let v = serde_json::to_value(&r).unwrap();
-        for key in ["summary", "criteria", "missing_questions", "features"] {
+        for key in ["summary", "criteria", "questions", "features"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(serde_json::from_value::<PlanReview>(v).unwrap(), r);
+    }
+
+    fn q(criterion: &str, gain: u8, options: usize) -> Question {
+        Question {
+            id: "r1-q9".into(),
+            text: "Which bank?".into(),
+            criterion: criterion.into(),
+            gain,
+            options: (0..options).map(|i| format!("Option {i}")).collect(),
+            web: false,
+        }
+    }
+
+    fn with_question(q: Question) -> PlanReview {
+        let mut r = review_with(|_| 80);
+        r.questions.push(q);
+        r
+    }
+
+    #[test]
+    fn v1_review_loads_as_questions() {
+        let r: PlanReview = serde_json::from_str(
+            r#"{"summary":"s","criteria":[],"missing_questions":["Who pays?"],"features":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.questions[0].text, "Who pays?");
+        assert_eq!(r.questions[0].id, "r1-q1");
+        assert!(!r.questions[0].web);
+        assert!(r.questions[0].options.is_empty());
+    }
+
+    #[test]
+    fn validate_rejects_bad_questions() {
+        assert!(with_question(q("goal", 5, 2)).validate().is_ok());
+        assert!(matches!(with_question(q("nope", 5, 2)).validate(), Err(ReviewError::UnknownCriterion(_))));
+        assert!(matches!(with_question(q("goal", 21, 2)).validate(), Err(ReviewError::BadGain(_, 21))));
+        assert!(matches!(with_question(q("goal", 5, 5)).validate(), Err(ReviewError::TooManyOptions(_))));
+        let mut twice = with_question(q("goal", 5, 2));
+        twice.questions.push(q("users", 1, 0));
+        assert!(matches!(twice.validate(), Err(ReviewError::DuplicateQuestion(_))));
+    }
+
+    #[test]
+    fn schema_limits_questions() {
+        let s = plan_review_schema();
+        let item = &s["properties"]["questions"]["items"]["properties"];
+        assert_eq!(item["gain"]["maximum"], 20);
+        assert_eq!(item["options"]["maxItems"], 4);
+        assert_eq!(item["criterion"]["enum"].as_array().unwrap().len(), RUBRIC.len());
     }
 
     #[test]
@@ -280,6 +426,7 @@ mod tests {
         let md = review_with(|_| 80).to_markdown();
         assert!(md.contains("80/100"));
         assert!(md.contains("Who signs off releases?"));
+        assert!(with_question(q("goal", 5, 2)).to_markdown().contains("Which bank? (about +5)"));
         assert!(md.contains("Goal and success measure"));
     }
 

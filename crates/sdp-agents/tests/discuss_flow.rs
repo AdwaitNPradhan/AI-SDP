@@ -207,6 +207,45 @@ async fn score_then_research_then_gate_passes() {
     assert!(calls[1..].iter().all(|c| c.iter().any(|a| a == "WebSearch,WebFetch")));
 }
 
+fn events(h: &Harness) -> String {
+    let dir = h.root().join("projects").join(SLUG).join("events");
+    std::fs::read_dir(dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn score_writes_round_and_event() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let round: sdp_core::PlanReview =
+        serde_json::from_slice(&std::fs::read(h.stage_dir().join("artifacts/reviews/round-1.json")).unwrap()).unwrap();
+    assert_eq!(round.questions[0].options, ["Client PM", "You", "Both"]);
+    assert!(events(&h).contains(r#""kind":"score_recorded","data":{"round":1,"total":86}"#), "{}", events(&h));
+    assert!(!h.state().score_failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_rescore_blocks_the_gate() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl", "error.jsonl"], &[]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+    assert!(h.engine.lock(SLUG, StageKind::Discuss).is_err(), "a stale score must not be lockable");
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert!(view.gate.checks.iter().any(|c| !c.ok && c.label == "Latest score round succeeded"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_rescore_after_retry_blocks_the_gate() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl", "bad.jsonl"], &[]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn low_score_starts_no_research() {
     let mut h = Harness::new(&["low.jsonl"], &[]);
@@ -386,7 +425,7 @@ async fn pass_copies_artifacts_and_starts_next() {
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
-    assert!(thread.contains("Inputs from Discuss copied: 4 files."), "{thread}");
+    assert!(thread.contains("Inputs from Discuss copied: 5 files."), "{thread}");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
 }

@@ -42,10 +42,14 @@ pub(super) fn after_score(
     text: &str,
     structured: Option<&Value>,
 ) -> Result<(), EngineError> {
-    if status != RunStatus::Done {
-        return Ok(());
-    }
     let (project, stage) = (info.project.as_str(), info.stage);
+    match status {
+        RunStatus::Done => {}
+        // The stored score no longer matches what the person sent: the gate must not stay passed.
+        RunStatus::Failed => return score_round_failed(engine, project, stage),
+        // The person stopped the run, or the app closed: the earlier score stands.
+        RunStatus::Cancelled | RunStatus::Interrupted => return Ok(()),
+    }
     let review = match parse_review(text, structured) {
         Ok(r) => r,
         Err(e) if !info.retry => {
@@ -66,12 +70,18 @@ pub(super) fn after_score(
         }
         Err(e) => {
             let entry = ThreadEntry::System { ts: Utc::now(), text: format!("Plan review failed: {e}") };
-            return engine.append(project, stage, entry);
+            engine.append(project, stage, entry)?;
+            return score_round_failed(engine, project, stage);
         }
     };
+    let round = score_round(engine, project, stage)?;
     let pretty = serde_json::to_string_pretty(&review).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;
     engine.studio.write_artifact(project, stage, REVIEW_JSON, pretty.as_bytes())?;
+    engine.studio.write_artifact(project, stage, &format!("reviews/round-{round}.json"), pretty.as_bytes())?;
     engine.studio.write_artifact(project, stage, "plan-review.md", review.to_markdown().as_bytes())?;
+    let data = json!({ "round": round, "total": review.total() });
+    engine.event(project, stage, None, EventKind::ScoreRecorded, data);
+    set_score_failed(engine, project, stage, false)?;
 
     let cfg = engine.studio.read_project(project)?;
     if review.total() >= cfg.score_bar {
@@ -95,6 +105,28 @@ pub(super) fn after_score(
         }
     }
     update_gate(engine, project, stage, Some(&review))
+}
+
+/// The number of the next score round: saved rounds + 1.
+pub(super) fn score_round(engine: &Engine, project: &str, stage: StageKind) -> Result<u32, EngineError> {
+    let saved = engine.studio.list_files(project, stage, "artifacts")?;
+    Ok(saved.iter().filter(|f| f.starts_with("reviews/round-")).count() as u32 + 1)
+}
+
+fn set_score_failed(engine: &Engine, project: &str, stage: StageKind, failed: bool) -> Result<(), EngineError> {
+    let mut state = engine.studio.read_stage(project, stage)?;
+    if state.score_failed != failed {
+        state.score_failed = failed;
+        engine.set_stage(project, stage, &state)?;
+    }
+    Ok(())
+}
+
+/// A score round failed: flag it, so the gate drops back until a good score.
+fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
+    set_score_failed(engine, project, stage, true)?;
+    let review = read_review(engine, project, stage)?;
+    update_gate(engine, project, stage, review.as_ref())
 }
 
 pub(super) fn after_research(

@@ -23,6 +23,8 @@ pub enum EventKind {
     Usage,
     WaitingOnPerson,
     ChangeRequest,
+    /// A score round was saved. Data: `{ "round": n, "total": t }`.
+    ScoreRecorded,
 }
 
 /// One line of an event file. The visualizer and productivity numbers read only these.

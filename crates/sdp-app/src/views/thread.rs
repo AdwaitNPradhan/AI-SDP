@@ -310,9 +310,9 @@ impl ThreadView {
             )
             .child(div().text_sm().child(review.summary.clone()))
             .child(rows)
-            .when(!review.missing_questions.is_empty(), |d| {
+            .when(!review.questions.is_empty(), |d| {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
-                    .children(review.missing_questions.iter().map(|q| div().text_sm().child(format!("• {q}"))))
+                    .children(review.questions.iter().map(|q| div().text_sm().child(format!("• {}", q.text))))
             })
             .child(div().text_xs().text_color(t.mute).child(if total >= self.score_bar {
                 format!("Research {done}/{n}")
@@ -368,7 +368,7 @@ mod tests {
                 .iter()
                 .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 90, reason: "ok".into() })
                 .collect(),
-            missing_questions: vec!["Who signs off?".into()],
+            questions: vec![],
             features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
         };
         view.update(cx, |v, cx| {

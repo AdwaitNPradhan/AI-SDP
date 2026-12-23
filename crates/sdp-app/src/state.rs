@@ -301,7 +301,7 @@ mod tests {
                     reason: format!("{id} why"),
                 })
                 .collect(),
-            missing_questions: vec![],
+            questions: vec![],
             features: vec![],
         };
         let rows = score_rows(&review);

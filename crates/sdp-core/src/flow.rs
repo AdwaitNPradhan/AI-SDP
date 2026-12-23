@@ -94,7 +94,7 @@ mod tests {
         PlanReview {
             summary: "A CRM.".into(),
             criteria: RUBRIC.iter().map(|(id, _, _)| CriterionScore { id: id.to_string(), score, reason: "r".into() }).collect(),
-            missing_questions: vec![],
+            questions: vec![],
             features: (0..features).map(|i| FeatureBrief { name: format!("F{i}"), summary: "s".into() }).collect(),
         }
     }
