@@ -1,6 +1,7 @@
 //! Domain types, stage machine, gates and the studio-repo file store.
 //! No process spawning, no async runtime, no UI.
 
+pub mod agents;
 pub mod events;
 pub mod machine;
 pub mod project;
@@ -9,6 +10,7 @@ pub mod store;
 pub mod thread;
 pub mod stage;
 
+pub use agents::*;
 pub use events::*;
 pub use machine::*;
 pub use project::*;
