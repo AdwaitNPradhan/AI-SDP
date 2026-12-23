@@ -1,0 +1,29 @@
+#!/bin/sh
+# Test double for the claude CLI. Reads and drops stdin, then replays a fixture.
+#   FAKE_FIXTURE   file of stdout lines to print
+#   FAKE_SEQ_DIR   folder of fixtures; each run claims the first (sorted) with an atomic mv
+#   FAKE_DELAY     seconds to sleep after each line (default 0)
+#   FAKE_STDERR    text printed to stderr at the end
+#   FAKE_EXIT      exit code (default 0)
+#   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
+cat > /dev/null
+if [ -n "$FAKE_ARGS_OUT" ]; then
+  { for a in "$@"; do printf '%s\n' "$a"; done; printf -- '---\n'; } >> "$FAKE_ARGS_OUT"
+fi
+fixture="$FAKE_FIXTURE"
+if [ -n "$FAKE_SEQ_DIR" ]; then
+  for f in $(ls "$FAKE_SEQ_DIR" | grep -v '\.taken$' | sort); do
+    if mv "$FAKE_SEQ_DIR/$f" "$FAKE_SEQ_DIR/$f.taken" 2>/dev/null; then
+      fixture="$FAKE_SEQ_DIR/$f.taken"
+      break
+    fi
+  done
+fi
+if [ -n "$fixture" ] && [ -f "$fixture" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    if [ "${FAKE_DELAY:-0}" != "0" ]; then sleep "$FAKE_DELAY"; fi
+  done < "$fixture"
+fi
+if [ -n "$FAKE_STDERR" ]; then printf '%s\n' "$FAKE_STDERR" >&2; fi
+exit "${FAKE_EXIT:-0}"

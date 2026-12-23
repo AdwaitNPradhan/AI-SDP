@@ -1,0 +1,181 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::{AgentEvent, Backend, RunSpec};
+
+const STDERR_TAIL: usize = 2048;
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// Runs agent CLIs with a cap on how many run at once.
+#[derive(Clone)]
+pub struct Supervisor {
+    slots: Arc<Semaphore>,
+}
+
+/// A started run. `events` ends with exactly one `Done` or `Error`, then closes.
+pub struct RunHandle {
+    pub run_id: String,
+    pub events: mpsc::UnboundedReceiver<AgentEvent>,
+    cancel: CancellationToken,
+}
+
+impl RunHandle {
+    pub fn canceller(&self) -> RunCanceller {
+        RunCanceller(self.cancel.clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct RunCanceller(CancellationToken);
+
+impl RunCanceller {
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+impl Supervisor {
+    pub fn new(max_parallel: usize) -> Supervisor {
+        Supervisor { slots: Arc::new(Semaphore::new(max_parallel.max(1))) }
+    }
+
+    /// Queues the run. Must be called inside a tokio runtime.
+    pub fn start(&self, backend: Arc<dyn Backend>, spec: RunSpec) -> RunHandle {
+        let (tx, events) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let (slots, token, run_id) = (self.slots.clone(), cancel.clone(), spec.run_id.clone());
+        tokio::spawn(async move {
+            let last = run(backend, spec, slots, &tx, token).await;
+            let _ = tx.send(last);
+        });
+        RunHandle { run_id, events, cancel }
+    }
+}
+
+/// Returns the run's final event; everything before it is sent on `tx`.
+async fn run(
+    backend: Arc<dyn Backend>,
+    spec: RunSpec,
+    slots: Arc<Semaphore>,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+    cancel: CancellationToken,
+) -> AgentEvent {
+    let _slot = tokio::select! {
+        s = slots.acquire_owned() => s.expect("semaphore never closes"),
+        _ = cancel.cancelled() => return AgentEvent::Error("cancelled".into()),
+    };
+    let mut cmd = match backend.command(&spec) {
+        Ok(c) => c,
+        Err(e) => return AgentEvent::Error(format!("could not prepare the run: {e}")),
+    };
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return AgentEvent::Error(format!("claude not found at {program}. Install Claude Code and log in."));
+        }
+        Err(e) => return AgentEvent::Error(format!("could not start {program}: {e}")),
+    };
+    let pid = child.id().unwrap_or_default();
+    let _ = tx.send(AgentEvent::Spawned { pid });
+
+    // Feed the message on stdin, then close it so the CLI starts.
+    if let Some(mut stdin) = child.stdin.take() {
+        let message = spec.message.clone();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(message.as_bytes()).await;
+        });
+    }
+    let stderr_tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+    if let Some(mut stderr) = child.stderr.take() {
+        let tail = stderr_tail.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let mut t = tail.lock().expect("tail lock");
+                t.extend_from_slice(&buf[..n]);
+                let excess = t.len().saturating_sub(STDERR_TAIL);
+                t.drain(..excess);
+            }
+        });
+    }
+    let mut raw = match tokio::fs::File::create(spec.run_dir.join("raw.log")).await {
+        Ok(f) => Some(f),
+        Err(_) => None, // raw output is a debugging aid; the run goes on without it
+    };
+
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut lines = BufReader::new(stdout).lines();
+    let mut parser = backend.new_parser();
+    let mut last: Option<AgentEvent> = None;
+    let deadline = tokio::time::sleep(spec.timeout);
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    if let Some(f) = raw.as_mut() {
+                        let _ = f.write_all(format!("{line}\n").as_bytes()).await;
+                    }
+                    for ev in parser.parse(&line) {
+                        if ev.is_final() {
+                            last.get_or_insert(ev);
+                        } else {
+                            let _ = tx.send(ev);
+                        }
+                    }
+                }
+                _ => break,
+            },
+            _ = &mut deadline => {
+                kill_group(&mut child, pid).await;
+                return AgentEvent::Error(format!("timed out after {:?}", spec.timeout));
+            }
+            _ = cancel.cancelled() => {
+                kill_group(&mut child, pid).await;
+                return AgentEvent::Error("cancelled".into());
+            }
+        }
+    }
+
+    let status = tokio::select! {
+        s = child.wait() => s.ok(),
+        _ = &mut deadline => {
+            kill_group(&mut child, pid).await;
+            return AgentEvent::Error(format!("timed out after {:?}", spec.timeout));
+        }
+        _ = cancel.cancelled() => {
+            kill_group(&mut child, pid).await;
+            return AgentEvent::Error("cancelled".into());
+        }
+    };
+    if let Some(ev) = last {
+        return ev;
+    }
+    let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
+    let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("tail lock")).trim().to_string();
+    AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
+}
+
+/// SIGTERM to the whole process group, SIGKILL if it is still there after the grace period.
+async fn kill_group(child: &mut tokio::process::Child, pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGTERM);
+    }
+    if tokio::time::timeout(KILL_GRACE, child.wait()).await.is_err() {
+        #[cfg(unix)]
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
+        let _ = child.kill().await;
+    }
+}
