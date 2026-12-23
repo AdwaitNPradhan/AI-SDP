@@ -4,9 +4,13 @@
 pub mod machine;
 pub mod project;
 pub mod review;
+pub mod store;
+pub mod thread;
 pub mod stage;
 
 pub use machine::*;
 pub use project::*;
 pub use review::*;
+pub use store::*;
+pub use thread::*;
 pub use stage::*;

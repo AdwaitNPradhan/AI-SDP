@@ -1,0 +1,397 @@
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::{ProjectConfig, StageKind, StageState, StageStatus, ThreadEntry};
+
+const RUNS_IGNORE: &str = "projects/*/runs/";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("bad TOML: {0}")]
+    Toml(String),
+    #[error("bad JSON: {0}")]
+    Json(String),
+    #[error("project `{0}` already exists")]
+    ProjectExists(String),
+    #[error("unsafe file name `{0}`")]
+    UnsafeName(String),
+}
+
+/// File store over the studio repo: `<root>/projects/<slug>/…`. Text files only.
+#[derive(Debug, Clone)]
+pub struct Studio {
+    root: PathBuf,
+}
+
+impl Studio {
+    pub fn open(root: &Path) -> Result<Studio, StoreError> {
+        fs::create_dir_all(root.join("projects"))?;
+        let gi = root.join(".gitignore");
+        let current = fs::read_to_string(&gi).unwrap_or_default();
+        if !current.lines().any(|l| l.trim() == RUNS_IGNORE) {
+            let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+            fs::write(&gi, format!("{current}{sep}{RUNS_IGNORE}\n"))?;
+        }
+        Ok(Studio { root: root.to_path_buf() })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn project_dir(&self, slug: &str) -> PathBuf {
+        self.root.join("projects").join(slug)
+    }
+
+    pub fn stage_dir(&self, slug: &str, stage: StageKind) -> PathBuf {
+        self.project_dir(slug).join("stages").join(stage.dir_name())
+    }
+
+    pub fn create_project(&self, cfg: &ProjectConfig) -> Result<(), StoreError> {
+        let dir = self.project_dir(&cfg.slug);
+        if cfg.slug.is_empty() || sanitize_file_name(&cfg.slug).as_deref() != Some(cfg.slug.as_str()) {
+            return Err(StoreError::UnsafeName(cfg.slug.clone()));
+        }
+        if dir.exists() {
+            return Err(StoreError::ProjectExists(cfg.slug.clone()));
+        }
+        write_atomic(&dir.join("project.toml"), to_toml(cfg)?.as_bytes())?;
+        let discuss = StageState { status: StageStatus::Active, ..Default::default() };
+        self.write_stage(&cfg.slug, StageKind::Discuss, &discuss)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectConfig>, StoreError> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.root.join("projects"))? {
+            let path = entry?.path().join("project.toml");
+            if path.is_file() {
+                out.push(from_toml(&fs::read_to_string(path)?)?);
+            }
+        }
+        out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub fn read_project(&self, slug: &str) -> Result<ProjectConfig, StoreError> {
+        from_toml(&fs::read_to_string(self.project_dir(slug).join("project.toml"))?)
+    }
+
+    pub fn read_stage(&self, slug: &str, stage: StageKind) -> Result<StageState, StoreError> {
+        match fs::read_to_string(self.stage_dir(slug, stage).join("state.toml")) {
+            Ok(s) => from_toml(&s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StageState::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn write_stage(&self, slug: &str, stage: StageKind, s: &StageState) -> Result<(), StoreError> {
+        write_atomic(&self.stage_dir(slug, stage).join("state.toml"), to_toml(s)?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn append_thread(&self, slug: &str, stage: StageKind, e: &ThreadEntry) -> Result<(), StoreError> {
+        let dir = self.stage_dir(slug, stage);
+        fs::create_dir_all(&dir)?;
+        let mut line = serde_json::to_string(e).map_err(|e| StoreError::Json(e.to_string()))?;
+        line.push('\n');
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("thread.jsonl"))?;
+        f.write_all(line.as_bytes())?;
+        f.sync_data()?;
+        Ok(())
+    }
+
+    /// Reads the thread. A last line that does not parse was torn by a crash and is skipped.
+    pub fn read_thread(&self, slug: &str, stage: StageKind) -> Result<Vec<ThreadEntry>, StoreError> {
+        let raw = match fs::read_to_string(self.stage_dir(slug, stage).join("thread.jsonl")) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        let mut out = Vec::with_capacity(lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            match serde_json::from_str(line) {
+                Ok(e) => out.push(e),
+                Err(_) if i + 1 == lines.len() => {}
+                Err(e) => return Err(StoreError::Json(format!("thread line {}: {e}", i + 1))),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Saves an attachment under `inputs/` with a safe, unique name.
+    pub fn save_input(&self, slug: &str, stage: StageKind, file_name: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+        let name = sanitize_file_name(file_name).ok_or_else(|| StoreError::UnsafeName(file_name.to_string()))?;
+        let dir = self.stage_dir(slug, stage).join("inputs");
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name.as_str(), ""),
+        };
+        let mut path = dir.join(&name);
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        write_atomic(&path, bytes)?;
+        Ok(path)
+    }
+
+    pub fn write_artifact(&self, slug: &str, stage: StageKind, rel: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+        let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
+        write_atomic(&path, bytes)?;
+        Ok(path)
+    }
+
+    pub fn read_artifact(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match fs::read(self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Files under `<stage>/<sub>/`, recursive, as `/`-joined paths relative to `sub`, sorted.
+    pub fn list_files(&self, slug: &str, stage: StageKind, sub: &str) -> Result<Vec<String>, StoreError> {
+        let base = self.stage_dir(slug, stage).join(safe_rel(sub)?);
+        let mut out = Vec::new();
+        if base.is_dir() {
+            walk(&base, &base, &mut out)?;
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), StoreError> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            walk(base, &path, out)?;
+        } else if let Ok(rel) = path.strip_prefix(base) {
+            let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            out.push(parts.join("/"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks every `/`-separated part; refuses anything sanitising would change.
+fn safe_rel(rel: &str) -> Result<PathBuf, StoreError> {
+    let unsafe_name = || StoreError::UnsafeName(rel.to_string());
+    if rel.is_empty() {
+        return Err(unsafe_name());
+    }
+    let mut path = PathBuf::new();
+    for part in rel.split('/') {
+        if sanitize_file_name(part).as_deref() != Some(part) {
+            return Err(unsafe_name());
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// Keeps only the last path part. `None` for empty names, `.`, `..` and hidden names.
+pub fn sanitize_file_name(name: &str) -> Option<String> {
+    let last = name.split(['/', '\\']).filter(|p| !p.is_empty()).next_back()?;
+    if last.starts_with('.') {
+        return None;
+    }
+    Some(last.chars().map(|c| if c.is_control() || c == ':' { '_' } else { c }).collect())
+}
+
+pub fn hash_file(path: &Path) -> std::io::Result<String> {
+    let digest = Sha256::digest(fs::read(path)?);
+    Ok(format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// Temp file in the same folder, then rename: a crash never leaves half a file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().expect("store paths always have a parent");
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().expect("store paths have a file name").to_string_lossy();
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_data()?;
+    }
+    fs::rename(&tmp, path)
+}
+
+fn to_toml<T: serde::Serialize>(v: &T) -> Result<String, StoreError> {
+    toml::to_string(v).map_err(|e| StoreError::Toml(e.to_string()))
+}
+
+fn from_toml<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, StoreError> {
+    toml::from_str(s).map_err(|e| StoreError::Toml(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+    use chrono::Utc;
+
+    fn studio() -> (tempfile::TempDir, Studio) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Studio::open(dir.path()).unwrap();
+        (dir, s)
+    }
+    fn acme() -> ProjectConfig {
+        ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)
+    }
+
+    #[test]
+    fn create_and_list_project() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let list = s.list_projects().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0], acme());
+        assert_eq!(s.read_project("acme-crm").unwrap(), acme());
+        let discuss = s.read_stage("acme-crm", StageKind::Discuss).unwrap();
+        assert_eq!((discuss.status, discuss.version), (StageStatus::Active, 1));
+        assert_eq!(s.read_stage("acme-crm", StageKind::Build).unwrap(), Default::default());
+        assert!(s.stage_dir("acme-crm", StageKind::Discuss).ends_with("projects/acme-crm/stages/01-discuss"));
+    }
+
+    #[test]
+    fn create_refuses_existing_slug() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        assert!(matches!(s.create_project(&acme()), Err(StoreError::ProjectExists(slug)) if slug == "acme-crm"));
+    }
+
+    #[test]
+    fn open_adds_runs_to_gitignore_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "notes.txt").unwrap(); // no trailing newline
+        Studio::open(dir.path()).unwrap();
+        Studio::open(dir.path()).unwrap();
+        let gi = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+        assert_eq!(gi.lines().collect::<Vec<_>>(), vec!["notes.txt", "projects/*/runs/"]);
+        assert!(dir.path().join("projects").is_dir());
+    }
+
+    #[test]
+    fn write_and_read_stage_state() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let mut st = s.read_stage("acme-crm", StageKind::Discuss).unwrap();
+        st.score = Some(86);
+        st.sessions.insert("specialized-master-plan-architect".into(), "u1".into());
+        s.write_stage("acme-crm", StageKind::Discuss, &st).unwrap();
+        assert_eq!(s.read_stage("acme-crm", StageKind::Discuss).unwrap(), st);
+    }
+
+    #[test]
+    fn sanitize_rejects_traversal() {
+        assert_eq!(sanitize_file_name("../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(sanitize_file_name("C:\\docs\\brief.pdf").as_deref(), Some("brief.pdf"));
+        assert_eq!(sanitize_file_name(".."), None);
+        assert_eq!(sanitize_file_name("."), None);
+        assert_eq!(sanitize_file_name(""), None);
+        assert_eq!(sanitize_file_name(".env"), None);
+        assert_eq!(sanitize_file_name("a:b.pdf").as_deref(), Some("a_b.pdf"));
+        assert_eq!(sanitize_file_name("tab\there.md").as_deref(), Some("tab_here.md"));
+    }
+
+    #[test]
+    fn save_input_dedupes_names() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let a = s.save_input("acme-crm", StageKind::Discuss, "brief.pdf", b"one").unwrap();
+        let b = s.save_input("acme-crm", StageKind::Discuss, "brief.pdf", b"two").unwrap();
+        let c = s.save_input("acme-crm", StageKind::Discuss, "../brief.pdf", b"three").unwrap();
+        assert!(a.ends_with("inputs/brief.pdf"));
+        assert!(b.ends_with("inputs/brief (2).pdf"));
+        assert!(c.ends_with("inputs/brief (3).pdf"));
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+        assert!(matches!(s.save_input("acme-crm", StageKind::Discuss, "..", b"x"), Err(StoreError::UnsafeName(_))));
+    }
+
+    #[test]
+    fn write_artifact_refuses_unsafe_rel() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        assert!(matches!(
+            s.write_artifact("acme-crm", StageKind::Discuss, "../x.md", b"x"),
+            Err(StoreError::UnsafeName(_))
+        ));
+        assert!(matches!(
+            s.write_artifact("acme-crm", StageKind::Discuss, "/etc/x.md", b"x"),
+            Err(StoreError::UnsafeName(_))
+        ));
+        let p = s.write_artifact("acme-crm", StageKind::Discuss, "research/login.md", b"notes").unwrap();
+        assert!(p.ends_with("artifacts/research/login.md"));
+        assert_eq!(
+            s.read_artifact("acme-crm", StageKind::Discuss, "research/login.md").unwrap().as_deref(),
+            Some(&b"notes"[..])
+        );
+        assert_eq!(s.read_artifact("acme-crm", StageKind::Discuss, "nope.md").unwrap(), None);
+    }
+
+    #[test]
+    fn list_files_is_recursive_relative_and_sorted() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        s.write_artifact("acme-crm", StageKind::Discuss, "research/login.md", b"x").unwrap();
+        s.write_artifact("acme-crm", StageKind::Discuss, "plan-review.json", b"{}").unwrap();
+        assert_eq!(
+            s.list_files("acme-crm", StageKind::Discuss, "artifacts").unwrap(),
+            vec!["plan-review.json".to_string(), "research/login.md".to_string()]
+        );
+        assert!(s.list_files("acme-crm", StageKind::Discuss, "inputs").unwrap().is_empty());
+    }
+
+    #[test]
+    fn thread_round_trip() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let e = ThreadEntry::RunStarted {
+            ts: Utc::now(),
+            run_id: "r1".into(),
+            agent: "a".into(),
+            purpose: RunPurpose::Research { feature: "Login".into() },
+        };
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), vec![e]);
+    }
+
+    #[test]
+    fn read_thread_skips_torn_last_line() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let e = ThreadEntry::System { ts: Utc::now(), text: "hi".into() };
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        let path = s.stage_dir("acme-crm", StageKind::Discuss).join("thread.jsonl");
+        let mut raw = std::fs::read(&path).unwrap();
+        raw.extend_from_slice(b"{\"kind\":\"pers");
+        std::fs::write(&path, &raw).unwrap();
+        assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap().len(), 2);
+        // A bad line in the middle is an error, not silently dropped.
+        let mut middle = b"garbage\n".to_vec();
+        middle.extend_from_slice(&std::fs::read(&path).unwrap());
+        std::fs::write(&path, middle).unwrap();
+        assert!(s.read_thread("acme-crm", StageKind::Discuss).is_err());
+    }
+
+    #[test]
+    fn hash_file_is_prefixed_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "abc").unwrap();
+        assert_eq!(
+            hash_file(&p).unwrap(),
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
