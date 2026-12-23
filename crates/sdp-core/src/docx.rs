@@ -52,7 +52,13 @@ pub fn docx_to_markdown(bytes: &[u8]) -> Result<String, StoreError> {
             }
             Event::End(e) => match e.name().as_ref() {
                 "w:t" => in_t = false,
-                "w:p" if !text.trim().is_empty() => paras.push(format!("{prefix}{}", text.trim())),
+                "w:p" => {
+                    // Take the text so a stray or nested close cannot emit it twice.
+                    let t = std::mem::take(&mut text);
+                    if !t.trim().is_empty() {
+                        paras.push(format!("{prefix}{}", t.trim()));
+                    }
+                }
                 _ => {}
             },
             Event::Eof => break,
@@ -119,5 +125,17 @@ mod tests {
         let doc = zip.finish().unwrap().into_inner();
         assert!(doc.len() < 1_000_000, "fixture should be a small compressed file");
         assert!(docx_to_markdown(&doc).unwrap_err().to_string().contains("too large"));
+    }
+
+    #[test]
+    fn nested_paragraph_closes_do_not_repeat_text() {
+        let text = "x".repeat(1000);
+        let closes = "</w:p>".repeat(500);
+        let xml = format!("<w:document><w:body>{}<w:r><w:t>{text}</w:t></w:r>{closes}</w:body></w:document>", "<w:p>".repeat(500));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        let md = docx_to_markdown(&zip.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(md, format!("{text}\n"));
     }
 }
