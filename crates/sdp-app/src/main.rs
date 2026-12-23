@@ -1,6 +1,8 @@
 //! AI-SDP desktop app: one window, a sidebar of projects and a chat per stage.
 
 mod bridge;
+#[cfg(feature = "dev-seed")]
+mod dev_seed;
 mod settings;
 mod state;
 #[cfg(test)]
@@ -63,6 +65,8 @@ impl AppRoot {
         };
         match Engine::new(cfg, tx) {
             Ok(engine) => {
+                #[cfg(feature = "dev-seed")]
+                dev_seed::seed(&engine);
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
                 self.screen = Screen::Work(ws);
@@ -77,6 +81,8 @@ impl AppRoot {
 
 impl Render for AppRoot {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "dev-seed")]
+        dev_seed::first_frame();
         match &self.screen {
             Screen::Setup(v) => div().size_full().child(v.clone()),
             Screen::Work(v) => div().size_full().child(v.clone()),
@@ -85,6 +91,8 @@ impl Render for AppRoot {
 }
 
 fn main() {
+    #[cfg(feature = "dev-seed")]
+    dev_seed::mark_start();
     // Agent runs live on tokio; the UI stays on GPUI's own executor.
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
     let handle = rt.handle().clone();

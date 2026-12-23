@@ -206,6 +206,29 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, AgentEvent::Done { .. })));
     }
 
+    /// Recorded from the real CLI (tests/live.rs): the real stream, not a hand-written one.
+    #[test]
+    fn live_text_fixture_parses() {
+        let ev = parse_all("live-text.jsonl");
+        assert_eq!(text_of(&ev).trim(), "ok");
+        assert!(
+            matches!(ev.last(), Some(AgentEvent::Done { result, structured: None }) if result.trim() == "ok"),
+            "{ev:?}"
+        );
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Usage(_))));
+    }
+
+    #[test]
+    fn live_schema_fixture_parses() {
+        let ev = parse_all("live-schema.jsonl");
+        let Some(AgentEvent::Done { structured: Some(v), .. }) = ev.last() else {
+            panic!("no structured Done: {:?}", ev.last())
+        };
+        let review: sdp_core::PlanReview = serde_json::from_value(v.clone()).unwrap();
+        review.validate().unwrap();
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolUse { name, .. } if name == "StructuredOutput")));
+    }
+
     #[test]
     fn garbage_line_ignored() {
         let mut p = ClaudeParser::default();
