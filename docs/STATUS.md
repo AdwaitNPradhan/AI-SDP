@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 04:40 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -40,6 +40,7 @@ Last update: 2026-12-24 04:40 (night run, owner away). This file is the morning 
 | 04:25 | New must-have from the owner: an interactive office view of the agents, like Gather, "to an extent". Study of the 3 reference folders and of the drawing limits started. |
 | 04:30 | Office view spec committed (`f6c5598`). Both studies are in the shared notes. A fresh reviewer reads the spec as a builder. The plan is in work. |
 | 04:35 | The first session did not start a builder session for the office view (the app does not let the governor start sessions, and the first session must not do it in its place). The governor builds the office view with subagents on branch `office-view`. |
+| 04:50 | Research on Auto Claude and 9 other tools is done (section 5). The milestone 3 spec got 6 changes from it (`fcca8a8`). |
 
 Sessions that work now:
 
@@ -84,7 +85,69 @@ All decisions inside milestone 3 are in its spec, under "Calls made by the gover
 
 ## 5. Research: match and beat
 
-In work. The full note will be in the shared notes folder and its summary will be here.
+The full note has 522 lines and 80 sources. It is outside the repo, in the shared notes folder of tonight's sessions: `~/Library/Application Support/Claude/side-session-notes/local_b79eddf0-6170-4fdc-bab8-749b732357b1/research-autonomous-coding-tools.md`. No tool was installed or run; all facts come from text sources.
+
+**What the research found**
+
+- Auto Claude has a new name, Aperant. Its licence is AGPL-3.0, so its code cannot be used here. Version 2 is in maintenance mode (last release in March 2026). Version 3 is a closed alpha with paid plans. It moves to "plan, build, ship and maintain", which is the area of this product's Ship & Care stage.
+- Its flow for one task: size → spec → plan → code (1 session for each subtask) → review and fix loop → human review → merge. Its only plan gate is off by default. It asks no questions before the spec. Its model choice is a fixed preset.
+- Its users complain most about: runs that end at the subscription limit, a fragile setup, sign-in failures, an automatic merge that replaced work on the main branch, a clean-up that deleted files, no restart of one phase, and only 1 repository for each project.
+- Of 9 other tools (Vibe Kanban, Conductor, Kiro, GitHub Spec Kit, BMAD, Claude Squad, Nimbalyst, OpenHands, Task Master), none has hard gates with a score. Only Kiro selects models by itself, and it does not explain how.
+- The rules of the CLI vendor: a product must start the unmodified CLI, must not read or keep the login token, and must not use the name of the CLI or of the vendor in its own name. This product agrees with these rules. The Auto Claude beta does not. See section 7 for 1 open point.
+
+**Match**: what a credible tool in this class has
+
+| # | Item | State here |
+|---|---|---|
+| M1, M4 | Task board with true states, live log, changed files | Milestone 3 (spec): a list grouped by state, task detail, diff |
+| M2 | Cap for parallel tasks, queue starts by itself | Milestone 3 (spec): 3 by default |
+| M3 | A worktree and a branch for each task; main changes only on a click | Milestone 3 (spec) |
+| M5, M6 | One agent session for each task, with a check; hard limits on every loop | Milestone 3 (spec): 3 review rounds, 2 conflict fixes, then "Needs you" |
+| M7 | The reviewer runs the tests and gives a verdict | Milestone 3 (spec): the app reads the check results itself. Start of the app and screenshots: later |
+| M8 | Human feedback goes to the fix agent | Milestone 3 (spec): "Retry with a note", feedback card |
+| M9, M10, M12 | Review screen, merge state, checks before the merge | Milestone 3 (spec): diff, Land card with what will land. Draft pull request: milestone 4 |
+| M11 | Notes on diff lines go back to the agent | Milestone 3 (spec, added tonight) |
+| M13, M20 | App preview pane; terminals inside the app | Later; terminals are not planned |
+| M14 | Model and effort presets, override for each run | Milestone 2 (in work) and app shell tuning (in work) |
+| M15, M16 | Limit shown, pause, automatic resume at the reset | Milestone 2 (in work); for build tasks milestone 3 (spec, added tonight) |
+| M17 | Stop and resume for each task | Milestone 3 (spec). Extra instructions to a running agent: later |
+| M18, M19 | First-run checks: CLI found, version, sign-in | App shell (in work) |
+| M21 | Project memory between sessions | Partly: every stage keeps its files, its locked results and its events. Agent memory files: later |
+| M22, M23 | GitHub issues in, pull request out, release notes | Milestone 4 |
+| M24 | Signed installers and update channels | Owner (signing); automatic updates: later |
+| M25 | Clear choice for error reports | Not needed: the app sends nothing to anyone |
+| M26 | Themes, UI scale, translations | Light and dark: milestone 2. Scale and translations: later |
+| M27 | Archive and restore | App shell (in work): archive of a project |
+
+**Beat**: where this product can win
+
+| # | Item | State here |
+|---|---|---|
+| B1 | Stage gates in code; unlock with a reason and a record | Done (milestone 1) |
+| B2 | A rubric score for the pasted plan, for each criterion | Done (milestone 1) |
+| B3 | A question card for each gap; answers go back into the score | Milestone 2 (built on its branch tonight) |
+| B4 | Web research for each feature with sources, into an editable estimate table | Research: done. Estimate table: milestone 2 (in work) |
+| B5 | Automatic model choice for each run, with an override | Milestone 2 (in work); levels for build runs in milestone 3 (spec) |
+| B6, B7 | No fixed model list; only the official CLI; the login token is never read | Done by design: the app passes only the CLI's own model names and starts the CLI as it is |
+| B8 | Unknown lines of the CLI do not break a run; each new CLI version is tested | Done for unknown lines (milestone 1). Milestone 3 (spec) proves the sandbox again for each new CLI version |
+| B9 | Work continues at the limit reset | Milestone 2 (in work), milestone 3 (spec), notification in the app shell (in work) |
+| B10 | Restart from any stage with earlier results kept | Unlock: done. Stale stages and the second pass: milestone 3 (spec) |
+| B11 | Safe merge: fast-forward only, nothing cleaned, an undo point | Milestone 3 (spec, added tonight) |
+| B12, B14 | Evidence at each gate; feature → task → check → result | Milestone 3 (spec): check results read by the app, and a trace table in the test report |
+| B13 | A prototype stage with a lock before the build | Milestone 3 (spec) |
+| B15 | Compare the code with the locked features and add tasks for gaps | Milestone 3 (spec, added tonight) |
+| B16 | Process depth from size and risk | Later. Today the level of each run follows size and risk; the 6 stages are fixed |
+| B17 | Show the parallel build | Milestone 3 board (spec) and the **office view** (spec, must-have) |
+| B18 | Outputs for the client: locked features, estimate, test report, release notes | Milestones 2 and 3; release notes in milestone 4 |
+| B19 | Ship & Care in the same project record | Milestone 4 |
+| B20 | Several repositories in 1 project | Later |
+| B21, B22 | Sandbox on for every run, proven by a real test; denied actions shown | Milestone 3 (spec) |
+| B23 | Keyboard and screen reader | Shortcuts and roles: app shell (in work). List view of the office: spec |
+| B24 | One native app with no Python or Node runtime; clear repair steps | Done by design; first-run checks in the app shell (in work) |
+| B25 | Tokens, time and model for each run, task and stage | Milestone 2 (in work), milestone 3 (spec) |
+| B26 | A notification when something waits for the person | App shell (in work) |
+
+Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Kiro), a check list before the merge (Conductor), the gap loop after the build (GitHub Spec Kit), and "built" and "done" as 2 states with a person between them (BMAD), which the lock already gives.
 
 ## 6. Checks
 
@@ -99,4 +162,5 @@ In work. The full note will be in the shared notes folder and its summary will b
 
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
 - Read section 3 and change any decision that is wrong.
+- Check 1 point with the vendor of the CLI: its rules say that a product that starts the CLI needs the vendor's commercial terms. The research note (section 3) has the details. This is a plain reading of a public page, not legal advice.
 - Optional: tell the first session "start a builder for the office view". It then starts a separate builder session, and the governor only directs and reviews.
