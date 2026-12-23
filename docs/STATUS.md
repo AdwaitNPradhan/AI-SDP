@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 04:50 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -44,6 +44,7 @@ Last update: 2026-12-24 04:50 (night run, owner away). This file is the morning 
 | 04:41 | The fresh reviewer of the milestone 3 spec found 7 open questions, 5 contradictions and 8 safety holes. Its main claims were checked against the official CLI documents. The spec has a fix for each (`0111787`, calls 25 to 37). |
 | 04:45 | The fresh reviewer of the office view spec found 6 open questions and 10 places where the map could show something untrue. The spec has a fix for each (`3dc26e8`). |
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
+| 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list (shared notes, `m2-early-review-ab6e0ca.md`). A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
 
 Sessions that work now:
 
@@ -79,6 +80,8 @@ Each line is a decision that the owner can change. The reason is after the dash.
 19. **New scope from client feedback cannot be fixed at once in Prototype Lock.** It can only be kept for later or dropped, because milestone 1 decided that a scope change after Feature Lock is a priced change request.
 20. **For a retainer project, the owner selects the features of a build by hand** until milestone 4 brings real increments.
 21. **The office map never shows a number of its own.** Each count, text, time and cost comes from the same source as the chat, the Summary and Home. A live run shows no cost and no timer on the map, because the cost is known only at the end.
+22. **Feature research can search the web but can no longer open any page that it wants.** A line in a client's plan, or a web page, could tell the research agent to open an address that carries the plan text to another server. Milestone 2 made question research search-only for this reason; this decision does the same for feature research. Cost: a research report rests on search results, not on full pages. Page fetch can come back as a setting that is off by default.
+23. **A plan review can list at most 60 features.** Each feature starts 1 research run, and a plan text could ask for 300.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
