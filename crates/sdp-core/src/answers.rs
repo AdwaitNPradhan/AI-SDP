@@ -123,11 +123,33 @@ fn plain_word(word: &str) -> bool {
     word.chars().count() <= 30 && core.chars().all(|c| c.is_alphanumeric() || "-'’+#&".contains(c))
 }
 
-/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
-/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
+/// A link from agent or web text that the app may open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeLink {
+    /// The address to open: the parsed form, so the label and the target cannot differ.
+    pub href: String,
+    /// The host that the address really opens, in ASCII form, at most 40 characters.
+    pub host: String,
+}
+
+/// Agent text is untrusted (research reads the web). A link stays clickable only when it is
+/// http(s), has a host, and has no user name or password: other schemes (file:, app URL schemes)
+/// would launch local programs, and text before "@" can pass for the host.
+pub fn safe_link(raw: &str) -> Option<SafeLink> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let len = host.chars().count();
+    // Cut from the left: the registered domain is at the right end.
+    let host = if len > 40 { format!("…{}", host.chars().skip(len - 39).collect::<String>()) } else { host.to_string() };
+    Some(SafeLink { href: url.to_string(), host })
+}
+
 pub fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false };
-    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
+    safe_link(url).is_some()
 }
 
 /// The sources of a web answer that the app may open.
@@ -216,6 +238,32 @@ mod tests {
         };
         assert_eq!(clickable_sources(&a).len(), 1);
         assert!(web_link("HTTP://x.io") && !web_link("https://") && !web_link("x.io"));
+    }
+
+    #[test]
+    fn a_link_shows_the_host_it_really_opens() {
+        let link = safe_link("HTTPS://www.Stripe.com/payments?x=1").unwrap();
+        assert_eq!((link.host.as_str(), link.href.as_str()), ("stripe.com", "https://www.stripe.com/payments?x=1"));
+        // Text before "@" is a user name, not the host: such links are not drawn at all.
+        for bad in [
+            "https://stripe.com@evil.test/x",
+            "https://stripe.com:pw@evil.test/x",
+            "https://",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "stripe.com",
+        ] {
+            assert!(safe_link(bad).is_none(), "{bad}");
+            assert!(!web_link(bad), "{bad}");
+        }
+        // Browsers read extra slashes away: the label still shows the host that opens.
+        assert_eq!(safe_link("https:///x.io/a").unwrap().host, "x.io");
+        // A long host is cut from the left, so the registered domain stays in view.
+        let long = safe_link(&format!("https://{}.evil.test/x", "stripe-com-".repeat(8))).unwrap();
+        assert!(long.host.starts_with('…') && long.host.ends_with(".evil.test"), "{}", long.host);
+        assert!(long.host.chars().count() <= 40);
+        // A lookalike host shows in its ASCII (punycode) form.
+        assert!(safe_link("https://str\u{456}pe.com/").unwrap().host.starts_with("xn--"));
     }
 
     #[test]

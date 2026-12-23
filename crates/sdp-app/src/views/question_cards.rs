@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::Engine;
-use sdp_core::{Answer, Question, RUBRIC, StageKind, WebAnswer, clickable_sources};
+use sdp_core::{Answer, Question, RUBRIC, StageKind, WebAnswer, safe_link};
 
 use super::parts::chip;
 use crate::theme::{MONO, Tokens};
@@ -61,13 +61,6 @@ fn from_web(web: Option<&WebAnswer>, s: &CardState) -> bool {
 /// The points that the open questions are worth, about.
 pub fn total_gain(qs: &[Question], answered: &BTreeSet<String>) -> u32 {
     qs.iter().filter(|q| !answered.contains(&q.id)).map(|q| u32::from(q.gain)).sum()
-}
-
-/// The host of a source link, shown as the link text so the person sees where it goes.
-fn host_of(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    host.strip_prefix("www.").unwrap_or(host).chars().take(40).collect()
 }
 
 pub enum QuestionCardsEvent {
@@ -124,6 +117,17 @@ impl QuestionCards {
         let ids: BTreeSet<&str> = questions.iter().map(|q| q.id.as_str()).collect();
         self.states.retain(|id, _| ids.contains(id.as_str()));
         self.inputs.retain(|id, _| ids.contains(id.as_str()));
+        // A pick approves the text that was on screen. When the question or its web answer changed
+        // (a new score, a new research result), the pick no longer points at that text: drop it.
+        for q in &questions {
+            let same_question = self.questions.iter().any(|old| old == q);
+            if !(same_question && self.web.get(&q.id) == web.get(&q.id)) {
+                if let Some(s) = self.states.get_mut(&q.id) {
+                    (s.choice, s.web_checked) = (None, false);
+                }
+                self.marked.remove(&q.id);
+            }
+        }
         if (&self.place, &self.questions, &self.web, self.enabled) == (&place, &questions, &web, enabled) {
             return;
         }
@@ -328,18 +332,18 @@ impl QuestionCards {
 
         let found = web.map(|w| {
             let mut line = h_flex().pl(px(32.)).gap_1p5().flex_wrap().items_center().text_xs().text_color(t.mute);
-            let sources = clickable_sources(w);
-            if !sources.is_empty() {
+            // The link text is the host that the link really opens, never the title from the web.
+            let links: Vec<_> = w.sources.iter().filter_map(|s| safe_link(&s.url)).take(3).collect();
+            if !links.is_empty() {
                 line = line.child("Source:");
             }
-            for (i, source) in sources.into_iter().take(3).enumerate() {
-                let url = source.url.clone();
+            for (i, link) in links.into_iter().enumerate() {
                 line = line.child(
                     Button::new(SharedString::from(format!("src-{id}-{i}")))
                         .xsmall()
                         .link()
-                        .label(host_of(&source.url))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .label(link.host)
+                        .on_click(move |_, _, cx| cx.open_url(&link.href)),
                 );
             }
             // Web text is untrusted: plain text, never Markdown.
@@ -472,6 +476,31 @@ mod tests {
         view.update(cx, |v, cx| v.skip("r1-q1", cx));
         cx.run_until_parked();
         view.read_with(cx, |v, cx| assert!(!v.can_send(cx)));
+    }
+
+    /// A pick is an approval of the text on screen. New text under it needs a new pick.
+    #[gpui_kit::test]
+    fn a_changed_answer_resets_the_pick(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let te = crate::test_util::test_engine();
+        let engine = te.engine.clone();
+        let (view, cx) = cx.add_window_view(|_, _| QuestionCards::new(engine));
+        let (qs, webs) = three();
+        view.update(cx, |v, cx| {
+            v.set_data(None, qs.clone(), webs.clone(), true, cx);
+            v.accept_web("r1-q2", cx);
+            v.choose("r1-q1", 0, cx);
+        });
+        view.read_with(cx, |v, cx| assert_eq!(v.answers(cx).len(), 2));
+        // The same data again keeps the picks.
+        view.update(cx, |v, cx| v.set_data(None, qs.clone(), webs.clone(), true, cx));
+        view.read_with(cx, |v, cx| assert_eq!(v.answers(cx).len(), 2));
+        // New research text for q2, and new options for q1: both picks are gone.
+        let mut qs2 = qs.clone();
+        qs2[0].options = vec!["Nobody".into(), "Client PM".into()];
+        let webs2 = BTreeMap::from([("r1-q2".to_string(), web("Pay with something else"))]);
+        view.update(cx, |v, cx| v.set_data(None, qs2, webs2, true, cx));
+        view.read_with(cx, |v, cx| assert!(v.answers(cx).is_empty()));
     }
 
     #[gpui_kit::test]
