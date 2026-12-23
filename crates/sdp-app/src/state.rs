@@ -48,12 +48,7 @@ pub fn save_pasted_image(
     }
 }
 
-/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
-/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
-pub fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false };
-    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
-}
+pub use sdp_core::web_link;
 
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
@@ -172,6 +167,7 @@ pub fn purpose_label(p: &RunPurpose) -> String {
     match p {
         RunPurpose::Score => "Plan review".to_string(),
         RunPurpose::Research { feature } => format!("Research: {feature}"),
+        RunPurpose::QuestionResearch { question_id } => format!("Question research: {question_id}"),
         RunPurpose::Chat => "Chat".to_string(),
     }
 }

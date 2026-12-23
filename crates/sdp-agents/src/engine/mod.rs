@@ -79,6 +79,8 @@ pub struct StageView {
     pub gate: GateReport,
     pub thread: Vec<ThreadItem>,
     pub review: Option<PlanReview>,
+    /// Suggested answers from question research, by question id (Discuss only).
+    pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
@@ -382,7 +384,7 @@ impl Engine {
             researched,
             estimate: None,
             answered: discuss::answered(self, project, StageKind::Discuss)?,
-            web_answers: BTreeMap::new(),
+            web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
             runs: vec![],
             limit: None,
         })
@@ -392,12 +394,14 @@ impl Engine {
         let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
         let flow = self.flow_data(project)?;
         let gate = sdp_core::gate(stage, &flow.input());
-        let review = if stage == StageKind::Discuss { flow.review } else { None };
+        let (review, web_answers) =
+            if stage == StageKind::Discuss { (flow.review, flow.web_answers) } else { (None, BTreeMap::new()) };
         Ok(StageView {
             state: self.studio.read_stage(project, stage)?,
             gate,
             thread,
             review,
+            web_answers,
             inputs: self.studio.list_files(project, stage, "inputs")?,
             artifacts: self.studio.list_files(project, stage, "artifacts")?,
             next_state: stage.next().map(|n| self.studio.read_stage(project, n)).transpose()?,
@@ -560,6 +564,7 @@ impl Engine {
         let instructions = match info.purpose {
             RunPurpose::Score => discuss::score_instructions(),
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
+            RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
             RunPurpose::Chat => include_str!("../prompts/chat.md").to_string(),
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
@@ -571,7 +576,11 @@ impl Engine {
             cwd: cwd.unwrap_or_else(|| run_dir.clone()),
             policy,
             timeout: self.cfg.run_timeout,
-            json_schema: (info.purpose == RunPurpose::Score).then(sdp_core::plan_review_schema),
+            json_schema: match info.purpose {
+                RunPurpose::Score => Some(sdp_core::plan_review_schema()),
+                RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
+                RunPurpose::Research { .. } | RunPurpose::Chat => None,
+            },
             session: info.session.clone(),
             run_dir,
         };
@@ -710,6 +719,9 @@ impl Engine {
         match &info.purpose {
             RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref()),
             RunPurpose::Research { feature } => discuss::after_research(self, info, feature, status, text),
+            RunPurpose::QuestionResearch { question_id } => {
+                discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
+            }
             RunPurpose::Chat => Ok(()),
         }
     }

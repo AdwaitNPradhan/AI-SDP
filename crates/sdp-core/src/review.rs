@@ -107,6 +107,8 @@ pub enum ReviewError {
     TooManyOptions(String),
     #[error("question id `{0}` appears more than once")]
     DuplicateQuestion(String),
+    #[error("question id `{0}` is not valid: use 1 to 24 characters of a-z, 0-9 and `-`, like r2-q1")]
+    BadQuestionId(String),
 }
 
 impl PlanReview {
@@ -131,6 +133,11 @@ impl PlanReview {
         }
         let mut ids = BTreeSet::new();
         for q in &self.questions {
+            // The id names a file and goes into messages for agents.
+            let plain = q.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if q.id.is_empty() || q.id.len() > 24 || !plain {
+                return Err(ReviewError::BadQuestionId(q.id.chars().take(40).collect()));
+            }
             // Version 1 questions carry no criterion.
             if !q.criterion.is_empty() && !RUBRIC.iter().any(|(id, _, _)| *id == q.criterion) {
                 return Err(ReviewError::UnknownCriterion(q.criterion.clone()));
@@ -407,6 +414,9 @@ mod tests {
         assert!(matches!(with_question(q("nope", 5, 2)).validate(), Err(ReviewError::UnknownCriterion(_))));
         assert!(matches!(with_question(q("goal", 21, 2)).validate(), Err(ReviewError::BadGain(_, 21))));
         assert!(matches!(with_question(q("goal", 5, 5)).validate(), Err(ReviewError::TooManyOptions(_))));
+        let mut odd = with_question(q("goal", 5, 2));
+        odd.questions[1].id = "../x".into();
+        assert!(matches!(odd.validate(), Err(ReviewError::BadQuestionId(_))));
         let mut twice = with_question(q("goal", 5, 2));
         twice.questions.push(q("users", 1, 0));
         assert!(matches!(twice.validate(), Err(ReviewError::DuplicateQuestion(_))));

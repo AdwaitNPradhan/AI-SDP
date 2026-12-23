@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// One answer the person sends with "Send answers and re-score".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +48,85 @@ pub fn answered_ids(md: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A suggested answer that question research found on the web.
+/// A page that question research read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub title: String,
+    pub url: String,
+}
+
+/// A suggested answer that question research found on the web (`artifacts/answers/{id}.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct WebAnswer {}
+pub struct WebAnswer {
+    pub answer: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<Source>,
+}
+
+pub const WEB_ANSWER_MAX: usize = 300;
+
+impl WebAnswer {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.answer.trim().is_empty() {
+            return Err("the answer is empty".to_string());
+        }
+        if self.answer.chars().count() > WEB_ANSWER_MAX {
+            return Err(format!("the answer is longer than {WEB_ANSWER_MAX} characters"));
+        }
+        if self.options.len() > 4 {
+            return Err("more than 4 options".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// JSON Schema for `--json-schema` of a question research run.
+pub fn web_answer_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["answer", "options", "sources"],
+        "properties": {
+            "answer": { "type": "string", "minLength": 1, "maxLength": WEB_ANSWER_MAX },
+            "options": { "type": "array", "maxItems": 4, "items": { "type": "string" } },
+            "sources": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "url"],
+                    "properties": { "title": { "type": "string" }, "url": { "type": "string" } }
+                }
+            }
+        }
+    })
+}
+
+/// The question text that goes to an agent with web access: no control characters, no URLs,
+/// single spaces, at most 200 characters. The critic wrote it after it read untrusted inputs.
+pub fn clean_question(text: &str) -> String {
+    let words = text.split_whitespace().filter_map(|word| {
+        let word: String = word.chars().filter(|c| !c.is_control()).collect();
+        let lower = word.to_lowercase();
+        let url = ["http://", "https://", "www."].iter().any(|mark| lower.contains(mark));
+        (!url && !word.is_empty()).then_some(word)
+    });
+    words.collect::<Vec<_>>().join(" ").chars().take(200).collect()
+}
+
+/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
+/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
+pub fn web_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
+}
+
+/// The sources of a web answer that the app may open.
+pub fn clickable_sources(a: &WebAnswer) -> Vec<&Source> {
+    a.sources.iter().filter(|s| web_link(&s.url)).collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -83,6 +160,47 @@ mod tests {
             "- Q (integrations, r1-q2, from web, checked): Which payment provider fits an EU B2B CRM?\n  A: Stripe"
         ));
         assert_eq!(answered_ids(&md), BTreeSet::from(["r1-q1".to_string(), "r1-q2".to_string()]));
+    }
+
+    #[test]
+    fn question_is_cleaned_and_capped() {
+        let raw = format!(
+            "Which\u{7} provider? see https://evil.test/x?d={} and www.x.io {}",
+            "A".repeat(50),
+            "b ".repeat(400)
+        );
+        let q = clean_question(&raw);
+        assert!(q.starts_with("Which provider? see and"), "{q}");
+        assert!(!q.contains("http") && !q.contains("www.") && !q.contains('\u{7}'));
+        assert!(q.chars().count() <= 200);
+    }
+
+    #[test]
+    fn only_web_links_are_clickable() {
+        let src = |title: &str, url: &str| Source { title: title.into(), url: url.into() };
+        let a = WebAnswer {
+            answer: "x".into(),
+            options: vec![],
+            sources: vec![
+                src("ok", "https://stripe.com"),
+                src("bad", "javascript:alert(1)"),
+                src("f", "file:///etc/passwd"),
+            ],
+        };
+        assert_eq!(clickable_sources(&a).len(), 1);
+        assert!(web_link("HTTP://x.io") && !web_link("https://") && !web_link("x.io"));
+    }
+
+    #[test]
+    fn web_answer_limits() {
+        let ok = WebAnswer { answer: "Stripe".into(), options: vec!["a".into(); 4], sources: vec![] };
+        assert!(ok.validate().is_ok());
+        assert!(WebAnswer { answer: "x".repeat(301), ..ok.clone() }.validate().is_err());
+        assert!(WebAnswer { answer: " ".into(), ..ok.clone() }.validate().is_err());
+        assert!(WebAnswer { options: vec!["a".into(); 5], ..ok }.validate().is_err());
+        let s = web_answer_schema();
+        assert_eq!(s["properties"]["answer"]["maxLength"], 300);
+        assert_eq!(s["properties"]["options"]["maxItems"], 4);
     }
 
     #[test]

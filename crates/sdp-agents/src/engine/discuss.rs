@@ -1,6 +1,6 @@
 //! Discuss stage: score the plan, research each feature, and update the gate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -23,17 +23,27 @@ pub(super) fn score_instructions() -> String {
 }
 
 /// Structured output first; else the reply text, with a Markdown code fence removed.
-fn parse_review(text: &str, structured: Option<&Value>) -> Result<PlanReview, String> {
-    let review: PlanReview = match structured {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string())?,
+fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&Value>) -> Result<T, String> {
+    match structured {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string()),
         None => {
             let t = text.trim();
             let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
-            serde_json::from_str(t.strip_suffix("```").unwrap_or(t).trim()).map_err(|e| e.to_string())?
+            serde_json::from_str(t.strip_suffix("```").unwrap_or(t).trim()).map_err(|e| e.to_string())
         }
-    };
+    }
+}
+
+fn parse_review(text: &str, structured: Option<&Value>) -> Result<PlanReview, String> {
+    let review: PlanReview = parse_reply(text, structured)?;
     review.validate().map_err(|e| e.to_string())?;
     Ok(review)
+}
+
+/// The message for a run whose reply did not match its schema. The error text is cut short:
+/// it can quote the reply.
+fn schema_retry_message(error: &str) -> String {
+    format!("Your last reply did not match the schema: {}. Reply again with JSON only.", clip(error, 300))
 }
 
 pub(super) fn after_score(
@@ -61,10 +71,9 @@ pub(super) fn after_score(
                 person: None,
                 ..info.clone()
             };
-            let message = format!("Your last reply did not match the schema: {e}. Reply again with JSON only.");
             return engine.start_run(
                 retry,
-                message,
+                schema_retry_message(&e),
                 ToolPolicy::ReadOnly,
                 Some(engine.studio.stage_dir(project, stage)),
             );
@@ -105,7 +114,119 @@ pub(super) fn after_score(
             engine.start_run(run, research_message(f, &review.summary), ToolPolicy::Research, None)?;
         }
     }
+    start_question_research(engine, project, stage, &review)?;
     update_gate(engine, project, stage, Some(&review))
+}
+
+/// Question research runs that 1 score may start.
+const QUESTION_RESEARCH_CAP: usize = 5;
+/// shortcut: a fixed fast model, the Auto level picks it once levels exist (task A9).
+const QUESTION_RESEARCH_MODEL: &str = "haiku";
+
+fn web_answer_file(question_id: &str) -> String {
+    format!("answers/{question_id}.json")
+}
+
+/// Starts web research for the open questions that public sources can answer, in question order.
+/// A question is skipped when it has an answer, a web answer, or a live research run.
+fn start_question_research(
+    engine: &Arc<Engine>,
+    project: &str,
+    stage: StageKind,
+    review: &PlanReview,
+) -> Result<(), EngineError> {
+    let answered = answered(engine, project, stage)?;
+    let mut started = 0;
+    for q in review.questions.iter().filter(|q| q.web && !answered.contains(&q.id)) {
+        if started == QUESTION_RESEARCH_CAP {
+            break;
+        }
+        let question = sdp_core::clean_question(&q.text);
+        let found = engine.studio.read_artifact(project, stage, &web_answer_file(&q.id))?.is_some();
+        if question.is_empty() || found || question_research_live(engine, project, &q.id) {
+            continue;
+        }
+        let run = RunInfo {
+            run_id: new_run_id(),
+            project: project.to_string(),
+            stage,
+            agent: RESEARCHER.to_string(),
+            purpose: RunPurpose::QuestionResearch { question_id: q.id.clone() },
+            session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
+            model: QUESTION_RESEARCH_MODEL.to_string(),
+            retry: false,
+            person: None,
+        };
+        // Only the question: the plan and the inputs never go to an agent with web access.
+        engine.start_run(run, format!("Question: {question}"), ToolPolicy::Research, None)?;
+        started += 1;
+    }
+    Ok(())
+}
+
+pub(super) fn after_question_research(
+    engine: &Arc<Engine>,
+    info: &RunInfo,
+    question_id: &str,
+    status: RunStatus,
+    text: &str,
+    structured: Option<&Value>,
+) -> Result<(), EngineError> {
+    // A failed run leaves no file, so the next score starts the research again.
+    if status != RunStatus::Done {
+        return Ok(());
+    }
+    let (project, stage) = (info.project.as_str(), info.stage);
+    let parsed = parse_reply::<sdp_core::WebAnswer>(text, structured).and_then(|a| a.validate().map(|()| a));
+    let answer = match parsed {
+        Ok(a) => a,
+        Err(e) if !info.retry => {
+            let retry = RunInfo {
+                run_id: new_run_id(),
+                session: SessionMode::Resume(info.session.id().to_string()),
+                retry: true,
+                ..info.clone()
+            };
+            // The agent only writes its answer again: no web tools.
+            return engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, None);
+        }
+        Err(e) => {
+            let text = format!("Question research failed for {question_id}: {}", clip(&e, 300));
+            return engine.append(project, stage, ThreadEntry::System { ts: Utc::now(), text });
+        }
+    };
+    let pretty = serde_json::to_string_pretty(&answer).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;
+    engine.studio.write_artifact(project, stage, &web_answer_file(question_id), pretty.as_bytes())?;
+    // Sends a stage update, so an open chat shows the new suggested answer.
+    let review = read_review(engine, project, stage)?;
+    update_gate(engine, project, stage, review.as_ref())
+}
+
+/// Every valid web answer of the stage, by question id.
+pub(super) fn web_answers(
+    engine: &Engine,
+    project: &str,
+    stage: StageKind,
+) -> Result<BTreeMap<String, sdp_core::WebAnswer>, EngineError> {
+    let mut out = BTreeMap::new();
+    for file in engine.studio.list_files(project, stage, "artifacts")? {
+        let Some(id) = file.strip_prefix("answers/").and_then(|f| f.strip_suffix(".json")) else { continue };
+        let Some(bytes) = engine.studio.read_artifact(project, stage, &file)? else { continue };
+        // A file that a person or a sync damaged is skipped, not shown.
+        if let Ok(answer) = serde_json::from_slice::<sdp_core::WebAnswer>(&bytes)
+            && answer.validate().is_ok()
+        {
+            out.insert(id.to_string(), answer);
+        }
+    }
+    Ok(out)
+}
+
+fn question_research_live(engine: &Engine, project: &str, question_id: &str) -> bool {
+    super::lock(&engine.inner).live.values().any(|r| {
+        r.info.project == project
+            && matches!(&r.info.purpose, RunPurpose::QuestionResearch { question_id: q } if q == question_id)
+    })
 }
 
 pub(super) const ANSWERS_MD: &str = "answers.md";
@@ -209,8 +330,13 @@ fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
     })
 }
 
+/// The stored review. A file that does not parse or validate counts as no review: the studio repo is
+/// shared, and the review's text goes into messages for agents.
 pub(super) fn read_review(engine: &Engine, project: &str, stage: StageKind) -> Result<Option<PlanReview>, EngineError> {
-    Ok(engine.studio.read_artifact(project, stage, REVIEW_JSON)?.and_then(|b| serde_json::from_slice(&b).ok()))
+    let bytes = engine.studio.read_artifact(project, stage, REVIEW_JSON)?;
+    Ok(bytes
+        .and_then(|b| serde_json::from_slice::<PlanReview>(&b).ok())
+        .filter(|review| review.validate().is_ok()))
 }
 
 /// How many of the review's features have a research file.
