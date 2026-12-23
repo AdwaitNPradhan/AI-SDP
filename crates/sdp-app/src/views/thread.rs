@@ -214,11 +214,9 @@ impl ThreadView {
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
             CardStatus::Done if run.purpose == RunPurpose::Score => match valid_review(run) {
                 Some(review) => self.render_score(&review, t).into_any_element(),
-                None => TextView::markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
-                    .into_any_element(),
+                None => markdown(run).into_any_element(),
             },
-            _ => TextView::markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
-                .into_any_element(),
+            _ => markdown(run).into_any_element(),
         };
 
         let tools = (live.tool_calls > 0).then(|| {
@@ -315,6 +313,12 @@ impl Render for ThreadView {
         .with_bottom_fade(t.bg);
         div().size_full().child(rows)
     }
+}
+
+/// Run text as Markdown; links that are not http(s) are drawn as plain text.
+fn markdown(run: &RunView) -> TextView {
+    TextView::markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
+        .link(|l, _| crate::state::web_link(&l.url).then(|| l.clone()))
 }
 
 #[cfg(test)]

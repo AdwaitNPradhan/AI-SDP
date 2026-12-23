@@ -10,6 +10,13 @@ const DOC_EXT: [&str; 9] = ["pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", 
 /// Arguments for macOS `open`. Studio files can come from a teammate through git, without the
 /// quarantine flag, so anything that could run (a `.command`, a binary, a symlink) is only shown
 /// in Finder, never launched.
+/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
+/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
+pub fn web_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
+}
+
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -286,6 +293,26 @@ mod tests {
         assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    }
+
+    #[test]
+    fn only_web_links_stay_clickable() {
+        for ok in ["https://example.com/a?b=1", "http://example.com", "HTTPS://Example.com"] {
+            assert!(web_link(ok), "{ok}");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "x-apple.systempreferences:com.apple.preference",
+            "vscode://file/tmp/x",
+            "smb://host/share",
+            "example.com",
+            "/tmp/x",
+            "https:",
+            "",
+        ] {
+            assert!(!web_link(bad), "{bad}");
+        }
     }
 
     #[test]
