@@ -6,7 +6,12 @@
 #   FAKE_STDERR    text printed to stderr at the end
 #   FAKE_EXIT      exit code (default 0)
 #   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
-cat > /dev/null
+#   FAKE_STDIN_OUT file that collects this run's stdin, then a "---" line
+if [ -n "$FAKE_STDIN_OUT" ]; then
+  { cat; printf -- '\n---\n'; } >> "$FAKE_STDIN_OUT"
+else
+  cat > /dev/null
+fi
 if [ -n "$FAKE_ARGS_OUT" ]; then
   { for a in "$@"; do printf '%s\n' "$a"; done; printf -- '---\n'; } >> "$FAKE_ARGS_OUT"
 fi

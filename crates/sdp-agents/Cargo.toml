@@ -17,3 +17,4 @@ uuid = { version = "1.30.0", features = ["v4", "v7"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+toml = "1.2.3"

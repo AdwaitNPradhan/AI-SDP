@@ -1,0 +1,469 @@
+//! The engine: turns a person's messages into agent runs and keeps the studio repo in step.
+//! All file and git work for one action happens under the `io` lock, so writes never interleave.
+
+mod discuss;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use chrono::Utc;
+use sdp_core::{
+    AgentLibrary, AgentRef, Event, EventKind, EventLog, ProjectConfig, Refusal, RunPurpose, RunStatus, StageKind,
+    StageState, StageStatus, StoreError, Studio, ThreadEntry, compose_system_prompt, docx_to_markdown,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{
+    AgentEvent, Backend, ClaudeBackend, GitError, RunCanceller, RunHandle, RunSpec, SessionMode, Supervisor, ToolPolicy,
+    git,
+};
+
+const PASTE_LIMIT: usize = 2000;
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub studio_root: PathBuf,
+    pub agents_dir: PathBuf,
+    pub max_parallel: usize,
+    pub default_model: String,
+    pub claude_program: PathBuf,
+    pub run_timeout: Duration,
+    pub rt: tokio::runtime::Handle,
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineUpdate {
+    Thread { project: String, stage: StageKind, entry: ThreadEntry },
+    Run { project: String, stage: StageKind, run_id: String, event: AgentEvent },
+    Stage { project: String, stage: StageKind, state: StageState },
+    ProjectsChanged,
+    Notice(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PersonMessage {
+    pub text: String,
+    pub attachments: Vec<PathBuf>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error("no single agent in this stage matches @{0}")]
+    UnknownAgent(String),
+    #[error("{0}")]
+    NotAllowed(String),
+}
+
+/// What the engine knows about one run while it is live.
+#[derive(Debug, Clone)]
+struct RunInfo {
+    run_id: String,
+    project: String,
+    stage: StageKind,
+    agent: String,
+    purpose: RunPurpose,
+    session: SessionMode,
+    model: String,
+    /// A Score run that already retried once after a reply that did not match the schema.
+    retry: bool,
+}
+
+struct LiveRun {
+    info: RunInfo,
+    canceller: RunCanceller,
+}
+
+struct Queued {
+    text: String,
+    model: Option<String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    live: HashMap<String, LiveRun>,
+    queues: HashMap<(String, StageKind, String), VecDeque<Queued>>,
+}
+
+pub struct Engine {
+    cfg: EngineConfig,
+    studio: Studio,
+    library: AgentLibrary,
+    supervisor: Supervisor,
+    backend: Arc<dyn Backend>,
+    session_id: String,
+    author: String,
+    updates: UnboundedSender<EngineUpdate>,
+    io: Mutex<()>,
+    inner: Mutex<Inner>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn new_run_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+impl Engine {
+    pub fn new(cfg: EngineConfig, updates: UnboundedSender<EngineUpdate>) -> Result<Arc<Engine>, EngineError> {
+        git::ensure_repo(&cfg.studio_root)?;
+        let studio = Studio::open(&cfg.studio_root)?;
+        let library = AgentLibrary::load(&cfg.agents_dir)?;
+        let author = git::user_name(&cfg.studio_root).unwrap_or_else(|| "owner".to_string());
+        let engine = Arc::new(Engine {
+            supervisor: Supervisor::new(cfg.max_parallel),
+            backend: Arc::new(ClaudeBackend { program: cfg.claude_program.clone() }),
+            session_id: uuid::Uuid::now_v7().to_string(),
+            cfg,
+            studio,
+            library,
+            author,
+            updates,
+            io: Mutex::new(()),
+            inner: Mutex::new(Inner::default()),
+        });
+        engine.commit(Path::new(".gitignore"), "Ignore run folders");
+        Ok(engine)
+    }
+
+    pub fn create_project(&self, cfg: ProjectConfig) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        self.studio.create_project(&cfg)?;
+        self.event(&cfg.slug, StageKind::Discuss, None, EventKind::StageEntered, json!({}));
+        self.commit(&Path::new("projects").join(&cfg.slug), &format!("Create project {}", cfg.slug));
+        let _ = self.updates.send(EngineUpdate::ProjectsChanged);
+        Ok(())
+    }
+
+    pub fn send_message(self: &Arc<Self>, project: &str, stage: StageKind, msg: PersonMessage) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        let cfg = self.studio.read_project(project)?;
+        if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
+            return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to send messages.", stage.label())));
+        }
+        let (agent, mut agent_text) = route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
+
+        let mut thread_text = msg.text.clone();
+        if msg.text.chars().count() > PASTE_LIMIT {
+            let name = self.next_paste_name(project, stage);
+            self.studio.save_input(project, stage, &name, msg.text.as_bytes())?;
+            thread_text = format!("Pasted text saved as inputs/{name}.");
+            agent_text = thread_text.clone();
+        }
+
+        let mut saved = Vec::new();
+        let mut notes = Vec::new();
+        for path in &msg.attachments {
+            let bytes = std::fs::read(path).map_err(StoreError::from)?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dest = self.studio.save_input(project, stage, &name, &bytes)?;
+            let dest_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            saved.push(format!("inputs/{dest_name}"));
+            if dest_name.to_lowercase().ends_with(".docx") {
+                match docx_to_markdown(&bytes) {
+                    Ok(md) => {
+                        let stem = &dest_name[..dest_name.len() - ".docx".len()];
+                        let md_path = self.studio.save_input(project, stage, &format!("{stem}.md"), md.as_bytes())?;
+                        saved.push(format!("inputs/{}", md_path.file_name().unwrap_or_default().to_string_lossy()));
+                    }
+                    Err(e) => notes.push(format!("Could not turn {dest_name} into Markdown: {e}. The original file is kept.")),
+                }
+            }
+        }
+
+        let to_agent = Some(agent.clone());
+        let person = ThreadEntry::Person { ts: Utc::now(), author: self.author.clone(), text: thread_text, attachments: saved, to_agent };
+        self.append(project, stage, person)?;
+        for text in notes {
+            self.append(project, stage, ThreadEntry::System { ts: Utc::now(), text })?;
+        }
+
+        if self.agent_busy(project, stage, &agent) {
+            let key = (project.to_string(), stage, agent);
+            lock(&self.inner).queues.entry(key).or_default().push_back(Queued { text: agent_text, model: msg.model });
+            return Ok(());
+        }
+        self.start_person_run(project, stage, &agent, agent_text, msg.model)
+    }
+
+    pub fn cancel_run(&self, run_id: &str) {
+        if let Some(run) = lock(&self.inner).live.get(run_id) {
+            run.canceller.cancel();
+        }
+    }
+
+    pub fn live_run_ids(&self) -> HashSet<String> {
+        lock(&self.inner).live.keys().cloned().collect()
+    }
+
+    // ---- runs ----
+
+    fn agent_busy(&self, project: &str, stage: StageKind, agent: &str) -> bool {
+        lock(&self.inner)
+            .live
+            .values()
+            .any(|r| r.info.project == project && r.info.stage == stage && r.info.agent == agent)
+    }
+
+    /// A run for a person's message: the stage lead scores in Discuss, anyone else chats.
+    fn start_person_run(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        agent: &str,
+        text: String,
+        model: Option<String>,
+    ) -> Result<(), EngineError> {
+        let cfg = self.studio.read_project(project)?;
+        let mut state = self.studio.read_stage(project, stage)?;
+        let session = match state.sessions.get(agent) {
+            Some(id) => SessionMode::Resume(id.clone()),
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                state.sessions.insert(agent.to_string(), id.clone());
+                self.studio.write_stage(project, stage, &state)?;
+                SessionMode::New(id)
+            }
+        };
+        let purpose = if stage == StageKind::Discuss && agent == lead(&cfg, stage)? { RunPurpose::Score } else { RunPurpose::Chat };
+        let message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        let info = RunInfo {
+            run_id: new_run_id(),
+            project: project.to_string(),
+            stage,
+            agent: agent.to_string(),
+            model: self.model_for(&cfg, stage, agent, model),
+            purpose,
+            session,
+            retry: false,
+        };
+        self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
+    }
+
+    fn start_run(
+        self: &Arc<Self>,
+        info: RunInfo,
+        message: String,
+        policy: ToolPolicy,
+        cwd: Option<PathBuf>,
+    ) -> Result<(), EngineError> {
+        let cfg = self.studio.read_project(&info.project)?;
+        let def = self.library.get(&info.agent).ok_or_else(|| EngineError::UnknownAgent(info.agent.clone()))?;
+        let instructions = match info.purpose {
+            RunPurpose::Score => discuss::score_instructions(),
+            RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
+            RunPurpose::Chat => include_str!("../prompts/chat.md").to_string(),
+        };
+        let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
+        let spec = RunSpec {
+            run_id: info.run_id.clone(),
+            model: Some(info.model.clone()),
+            system_prompt: compose_system_prompt(def, &instructions, &cfg.stack_brief),
+            message,
+            cwd: cwd.unwrap_or_else(|| run_dir.clone()),
+            policy,
+            timeout: self.cfg.run_timeout,
+            json_schema: (info.purpose == RunPurpose::Score).then(sdp_core::plan_review_schema),
+            session: info.session.clone(),
+            run_dir,
+        };
+        let started = ThreadEntry::RunStarted {
+            ts: Utc::now(),
+            run_id: info.run_id.clone(),
+            agent: info.agent.clone(),
+            purpose: info.purpose.clone(),
+        };
+        self.append(&info.project, info.stage, started)?;
+        let data = json!({ "agent": info.agent, "purpose": info.purpose });
+        self.event(&info.project, info.stage, Some(&info.run_id), EventKind::RunStarted, data);
+
+        let handle = {
+            let _rt = self.cfg.rt.enter();
+            self.supervisor.start(self.backend.clone(), spec)
+        };
+        let live = LiveRun { info: info.clone(), canceller: handle.canceller() };
+        lock(&self.inner).live.insert(info.run_id.clone(), live);
+        let engine = self.clone();
+        self.cfg.rt.spawn(async move { engine.pump(info, handle).await });
+        Ok(())
+    }
+
+    /// Forwards a run's events, then finishes it on a blocking thread (file and git work).
+    async fn pump(self: Arc<Self>, info: RunInfo, mut handle: RunHandle) {
+        let mut last = None;
+        while let Some(ev) = handle.events.recv().await {
+            let run = Some(info.run_id.as_str());
+            match &ev {
+                AgentEvent::Text(t) => self.event(&info.project, info.stage, run, EventKind::AgentText, json!({ "text": t })),
+                AgentEvent::ToolUse { name, input } => {
+                    self.event(&info.project, info.stage, run, EventKind::ToolUse, json!({ "name": name, "input": input }))
+                }
+                AgentEvent::Usage(u) => self.event(&info.project, info.stage, run, EventKind::Usage, json!(u)),
+                _ => {}
+            }
+            if ev.is_final() {
+                last = Some(ev.clone());
+            }
+            let update = EngineUpdate::Run { project: info.project.clone(), stage: info.stage, run_id: info.run_id.clone(), event: ev };
+            let _ = self.updates.send(update);
+        }
+        let engine = self.clone();
+        let _ = tokio::task::spawn_blocking(move || engine.finish_run(info, last)).await;
+    }
+
+    fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>) {
+        let _io = lock(&self.io);
+        lock(&self.inner).live.remove(&info.run_id);
+        let (status, text, structured) = match last {
+            Some(AgentEvent::Done { result, structured }) => (RunStatus::Done, result, structured),
+            Some(AgentEvent::Error(e)) if e == "cancelled" => (RunStatus::Cancelled, e, None),
+            Some(AgentEvent::Error(e)) => (RunStatus::Failed, e, None),
+            _ => (RunStatus::Failed, "The run ended without a result.".to_string(), None),
+        };
+        if let Err(e) = self.finish_inner(&info, status, &text, structured) {
+            self.notice(format!("Could not finish run {} of {}: {e}", info.run_id, info.agent));
+        }
+        let word = match status {
+            RunStatus::Done => "done",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+            RunStatus::Interrupted => "interrupted",
+        };
+        let path = Path::new("projects").join(&info.project);
+        self.commit(&path, &format!("Run {} {word} ({})", info.agent, info.project));
+        if let Err(e) = self.start_queued(&info.project, info.stage, &info.agent) {
+            self.notice(format!("Could not start the next message for {}: {e}", info.agent));
+        }
+    }
+
+    fn finish_inner(
+        self: &Arc<Self>,
+        info: &RunInfo,
+        status: RunStatus,
+        text: &str,
+        structured: Option<Value>,
+    ) -> Result<(), EngineError> {
+        let ended = ThreadEntry::RunEnded {
+            ts: Utc::now(),
+            run_id: info.run_id.clone(),
+            status,
+            text: text.to_string(),
+            structured: structured.clone(),
+        };
+        self.append(&info.project, info.stage, ended)?;
+        let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
+        let data = json!({ "agent": info.agent, "status": status });
+        self.event(&info.project, info.stage, Some(&info.run_id), kind, data);
+
+        // A new session that never finished may not exist in the CLI; start fresh next time.
+        if let SessionMode::New(id) = &info.session
+            && status != RunStatus::Done
+        {
+            let mut state = self.studio.read_stage(&info.project, info.stage)?;
+            if state.sessions.get(&info.agent) == Some(id) {
+                state.sessions.remove(&info.agent);
+                self.studio.write_stage(&info.project, info.stage, &state)?;
+            }
+        }
+        match &info.purpose {
+            RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref()),
+            RunPurpose::Research { feature } => discuss::after_research(self, info, feature, status, text),
+            RunPurpose::Chat => Ok(()),
+        }
+    }
+
+    fn start_queued(self: &Arc<Self>, project: &str, stage: StageKind, agent: &str) -> Result<(), EngineError> {
+        if self.agent_busy(project, stage, agent) {
+            return Ok(());
+        }
+        let key = (project.to_string(), stage, agent.to_string());
+        let next = lock(&self.inner).queues.get_mut(&key).and_then(VecDeque::pop_front);
+        match next {
+            Some(q) => self.start_person_run(project, stage, agent, q.text, q.model),
+            None => Ok(()),
+        }
+    }
+
+    // ---- helpers ----
+
+    fn model_for(&self, cfg: &ProjectConfig, stage: StageKind, agent: &str, asked: Option<String>) -> String {
+        let configured = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.clone());
+        asked.or(configured).unwrap_or_else(|| self.cfg.default_model.clone())
+    }
+
+    /// The agents have no search tools, so the message names every input file.
+    fn inputs_listing(&self, project: &str, stage: StageKind) -> Result<String, EngineError> {
+        let files = self.studio.list_files(project, stage, "inputs")?;
+        if files.is_empty() {
+            return Ok("\n\nThere are no files in inputs/ yet.".to_string());
+        }
+        let list: String = files.iter().map(|f| format!("\n- inputs/{f}")).collect();
+        Ok(format!("\n\nFiles in inputs/ (read each one with the Read tool):{list}"))
+    }
+
+    fn next_paste_name(&self, project: &str, stage: StageKind) -> String {
+        let inputs = self.studio.stage_dir(project, stage).join("inputs");
+        (1..).map(|n| format!("paste-{n:03}.md")).find(|name| !inputs.join(name).exists()).expect("unbounded range")
+    }
+
+    fn append(&self, project: &str, stage: StageKind, entry: ThreadEntry) -> Result<(), EngineError> {
+        self.studio.append_thread(project, stage, &entry)?;
+        let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, entry });
+        Ok(())
+    }
+
+    fn set_stage(&self, project: &str, stage: StageKind, state: &StageState) -> Result<(), EngineError> {
+        self.studio.write_stage(project, stage, state)?;
+        let _ = self.updates.send(EngineUpdate::Stage { project: project.to_string(), stage, state: state.clone() });
+        Ok(())
+    }
+
+    /// The event log is a record for the visualizer; a failed write must not stop the work.
+    fn event(&self, project: &str, stage: StageKind, run_id: Option<&str>, kind: EventKind, data: Value) {
+        let e = Event { ts: Utc::now(), project: project.to_string(), stage, run_id: run_id.map(str::to_string), kind, data };
+        let _ = EventLog::new(&self.studio.project_dir(project), &self.session_id).append(&e);
+    }
+
+    fn commit(&self, path: &Path, message: &str) {
+        if let Err(e) = git::commit_all(&self.cfg.studio_root, path, message) {
+            self.notice(format!("Could not commit to the studio repo: {e}"));
+        }
+    }
+
+    fn notice(&self, text: String) {
+        let _ = self.updates.send(EngineUpdate::Notice(text));
+    }
+}
+
+fn stage_agents(cfg: &ProjectConfig, stage: StageKind) -> &[AgentRef] {
+    cfg.agents.get(stage.dir_name()).map_or(&[], Vec::as_slice)
+}
+
+fn lead(cfg: &ProjectConfig, stage: StageKind) -> Result<String, EngineError> {
+    stage_agents(cfg, stage).first().map(|a| a.agent.clone()).ok_or_else(|| EngineError::UnknownAgent("lead".to_string()))
+}
+
+/// `@x rest` goes to the one agent whose id is `x` or starts with `x`; anything else goes to the lead.
+fn route(text: &str, agents: &[AgentRef], lead: &str) -> Result<(String, String), EngineError> {
+    let Some(rest) = text.strip_prefix('@') else { return Ok((lead.to_string(), text.to_string())) };
+    let (name, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let body = body.trim_start().to_string();
+    if let Some(a) = agents.iter().find(|a| a.agent == name) {
+        return Ok((a.agent.clone(), body));
+    }
+    match agents.iter().filter(|a| a.agent.starts_with(name)).collect::<Vec<_>>().as_slice() {
+        [a] if !name.is_empty() => Ok((a.agent.clone(), body)),
+        _ => Err(EngineError::UnknownAgent(name.to_string())),
+    }
+}

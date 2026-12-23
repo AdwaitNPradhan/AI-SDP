@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "init", "session_id": "s7", "model": "claude-opus", "tools": ["WebSearch", "WebFetch"]}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "## Prior art\n\nMany products do this."}}, "session_id": "s7"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "## Prior art\n\nMany products do this.", "session_id": "s7", "total_cost_usd": 0.02, "usage": {"input_tokens": 30, "output_tokens": 20, "cache_read_input_tokens": 0}}
