@@ -30,8 +30,11 @@ pub struct Studio {
 
 impl Studio {
     pub fn open(root: &Path) -> Result<Studio, StoreError> {
-        fs::create_dir_all(root.join("projects"))?;
+        let studio = Studio { root: root.to_path_buf() };
         let gi = root.join(".gitignore");
+        studio.guard(&gi)?;
+        studio.guard(&root.join("projects"))?;
+        fs::create_dir_all(root.join("projects"))?;
         let current = match fs::read(&gi) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -44,7 +47,7 @@ impl Studio {
             }
             f.write_all(format!("{RUNS_IGNORE}\n").as_bytes())?;
         }
-        Ok(Studio { root: root.to_path_buf() })
+        Ok(studio)
     }
 
     pub fn root(&self) -> &Path {
@@ -506,5 +509,26 @@ mod tests {
         let raw = std::fs::read(dir.path().join(".gitignore")).unwrap();
         assert!(raw.starts_with(b"bin\xff\n"));
         assert!(raw.ends_with(b"projects/*/runs/\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_gitignore_or_projects_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("victim.txt");
+        std::fs::write(&target, "keep").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(".gitignore")).unwrap();
+        assert!(matches!(Studio::open(dir.path()), Err(StoreError::UnsafeName(_))));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+
+        let dangling = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("missing"), dangling.path().join(".gitignore")).unwrap();
+        assert!(matches!(Studio::open(dangling.path()), Err(StoreError::UnsafeName(_))));
+        assert!(!outside.path().join("missing").exists());
+
+        let linked = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), linked.path().join("projects")).unwrap();
+        assert!(matches!(Studio::open(linked.path()), Err(StoreError::UnsafeName(_))));
     }
 }

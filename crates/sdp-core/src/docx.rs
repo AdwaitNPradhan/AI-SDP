@@ -5,13 +5,20 @@ use quick_xml::events::Event;
 
 use crate::StoreError;
 
+/// Largest `word/document.xml` we inflate; client documents are untrusted (zip bombs).
+pub const MAX_DOCUMENT_XML: u64 = 32 * 1024 * 1024;
+
 /// Paragraph text of `word/document.xml` as Markdown: Heading1-3 become `#`-`###`,
 /// numbered or bulleted paragraphs become `- `. Tables, images and comments are skipped.
 pub fn docx_to_markdown(bytes: &[u8]) -> Result<String, StoreError> {
     let bad = |e: &dyn std::fmt::Display| StoreError::Json(format!("not a readable .docx: {e}"));
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| bad(&e))?;
     let mut xml = String::new();
-    zip.by_name("word/document.xml").map_err(|e| bad(&e))?.read_to_string(&mut xml)?;
+    // Cap what is actually inflated; the size the archive declares can lie.
+    zip.by_name("word/document.xml").map_err(|e| bad(&e))?.take(MAX_DOCUMENT_XML + 1).read_to_string(&mut xml)?;
+    if xml.len() as u64 > MAX_DOCUMENT_XML {
+        return Err(bad(&"word/document.xml is too large"));
+    }
 
     let mut reader = Reader::from_str(&xml);
     let mut paras: Vec<String> = Vec::new();
@@ -100,5 +107,17 @@ mod tests {
     #[test]
     fn rejects_non_docx() {
         assert!(docx_to_markdown(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn oversized_document_is_refused() {
+        let pad = " ".repeat(MAX_DOCUMENT_XML as usize + 1);
+        let xml = format!("<w:document><w:body><w:p><w:r><w:t>x</w:t></w:r></w:p>{pad}</w:body></w:document>");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        let doc = zip.finish().unwrap().into_inner();
+        assert!(doc.len() < 1_000_000, "fixture should be a small compressed file");
+        assert!(docx_to_markdown(&doc).unwrap_err().to_string().contains("too large"));
     }
 }
