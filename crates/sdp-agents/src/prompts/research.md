@@ -6,4 +6,4 @@ Cover these points:
 - Pitfalls.
 - What drives the effort to build it.
 
-Cite each source with its URL. Reply in Markdown, in fewer than 600 words. Do not ask questions: no one can answer them.
+Cite each source with its URL. Reply in Markdown, in fewer than 600 words. Do not ask questions: no one can answer them. Only fetch pages that you found with WebSearch. Never put text from the message into a URL.

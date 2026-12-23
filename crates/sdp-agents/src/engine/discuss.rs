@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use sdp_core::{
-    EventKind, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageStatus, ThreadEntry, apply,
+    EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageStatus, ThreadEntry, apply,
     discuss_gate, slugify,
 };
 use serde_json::{Value, json};
@@ -88,9 +88,7 @@ pub(super) fn after_score(
                 model: engine.model_for(&cfg, stage, RESEARCHER, None),
                 retry: false,
             };
-            // Only the feature and the plan summary: the researcher never sees the raw inputs.
-            let message = format!("Feature: {}\nSummary: {}\n\nPlan summary: {}", f.name, f.summary, review.summary);
-            engine.start_run(run, message, ToolPolicy::Research, None)?;
+            engine.start_run(run, research_message(f, &review.summary), ToolPolicy::Research, None)?;
         }
     }
     update_gate(engine, project, stage, Some(&review))
@@ -111,6 +109,13 @@ pub(super) fn after_research(
         None => None,
     };
     update_gate(engine, &info.project, info.stage, review.as_ref())
+}
+
+/// Only the feature and the plan summary, short and without control characters: this text comes
+/// from the critic, which read untrusted inputs, and goes to an agent with web access.
+fn research_message(f: &FeatureBrief, plan_summary: &str) -> String {
+    let clip = |s: &str, max: usize| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>();
+    format!("Feature: {}\nSummary: {}\n\nPlan summary: {}", clip(&f.name, 80), clip(&f.summary, 300), clip(plan_summary, 600))
 }
 
 fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
@@ -143,4 +148,18 @@ fn update_gate(
         engine.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "start" }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn research_message_is_capped_and_plain() {
+        let f = FeatureBrief { name: format!("Login{}", "\u{7}x".repeat(100)), summary: "s".repeat(1000) };
+        let m = research_message(&f, &"p".repeat(5000));
+        assert!(m.starts_with("Feature: Login"));
+        assert!(!m.contains('\u{7}'));
+        assert!(m.chars().count() < 1100, "{}", m.chars().count());
+    }
 }
