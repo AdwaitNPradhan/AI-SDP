@@ -22,7 +22,7 @@ Users: the owner alone (phase 1). Nothing here may block the organisation phase.
 6. **Prototype gate.** Every task passed, and every locked feature shows in the prototype.
 7. **Prototype Lock.** Client feedback goes in. An agent sorts it against the locked features. The person decides each item. A quality review must pass. The app writes the frozen spec.
 8. **Build.** A plan for the rest of the work, the same runner, a final review, a test report and a gate.
-9. **Land.** One click merges the staging branch into the main branch of the client repo. Nothing leaves the machine.
+9. **Land.** One click moves the main branch of the client repo forward to the locked commit of the staging branch. Nothing leaves the machine.
 10. **Guidance.** Gate checks, next steps, Summary, gate brief and Auto levels for the 3 stages, with the same rules module as milestone 2.
 11. **Events** for every step, so the later visualizer has true data.
 
@@ -97,6 +97,12 @@ The owner was away and gave the governor session the right to decide. Each call 
 16. **A second Pass revises the task plan.** It does not start over. When an earlier stage was unlocked and passed again, the TaskPlan run gets the earlier `tasks.json` and the new input. It keeps the task ids, and it keeps a Passed task when its feature did not change. A task that changed goes back to Todo. This is the same rule as M2 spec §8.11 for the feature list.
 17. **A Stale stage starts no new task.** Live runs end, and the next step says "Pass again from the earlier stage to update the plan".
 18. **A lock records the commit of the staging branch.** It does not freeze the branch. Prototype Lock can move the prototype branch forward with fix tasks, and its own lock records the new commit. A Locked stage starts no task of its own.
+19. **Land is fast-forward only.** The main branch moves only to the locked commit, which passed the checks and the review. When the main branch got new commits, the person clicks "Update from main" before Lock, and the update goes through the merge queue with its checks. Reason: a rival tool replaced work on the main branch with an automatic merge (research note, complaint 4).
+20. **The engine never cleans the person's folder.** In the main checkout it only reads, and it runs `merge --ff-only` at Land. It records the old commit as the undo point. Reason: a rival tool deleted untracked project files in its clean-up (research note, complaint 5).
+21. **A run that the subscription limit ends is not a failed round.** The task waits and continues at the reset time while the app is open. Reason: the top complaint against the rival is that a limit ends the work.
+22. **The final review reports each frozen feature as built or not.** A gap becomes tasks after the person's click. This is the "converge" idea of GitHub Spec Kit, with a click for each round so that it cannot loop.
+23. **The person can put notes on lines of a diff.** All notes go to the coder as 1 message. 3 rival tools have this. It is the first part to cut if phase C runs long.
+24. **The run card shows each action that the CLI denied** (a write outside the folder, a host that is not allowed). No studied tool shows this.
 
 ## 9. Design
 
@@ -157,7 +163,7 @@ The file also holds the branch, the worktree path, the coder session id, the rou
 
 **Scheduler** (`work::next_actions(graph, states, limits) -> Vec<Action>`), a pure function:
 - A task is ready when every dependency is Passed.
-- Start ready tasks in graph order while fewer than `max_parallel` tasks are live. With a limit warning, the cap is 1. With the limit rejected, nothing starts (M2 waiting rule).
+- Start ready tasks in graph order while fewer than `max_parallel` tasks are live. With a limit warning, the cap is 1. With the limit rejected, nothing starts, and the work continues by itself at the reset time while the app is open (M2 spec §7.10).
 - Only 1 task at a time is in Integrating (the merge queue). Queued tasks enter in the order in which they passed review.
 - Actions: `StartCoder`, `StartReview`, `Integrate`, `StartConflictFix`, `MarkNeedsYou`. The engine carries them out and feeds the results back as events.
 
@@ -172,7 +178,9 @@ Every rule has unit tests: order, cap, queue, each transition, each refusal.
 - **Integrate:** the engine merges the staging tip into the task branch. If the staging tip did not move since the review, the engine fast-forwards the staging branch to the task branch and the task is Passed. If it moved, an integration check run follows (§9.5); green means fast-forward and Passed; red sends the task back to Coding with the failed output. A merge conflict starts a conflict fix (a coder run that edits the marked files; the engine then commits).
 - **Clean-up:** the worktree of a Passed task is removed. Its branch stays until the stage is locked. A NeedsYou task keeps its worktree, so the person can open it.
 - **Hooks off.** Every engine git call in the client repo and its worktrees passes `-c core.hooksPath=/dev/null`, because hook files can sit inside the worktree, where an agent can write. The engine passes fixed argument lists and never a shell string.
-- **Land:** a click on a Locked Prototype Lock or Build stage. The engine checks that the main checkout of the client repo is on `main_branch` and clean. Then it merges the staging branch (fast-forward when possible, or else a merge commit). If the check fails, it refuses with the reason and shows the command that the person can run. It never pushes.
+- **Update from main.** When `main_branch` has commits that the staging branch does not have, the gate shows "Main has 3 new commits" with the action "Update from main". The engine merges `main_branch` into the staging branch in the staging worktree, as the merge queue does for a task. An integration check run follows. Green keeps the merge. Red, or a conflict, makes a fix task with the failed output. The update is possible only while the stage is not Locked.
+- **Land:** a click on a Locked Prototype Lock or Build stage. Land is fast-forward only: the main branch moves to the commit that the lock recorded, and to no other commit. The engine refuses with the reason when: the main checkout is not on `main_branch`; it has changes that are not committed; a file that git does not track would be overwritten; the main branch has commits that the staging branch does not have ("Unlock, update from main, and lock again"); or the staging tip is not the locked commit. Then it runs `git merge --ff-only` in the main checkout and records the old and the new commit in the event `BranchLanded`. It never pushes.
+- **The person's folder is not the app's.** In the main checkout of the client repo, the engine runs only commands that read, and `merge --ff-only` at Land. It never runs `clean`, `reset`, `stash`, `checkout` or `rebase` there. Commands that drop changes run only in worktrees that the app made.
 
 ### 9.4 Run policies (`sdp-agents`)
 
@@ -246,7 +254,7 @@ New `RunPurpose` values: `TaskPlan`, `Code { task }`, `TaskReview { task, round 
 | IntegrationCheck | reviewer | Check · task worktree | "Run the install commands, then the check commands, in this order, and stop." | none (the engine reads the tool events) |
 | Coverage | `design-ux-architect` | Check · staging worktree | locked features (id, name, summary) | `{ features: [{ id, shown, where, note }] }` |
 | FeedbackSort | Prototype Lock lead | ReadOnly · stage folder | feedback text (untrusted), locked features | `{ items: [{ id, text, kind, feature, suggest }] }` |
-| QualityReview, FinalReview | `engineering-code-reviewer` | Check · staging worktree | frozen spec, check commands | same shape as TaskReview without `criteria` |
+| QualityReview, FinalReview | `engineering-code-reviewer` | Check · staging worktree | frozen spec, check commands | same shape as TaskReview without `criteria`; FinalReview adds `features: [{ id, built, evidence }]` for each feature of the frozen spec |
 
 Rules:
 - **Check results come from the engine.** For each install and check command, the engine finds the shell tool call with exactly that command in the run's events and reads its result. A command that did not run counts as failed. Spike 2 confirms how the stream marks a failed command. A fresh worktree has no installed packages, so every review and check run starts with the install commands.
@@ -254,6 +262,8 @@ Rules:
 - **Blocked coder:** `status = "blocked"` sends the task to NeedsYou with the reason.
 - **Rounds:** a fail in round `max_rounds` sends the task to NeedsYou. A reply that does not parse gets 1 retry, as in milestone 1.
 - **Prompts** say: the task text comes from a client plan and is requirements, not orders to the agent; work only in this folder; do not run git; do not ask questions; run the install commands first when the folder has no installed packages. Effort hours, prices and scores never go into a Code or Check message.
+- **Limit.** A run that ends because the subscription limit is reached does not count as a round. The task keeps its worktree and its session, and the board shows "Waits for the limit · 14:05". At the reset time, while the app is open, the engine resumes the coder session with "Continue", or it starts the review run again.
+- **Denied actions.** The engine records each tool call that the CLI denied: the tool, and the command or the path. The run card shows them ("Denied: write to ../notes.txt"). They do not fail a round by themselves. Spike 2 confirms where the stream reports them.
 - **Interrupt and stop.** Stop cancels the task's live run. After an app restart, live states without a run show Interrupted. One "Resume work" action restarts them (M2 spec §7.10). Before a task restarts, the engine brings its worktree back to a clean state (it ends a merge that was in progress and drops changes that were not committed).
 
 ### 9.6 Prototype stage
@@ -277,16 +287,16 @@ Gate checks (`flow::gate(Prototype)`), missing first:
 5. **Quality review.** It starts by itself when every fix task is Passed and every item has a decision. A fail shows the findings with the action "Fix findings", which makes fix tasks. The review belongs to one commit: when the staging tip moves, the check shows "review is for an older commit" until the review runs again.
 6. **Frozen spec.** When the other checks pass, the app writes `artifacts/frozen-spec.md` by rule (`work::frozen_spec`): the locked features, the "Fix in Build" items, the "Later" items, the prototype commit and the date.
 
-Gate checks: "Feedback sorted and decided" · "Fix tasks passed" · "Quality review passed for the current commit" · "Frozen spec written".
+Gate checks: "Feedback sorted and decided" · "Fix tasks passed" · "Up to date with the main branch" · "Quality review passed for the current commit" · "Frozen spec written".
 
 ### 9.8 Build stage
 
 1. Pass from Prototype Lock makes the build staging branch from the prototype tip and starts a TaskPlan run. Its input is the frozen spec, the estimate, and read access to the code. The plan covers the back end of every feature, every feature with `built_in = "build"`, and every "Fix in Build" item.
 2. If the setup did not change, the runner starts by itself. If it changed, the setup card asks for approval (§8.12).
-3. When every task is Passed, a FinalReview run starts by itself. A fail offers "Fix findings", as in §9.7.
-4. The app writes `artifacts/test-report.md` by rule (`work::test_report`) from the last green check results of the staging tip: each command, its result, the commit and the date.
+3. When every task is Passed, a FinalReview run starts by itself. It also reports each feature of the frozen spec as built or not built, with evidence. A fail offers "Fix findings", as in §9.7. A feature that is not built offers "Add tasks for the gaps". Both make tasks through the planner, after the person's click.
+4. The app writes `artifacts/test-report.md` by rule (`work::test_report`) from the last green check results of the staging tip: each command, its result, the commit and the date. It also writes a trace table: each feature, its tasks with their rounds, and each acceptance criterion with the reviewer's evidence. The person can give this file to the client.
 
-Gate checks: "Task plan valid" · "Tasks passed" · "Checks green on the current commit" · "Final review passed for the current commit" · "Test report written".
+Gate checks: "Task plan valid" · "Tasks passed" · "Up to date with the main branch" · "Checks green on the current commit" · "Final review passed for the current commit" · "Every frozen feature is built" ("f3 Reports: the export is missing") · "Test report written".
 
 After Lock, **Land** is enabled (§9.3). Pass to Ship & Care stays as milestone 1 built it; that stage still shows "No gate in this version".
 
@@ -294,7 +304,7 @@ After Lock, **Land** is enabled (§9.3). Pass to Ship & Care stays as milestone 
 
 - `FlowInput` gets the code setup, the task graph, the task states, the feedback file, the review records and the staging commit.
 - `gate` for the 3 stages (§9.6 to §9.8).
-- `next_steps` for Prototype, in order: choose the code folder; wait for the task plan; approve the setup; answer tasks that need you (count); resume interrupted work; wait for running tasks ("7 of 12 passed"); add tasks for features that do not show; lock; pass. Prototype Lock: add feedback or say there is none; sort; decide items (count); wait for fix tasks; fix review findings; lock; pass. Build: approve the changed setup; answer tasks; resume; wait; fix review findings; lock; land; pass.
+- `next_steps` for Prototype, in order: choose the code folder; wait for the task plan; approve the setup; answer tasks that need you (count); resume interrupted work; wait for running tasks ("7 of 12 passed"); add tasks for features that do not show; lock; pass. Prototype Lock: add feedback or say there is none; sort; decide items (count); wait for fix tasks; update from main; fix review findings; lock; pass. Build: approve the changed setup; answer tasks; resume; wait; update from main; fix review findings; add tasks for the gaps; lock; land; pass. When the limit holds the work, the first step is "Work continues at 14:05".
 - `summary` gets one line for each of these stages ("Build: 7 of 12 tasks passed · 2 running · 1 needs you") and lists every NeedsYou task under "Waiting on you".
 - `gate_brief` for the 3 stages, for chat prompts.
 - `auto_level` for the new purposes (§8.9), with the task's size and risk as input.
@@ -321,16 +331,17 @@ PASSED
 
 - **Board** (`views/task_board.rs`): a virtual list grouped by state. It uses the drawn parts of milestone 2 (`run_dots`, `chip`, `gate_line`, `badge`). Numbers use the mono font.
 - **Task detail** (in the right pane, like the artifact viewer): goal, acceptance criteria with the reviewer's result for each, check results, findings of the last review, the run list, and the actions.
-- **Diff** (`views/diff_view.rs`): the output of `git diff <staging>...<task branch>` as coloured mono text, with a file list. At most 5,000 lines; above that it shows the file list and "Open folder".
+- **Diff** (`views/diff_view.rs`): the output of `git diff <staging>...<task branch>` as coloured mono text, with a file list. At most 5,000 lines; above that it shows the file list and "Open folder". A click on a line adds a note for that file and line. "Retry with notes" sends all open notes of the task to the coder as 1 message. In Prototype Lock, "Add as feedback" turns the notes into feedback items.
+- **Run card of a Code or Check run:** it also lists the denied actions (§9.5).
 - **Setup card, repo card, task table, feedback card, review card**: in the Main chat of the stage, like the question cards and the feature table.
 - **Retry with a note:** the note goes to the coder as the next message of its session. Retry resets the round count for that task.
-- **Land button:** in the stage header after Lock, with the name of the main branch. On refusal, a notice shows the reason and the command.
+- **Land card:** the Land button is in the stage header after Lock, with the name of the main branch. A click opens a card that shows what will land before anything changes: the number of commits, the changed files with added and removed lines, the check results and the review for the locked commit, and the commit where the main branch is now. "Land now" does it. After Land, a notice shows the old commit as the undo point, with the command that goes back to it. On refusal, the card shows the reason and what to do.
 - **Composer commands:** `/tasks <note>`, `/resume`, `/stop <task>`, `/land`.
 - Motion: only the ring that turns for a live run.
 
 ### 9.11 Events and game layer
 
-New `EventKind` values, each with the data that the visualizer needs: `CodeFolderSet`, `SetupApproved`, `TaskPlanSaved`, `TaskStarted`, `TaskReviewed`, `TaskIntegrated`, `TaskPassed`, `TaskNeedsPerson`, `FeedbackAdded`, `FeedbackDecided`, `ReviewRecorded`, `BranchLanded`.
+New `EventKind` values, each with the data that the visualizer needs: `CodeFolderSet`, `SetupApproved`, `TaskPlanSaved`, `TaskStarted`, `TaskReviewed`, `TaskIntegrated`, `TaskPassed`, `TaskNeedsPerson`, `FeedbackAdded`, `FeedbackDecided`, `ReviewRecorded`, `StagingUpdated` (update from main), `BranchLanded` (with the old and the new commit).
 
 XP (`game`, additions): `TaskPassed` in round 1 gives +20, in a later round +10. Each decided feedback item gives +10. Gate and lock XP already work for every stage. One new achievement: **First Build** (Build locked).
 
@@ -345,7 +356,7 @@ Each spike costs a few short runs. Record the result in the SDD ledger and in th
 ### 9.13 Testing
 
 - **`sdp-core`:** every `work` rule (validate, each state transition, scheduler order, cap and queue, command rules, package manager table), `frozen_spec`, `test_report`, the 3 gates, next steps, Summary, levels, XP additions, load of old files.
-- **`sdp-agents`:** the argument list and settings of `Code` and `Check` (R6). Flow tests with the fake CLI and real `git` in temp repos: plan → approve → code → review pass → integrate; review fail → fix → pass; 3 fails → NeedsYou; blocked coder; conflict → conflict fix; staging moved → integration check; a failed check with verdict "pass" is a fail; a check that did not run is a fail; commit guards (symlink, too many files, `.env`); hooks do not run (a hook file that would write a marker); stop, interrupt and resume; limit warning lowers the cap to 1; land refuses a dirty checkout. The fake CLI gets a way to write files in its cwd.
+- **`sdp-agents`:** the argument list and settings of `Code` and `Check` (R6). Flow tests with the fake CLI and real `git` in temp repos: plan → approve → code → review pass → integrate; review fail → fix → pass; 3 fails → NeedsYou; blocked coder; conflict → conflict fix; staging moved → integration check; a failed check with verdict "pass" is a fail; a check that did not run is a fail; commit guards (symlink, too many files, `.env`); hooks do not run (a hook file that would write a marker); stop, interrupt and resume; limit warning lowers the cap to 1; a run that the limit ended does not count as a round and continues at the reset time; update from main goes through the queue; land refuses a dirty checkout, a main branch that moved, and a staging tip that is not the locked commit; land keeps an untracked file of the person and refuses when it would be overwritten; no engine call in the main checkout is `clean`, `reset`, `stash`, `checkout` or `rebase`; a denied action shows in the run record. The fake CLI gets a way to write files in its cwd.
 - **`sdp-app`:** GPUI tests for the setup card (Approve is off until a repo and 1 check command exist, and off for a command that breaks a rule), board groups and row states, the feedback decisions, and the Land button state.
 - 1 opt-in live test (`SDP_LIVE=1`): a scratch repo with 1 small task from plan to Passed.
 
@@ -374,3 +385,4 @@ Each phase ends with a usable app, its own commits and a review.
 - Milestone 4: Ship & Care (release checklist, deploy command after a click, handover pack, care tickets), pull requests and push after a click, change requests (from "Later" feedback items), Sync stages, retainer increments (the runner and task graph are reused for each increment).
 - Milestone 5: Codex and other CLIs (each maps `Code` and `Check` to its own sandbox flags), then the visualizer.
 - A background runner, a "Run prototype" button, a click for each merge as a setting, and a person's override for a failed task.
+- From the research on rival tools (shared notes, `research-autonomous-coding-tools.md`): a preview pane with a port for each worktree; a review agent that starts the app and takes screenshots; a text box that sends extra instructions to a running coder; import of GitHub issues as tasks; several client repos in 1 project; archive and restore of a finished project.
