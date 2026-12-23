@@ -10,15 +10,16 @@ use std::time::Duration;
 
 use chrono::Utc;
 use sdp_core::{
-    AgentLibrary, AgentRef, Event, EventKind, EventLog, ProjectConfig, Refusal, RunPurpose, RunStatus, StageKind,
-    StageState, StageStatus, StoreError, Studio, ThreadEntry, compose_system_prompt, docx_to_markdown,
+    AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, MachineCtx, PlanReview, ProjectConfig, Refusal,
+    RunPurpose, RunStatus, StageAction, StageKind, StageState, StageStatus, StoreError, Studio, ThreadEntry,
+    ThreadItem, apply, compose_system_prompt, docx_to_markdown, fold_thread, hash_file,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    AgentEvent, Backend, ClaudeBackend, GitError, RunCanceller, RunHandle, RunSpec, SessionMode, Supervisor, ToolPolicy,
-    git,
+    AgentEvent, Backend, ClaudeBackend, GitError, PushOutcome, RunCanceller, RunHandle, RunSpec, SessionMode,
+    Supervisor, ToolPolicy, git,
 };
 
 const PASTE_LIMIT: usize = 2000;
@@ -63,6 +64,27 @@ pub enum EngineError {
     #[error("{0}")]
     NotAllowed(String),
 }
+
+#[derive(Debug, Clone)]
+pub struct ProjectSummary {
+    pub config: ProjectConfig,
+    /// All six stages, in order.
+    pub stages: Vec<(StageKind, StageState)>,
+}
+
+/// Everything the chat screen shows for one stage.
+#[derive(Debug, Clone)]
+pub struct StageView {
+    pub state: StageState,
+    pub gate: GateReport,
+    pub thread: Vec<ThreadItem>,
+    pub review: Option<PlanReview>,
+    pub inputs: Vec<String>,
+    pub artifacts: Vec<String>,
+    pub next_state: Option<StageState>,
+}
+
+const NO_CTX: MachineCtx = MachineCtx { feature_lock_locked: false };
 
 /// What the engine knows about one run while it is live.
 #[derive(Debug, Clone)]
@@ -205,6 +227,95 @@ impl Engine {
 
     pub fn live_run_ids(&self) -> HashSet<String> {
         lock(&self.inner).live.keys().cloned().collect()
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectSummary>, EngineError> {
+        let mut out = Vec::new();
+        for config in self.studio.list_projects()? {
+            let stages = StageKind::ALL
+                .iter()
+                .map(|&s| Ok((s, self.studio.read_stage(&config.slug, s)?)))
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            out.push(ProjectSummary { config, stages });
+        }
+        Ok(out)
+    }
+
+    pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
+        let cfg = self.studio.read_project(project)?;
+        let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
+        let (review, gate) = if stage == StageKind::Discuss {
+            let review = discuss::read_review(self, project, stage)?;
+            let researched = discuss::researched(self, project, stage, review.as_ref())?;
+            let gate = sdp_core::discuss_gate(review.as_ref(), researched, cfg.score_bar);
+            (review, gate)
+        } else {
+            (None, GateReport { passed: false, checks: vec![] })
+        };
+        Ok(StageView {
+            state: self.studio.read_stage(project, stage)?,
+            gate,
+            thread,
+            review,
+            inputs: self.studio.list_files(project, stage, "inputs")?,
+            artifacts: self.studio.list_files(project, stage, "artifacts")?,
+            next_state: stage.next().map(|n| self.studio.read_stage(project, n)).transpose()?,
+        })
+    }
+
+    /// A person locks a stage whose gate passed. The hashes let later stages see what changed.
+    pub fn lock(&self, project: &str, stage: StageKind) -> Result<StageState, EngineError> {
+        let _io = lock(&self.io);
+        if lock(&self.inner).live.values().any(|r| r.info.project == project && r.info.stage == stage) {
+            return Err(EngineError::NotAllowed("runs still live".to_string()));
+        }
+        let mut input_hashes = std::collections::BTreeMap::new();
+        for sub in ["inputs", "artifacts"] {
+            for f in self.studio.list_files(project, stage, sub)? {
+                let path = self.studio.stage_dir(project, stage).join(sub).join(&f);
+                input_hashes.insert(format!("{sub}/{f}"), hash_file(&path).map_err(StoreError::from)?);
+            }
+        }
+        let before = self.studio.read_stage(project, stage)?;
+        let action = StageAction::Lock { by: self.author.clone(), at: Utc::now(), input_hashes };
+        let after = apply(&before, action, &NO_CTX)?;
+        self.set_stage(project, stage, &after)?;
+        self.event(project, stage, None, EventKind::StageLocked, json!({ "version": after.version }));
+        self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
+        let message = format!("Lock {} v{} ({project})", stage.dir_name(), after.version);
+        self.commit(&Path::new("projects").join(project), &message);
+        Ok(after)
+    }
+
+    /// Carries a locked stage's artifacts into the next stage and starts it. No agent run starts.
+    pub fn pass_to_next(&self, project: &str, stage: StageKind) -> Result<StageKind, EngineError> {
+        let _io = lock(&self.io);
+        if self.studio.read_stage(project, stage)?.status != StageStatus::Locked {
+            return Err(EngineError::NotAllowed(format!("Lock {} before you pass it on.", stage.label())));
+        }
+        let next = stage.next().ok_or_else(|| EngineError::NotAllowed(format!("{} is the last stage.", stage.label())))?;
+        let next_before = self.studio.read_stage(project, next)?;
+        if next_before.status != StageStatus::NotStarted {
+            return Err(EngineError::NotAllowed(format!("{} has already started.", next.label())));
+        }
+        let files = self.studio.list_files(project, stage, "artifacts")?;
+        for f in &files {
+            let bytes = self.studio.read_artifact(project, stage, f)?.unwrap_or_default();
+            self.studio.write_input(project, next, &format!("from-{}/{f}", stage.dir_name()), &bytes)?;
+        }
+        let next_after = apply(&next_before, StageAction::Start, &NO_CTX)?;
+        self.set_stage(project, next, &next_after)?;
+        self.event(project, next, None, EventKind::StageEntered, json!({ "from": stage.dir_name() }));
+        let text = format!("Inputs from {} copied: {} files.", stage.label(), files.len());
+        self.append(project, next, ThreadEntry::System { ts: Utc::now(), text })?;
+        let message = format!("Pass {} → {} ({project})", stage.dir_name(), next.dir_name());
+        self.commit(&Path::new("projects").join(project), &message);
+        Ok(next)
+    }
+
+    /// Blocking (network): call it off the UI thread. Runs outside the io lock so agent runs keep going.
+    pub fn push_to_team(&self) -> Result<PushOutcome, EngineError> {
+        Ok(git::push(&self.cfg.studio_root)?)
     }
 
     // ---- runs ----

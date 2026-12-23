@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use sdp_core::{
-    EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageStatus, ThreadEntry, apply,
+    EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind, StageStatus, ThreadEntry, apply,
     discuss_gate, slugify,
 };
 use serde_json::{Value, json};
@@ -104,10 +104,7 @@ pub(super) fn after_research(
     if status == RunStatus::Done {
         engine.studio.write_artifact(&info.project, info.stage, &research_file(feature), text.as_bytes())?;
     }
-    let review = match engine.studio.read_artifact(&info.project, info.stage, REVIEW_JSON)? {
-        Some(bytes) => serde_json::from_slice::<PlanReview>(&bytes).ok(),
-        None => None,
-    };
+    let review = read_review(engine, &info.project, info.stage)?;
     update_gate(engine, &info.project, info.stage, review.as_ref())
 }
 
@@ -124,20 +121,29 @@ fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
     })
 }
 
+pub(super) fn read_review(engine: &Engine, project: &str, stage: StageKind) -> Result<Option<PlanReview>, EngineError> {
+    Ok(engine.studio.read_artifact(project, stage, REVIEW_JSON)?.and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
+/// How many of the review's features have a research file.
+pub(super) fn researched(engine: &Engine, project: &str, stage: StageKind, review: Option<&PlanReview>) -> Result<usize, EngineError> {
+    let mut n = 0;
+    for f in review.map_or(&[][..], |r| r.features.as_slice()) {
+        if engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 fn update_gate(
     engine: &Arc<Engine>,
     project: &str,
-    stage: sdp_core::StageKind,
+    stage: StageKind,
     review: Option<&PlanReview>,
 ) -> Result<(), EngineError> {
     let cfg = engine.studio.read_project(project)?;
-    let mut researched = 0;
-    for f in review.map_or(&[][..], |r| r.features.as_slice()) {
-        if engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some() {
-            researched += 1;
-        }
-    }
-    let report = discuss_gate(review, researched, cfg.score_bar);
+    let report = discuss_gate(review, researched(engine, project, stage, review)?, cfg.score_bar);
     let before = engine.studio.read_stage(project, stage)?;
     let action = StageAction::GateResult { passed: report.passed, score: review.map(PlanReview::total) };
     // A stage locked or reset meanwhile keeps its state.

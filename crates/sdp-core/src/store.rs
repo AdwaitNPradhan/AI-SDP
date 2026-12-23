@@ -179,6 +179,14 @@ impl Studio {
         Ok(path)
     }
 
+    /// Writes a file under `inputs/` at a relative path (used to carry artifacts to the next stage).
+    pub fn write_input(&self, slug: &str, stage: StageKind, rel: &str, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+        let path = self.stage_dir(slug, stage).join("inputs").join(safe_rel(rel)?);
+        self.checked(slug, &path)?;
+        write_atomic(&path, bytes)?;
+        Ok(path)
+    }
+
     pub fn read_artifact(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
         let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
         self.checked(slug, &path)?;

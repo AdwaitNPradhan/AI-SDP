@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
+use sdp_core::{Refusal, ThreadItem};
 use sdp_core::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -90,6 +91,16 @@ impl Harness {
 
     fn stage_dir(&self) -> PathBuf {
         self.root().join("projects").join(SLUG).join("stages").join(StageKind::Discuss.dir_name())
+    }
+
+    /// Score, research both features, and wait until the gate has passed. Leaves inputs/plan.md.
+    async fn pass_gate(&mut self) {
+        let plan = self.dir.path().join("plan.md");
+        std::fs::write(&plan, "# Plan\n\nA CRM.").unwrap();
+        let msg = PersonMessage { text: "Here is the plan".into(), attachments: vec![plan], model: None };
+        self.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+        self.until_runs_end(3).await;
+        eventually(|| self.state().status == StageStatus::GatePassed).await;
     }
 
     fn send(&self, text: &str) -> Result<(), EngineError> {
@@ -266,4 +277,77 @@ async fn locked_stage_refuses_messages() {
     state.status = StageStatus::Locked;
     std::fs::write(path, toml::to_string(&state).unwrap()).unwrap();
     assert!(matches!(h.send("hello"), Err(EngineError::NotAllowed(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lock_records_hashes_and_commits() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let state = h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(state.status, StageStatus::Locked);
+    assert_eq!(state.locked_by.as_deref(), Some("Test Person"));
+    assert!(state.input_hashes["inputs/plan.md"].starts_with("sha256:"));
+    assert!(state.input_hashes.contains_key("artifacts/plan-review.json"));
+    assert!(state.input_hashes.contains_key("artifacts/research/login.md"));
+    assert_eq!(h.state(), state);
+    assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Lock 01-discuss v1 (acme-crm)");
+    // A locked stage takes no more messages.
+    assert!(matches!(h.send("one more thing"), Err(EngineError::NotAllowed(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lock_refused_before_gate() {
+    let h = Harness::new(&[], &[]);
+    assert!(matches!(h.engine.lock(SLUG, StageKind::Discuss), Err(EngineError::Refused(Refusal::NotAllowed { .. }))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lock_refused_while_runs_are_live() {
+    let h = Harness::new(&["low.jsonl"], &["FAKE_DELAY=1"]);
+    h.send("Here is the plan").unwrap();
+    assert!(matches!(h.engine.lock(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pass_copies_artifacts_and_starts_next() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
+    h.pass_gate().await;
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap(), StageKind::FeatureLock);
+    let next = h.root().join("projects").join(SLUG).join("stages").join(StageKind::FeatureLock.dir_name());
+    let state: sdp_core::StageState = toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
+    assert_eq!(state.status, StageStatus::Active);
+    assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
+    assert!(next.join("inputs/from-01-discuss/research/billing.md").is_file());
+    let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
+    assert!(thread.contains("Inputs from Discuss copied: 4 files."), "{thread}");
+    assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
+    assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stage_view_reports_gate_and_lists() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert!(view.gate.passed);
+    assert_eq!(view.gate.checks.len(), 2);
+    assert!(view.artifacts.contains(&"plan-review.md".to_string()));
+    assert_eq!(view.inputs, ["plan.md"]);
+    assert_eq!(view.review.unwrap().total(), 86);
+    assert_eq!(view.thread.iter().filter(|i| matches!(i, ThreadItem::Run(_))).count(), 3);
+    assert_eq!(view.next_state.unwrap().status, StageStatus::NotStarted);
+    let other = h.engine.stage_view(SLUG, StageKind::Build).unwrap();
+    assert!(!other.gate.passed && other.gate.checks.is_empty());
+    let projects = h.engine.list_projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].stages.len(), 6);
+    assert_eq!(projects[0].stages[0], (StageKind::Discuss, h.state()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_without_remote_reports_no_remote() {
+    let h = Harness::new(&[], &[]);
+    assert_eq!(h.engine.push_to_team().unwrap(), sdp_agents::PushOutcome::NoRemote);
 }
