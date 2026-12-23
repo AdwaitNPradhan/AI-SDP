@@ -11,6 +11,10 @@ pub enum ToolPolicy {
     ReadOnly,
     /// Research: web only. Never sees the raw pasted documents.
     Research,
+    /// Question research: web search only. It starts with no person in the loop, on text that the
+    /// critic wrote from untrusted inputs. With no page fetch, no text can go to a server that the
+    /// text names.
+    WebSearch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

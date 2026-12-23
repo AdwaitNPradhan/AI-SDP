@@ -67,6 +67,7 @@ impl Backend for ClaudeBackend {
         let (tools, allowed) = match spec.policy {
             ToolPolicy::ReadOnly => ("Read", "Read(./**)"),
             ToolPolicy::Research => ("WebSearch,WebFetch", "WebSearch,WebFetch"),
+            ToolPolicy::WebSearch => ("WebSearch", "WebSearch"),
         };
         cmd.args(["--tools", tools, "--allowedTools", allowed, "--permission-mode", "dontAsk"])
             .current_dir(&spec.cwd)
@@ -307,6 +308,15 @@ mod tests {
         for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
             assert!(a.iter().any(|x| x == flag), "{flag}");
         }
+    }
+
+    #[test]
+    fn web_search_policy_cannot_fetch_pages() {
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::WebSearch, SessionMode::New(U1.into()), None));
+        assert!(pair(&a, "--tools", "WebSearch"));
+        assert!(pair(&a, "--allowedTools", "WebSearch"));
+        assert!(!a.iter().any(|x| x.contains("WebFetch") || x.contains("Read")));
     }
 
     #[test]

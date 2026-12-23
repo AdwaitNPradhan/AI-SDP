@@ -104,9 +104,10 @@ pub fn web_answer_schema() -> Value {
     })
 }
 
-/// The question text that goes to an agent with web access: only plain words, single spaces, at
-/// most 200 characters. The critic wrote the text after it read untrusted inputs, so nothing that
-/// can be an address (host, path, query) or an opaque token goes through.
+/// The question text for the research agent: only plain words, single spaces, at most 200
+/// characters. The critic wrote the text after it read untrusted inputs. This filter only makes
+/// the text smaller and plainer; it is NOT the boundary against a data leak. The boundary is the
+/// tool policy of the run (web search only, no page fetch).
 pub fn clean_question(text: &str) -> String {
     let words = text.split_whitespace().filter_map(|word| {
         let word: String = word.chars().filter(|c| !c.is_control()).collect();

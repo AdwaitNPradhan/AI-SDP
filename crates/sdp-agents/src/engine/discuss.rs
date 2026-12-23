@@ -157,8 +157,9 @@ fn start_question_research(
             retry: false,
             person: None,
         };
-        // Only the question: the plan and the inputs never go to an agent with web access.
-        engine.start_run(run, format!("Question: {question}"), ToolPolicy::Research, None)?;
+        // Only the question, and search only: the plan and the inputs never go to an agent with web
+        // access, and this run cannot fetch a page (see ToolPolicy::WebSearch).
+        engine.start_run(run, format!("Question: {question}"), ToolPolicy::WebSearch, None)?;
         started += 1;
     }
     Ok(())
@@ -287,11 +288,16 @@ fn set_score_failed(engine: &Engine, project: &str, stage: StageKind, failed: bo
     Ok(())
 }
 
-/// A score round failed: flag it, so the gate drops back until a good score.
+/// A score round failed: flag it and drop the gate, in 1 write. With the flag set the gate cannot
+/// pass, so no reader sees "gate passed" together with a failed round.
 fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
-    set_score_failed(engine, project, stage, true)?;
-    let review = read_review(engine, project, stage)?;
-    update_gate(engine, project, stage, review.as_ref())
+    let mut state = engine.studio.read_stage(project, stage)?;
+    state.score_failed = true;
+    let score = read_review(engine, project, stage)?.map(|r| r.total());
+    let action = StageAction::GateResult { passed: false, score };
+    // A stage that takes no gate result (locked, not started) keeps its status and gets the flag.
+    let after = apply(&state, action, &MachineCtx { feature_lock_locked: false }).unwrap_or(state);
+    engine.set_stage(project, stage, &after)
 }
 
 pub(super) fn after_research(

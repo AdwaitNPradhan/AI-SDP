@@ -282,7 +282,8 @@ async fn web_questions_researched_below_bar_capped_at_5() {
     // The 5 research runs write their args at the same time, so count over all calls.
     let args: Vec<String> = h.calls().into_iter().flatten().collect();
     let count = |want: &str| args.iter().filter(|a| *a == want).count();
-    assert_eq!(count("WebSearch,WebFetch"), 10, "--tools and --allowedTools of each research run");
+    assert_eq!(count("WebSearch"), 10, "--tools and --allowedTools of each research run: search only");
+    assert_eq!(count("WebSearch,WebFetch"), 0, "question research must not fetch pages");
     assert_eq!(count("--json-schema"), 6, "the score run and each research run");
     let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
     assert_eq!(view.web_answers["r1-q1"].options, ["Stripe", "Adyen"]);
