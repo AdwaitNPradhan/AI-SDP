@@ -274,13 +274,16 @@ async fn web_questions_researched_below_bar_capped_at_5() {
     let mut h = Harness::new(&seq, &[]);
     h.send("plan").unwrap();
     h.until_runs_end(6).await;
-    eventually(|| answer_files(&h).len() == 5).await;
+    // Wait for the final names: a file is written under a temporary name first.
+    let want = ["r1-q1.json", "r1-q2.json", "r1-q3.json", "r1-q4.json", "r1-q5.json"];
+    eventually(|| answer_files(&h) == want).await;
     assert_eq!(question_research_runs(&h), 5);
-    assert_eq!(answer_files(&h), ["r1-q1.json", "r1-q2.json", "r1-q3.json", "r1-q4.json", "r1-q5.json"]);
     assert_eq!(h.state().status, StageStatus::Active);
-    let calls = h.calls();
-    assert!(calls[1..].iter().all(|c| c.iter().any(|a| a == "WebSearch,WebFetch")));
-    assert!(calls[1..].iter().all(|c| c.iter().any(|a| a == "--json-schema")));
+    // The 5 research runs write their args at the same time, so count over all calls.
+    let args: Vec<String> = h.calls().into_iter().flatten().collect();
+    let count = |want: &str| args.iter().filter(|a| *a == want).count();
+    assert_eq!(count("WebSearch,WebFetch"), 10, "--tools and --allowedTools of each research run");
+    assert_eq!(count("--json-schema"), 6, "the score run and each research run");
     let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
     assert_eq!(view.web_answers["r1-q1"].options, ["Stripe", "Adyen"]);
 }

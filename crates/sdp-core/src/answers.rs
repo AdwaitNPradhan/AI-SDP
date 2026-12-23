@@ -104,16 +104,22 @@ pub fn web_answer_schema() -> Value {
     })
 }
 
-/// The question text that goes to an agent with web access: no control characters, no URLs,
-/// single spaces, at most 200 characters. The critic wrote it after it read untrusted inputs.
+/// The question text that goes to an agent with web access: only plain words, single spaces, at
+/// most 200 characters. The critic wrote the text after it read untrusted inputs, so nothing that
+/// can be an address (host, path, query) or an opaque token goes through.
 pub fn clean_question(text: &str) -> String {
     let words = text.split_whitespace().filter_map(|word| {
         let word: String = word.chars().filter(|c| !c.is_control()).collect();
-        let lower = word.to_lowercase();
-        let url = ["http://", "https://", "www."].iter().any(|mark| lower.contains(mark));
-        (!url && !word.is_empty()).then_some(word)
+        (!word.is_empty() && plain_word(&word)).then_some(word)
     });
     words.collect::<Vec<_>>().join(" ").chars().take(200).collect()
+}
+
+/// A word of letters and digits, with common punctuation only at its ends. A dot, slash, colon,
+/// `=`, `@` or an invisible character inside the word fails, and so does a word over 30 characters.
+fn plain_word(word: &str) -> bool {
+    let core = word.trim_matches(|c: char| ".,:;?!()\"'%$€£".contains(c));
+    word.chars().count() <= 30 && core.chars().all(|c| c.is_alphanumeric() || "-'’+#&".contains(c))
 }
 
 /// Agent text is untrusted (research reads the web): only http(s) links with a host stay
@@ -173,6 +179,26 @@ mod tests {
         assert!(q.starts_with("Which provider? see and"), "{q}");
         assert!(!q.contains("http") && !q.contains("www.") && !q.contains('\u{7}'));
         assert!(q.chars().count() <= 200);
+    }
+
+    #[test]
+    fn question_keeps_only_plain_words() {
+        // No form of address survives: scheme-less hosts, paths, queries, lookalike dots, hidden characters.
+        for bad in [
+            "evil.test/x?d=secret",
+            "//evil.test/x",
+            "evil.test",
+            "10.0.0.1",
+            "mailto:a@evil.test",
+            "x=1&y=2",
+            "evil\u{FF0E}test",
+            "ev\u{200B}il",
+            &"A".repeat(31),
+        ] {
+            assert_eq!(clean_question(&format!("Which bank {bad} fits?")), "Which bank fits?", "{bad}");
+        }
+        let plain = "Which payment provider (EU, B2B) fits a 20% margin, e.g. for .NET or C++?";
+        assert_eq!(clean_question(plain), "Which payment provider (EU, B2B) fits a 20% margin, for .NET or C++?");
     }
 
     #[test]
