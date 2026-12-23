@@ -51,7 +51,7 @@ fn spec(dir: &Path, id: &str, timeout: Duration) -> RunSpec {
         policy: ToolPolicy::ReadOnly,
         timeout,
         json_schema: None,
-        session: SessionMode::New("u1".into()),
+        session: SessionMode::New("0193f1d2-6c8e-7a00-8000-000000000001".into()),
         run_dir: dir.join("runs").join(id),
     }
 }

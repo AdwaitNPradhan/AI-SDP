@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -19,32 +20,51 @@ impl Default for ClaudeBackend {
 
 impl Backend for ClaudeBackend {
     fn command(&self, spec: &RunSpec) -> Result<tokio::process::Command, BackendError> {
+        let session = spec.session.id();
+        if uuid::Uuid::parse_str(session).is_err() {
+            return Err(BackendError::InvalidSession(session.to_string()));
+        }
+        // The run folder sits in the studio repo, which teammates share over git.
+        for dir in [spec.run_dir.parent(), Some(spec.run_dir.as_path())].into_iter().flatten() {
+            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(BackendError::UnsafePath(dir.to_path_buf()));
+            }
+        }
         std::fs::create_dir_all(&spec.run_dir)?;
         let prompt_file = spec.run_dir.join("system.md");
-        std::fs::write(&prompt_file, &spec.system_prompt)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&prompt_file)?
+            .write_all(spec.system_prompt.as_bytes())?;
 
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
             .arg("--system-prompt-file")
             .arg(&prompt_file)
-            // Keep the person's own hooks, plugins and MCP servers out of agent runs.
+            // Project settings come from the shared studio repo and could carry hooks, so load
+            // only the person's own settings, and turn every hook off. MCP servers and skills stay off.
             // Never --bare: it turns off OAuth, and so subscription login.
-            .args(["--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands"]);
+            .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
+            .args(["--strict-mcp-config", "--disable-slash-commands"]);
         if let Some(model) = &spec.model {
             cmd.args(["--model", model]);
         }
-        match &spec.session {
-            SessionMode::New(id) => cmd.args(["--session-id", id]),
-            SessionMode::Resume(id) => cmd.args(["--resume", id]),
-        };
+        // One token per flag, so an id can never be read as another flag.
+        cmd.arg(match &spec.session {
+            SessionMode::New(id) => format!("--session-id={id}"),
+            SessionMode::Resume(id) => format!("--resume={id}"),
+        });
         if let Some(schema) = &spec.json_schema {
             cmd.arg("--json-schema").arg(schema.to_string());
         }
-        let tools = match spec.policy {
-            ToolPolicy::ReadOnly => "Read,Glob,Grep",
-            ToolPolicy::Research => "WebSearch,WebFetch",
+        // dontAsk denies every call that is not pre-approved here. Read is approved only
+        // inside cwd; Glob and Grep are left out because their paths are not limited the same way.
+        let (tools, allowed) = match spec.policy {
+            ToolPolicy::ReadOnly => ("Read", "Read(./**)"),
+            ToolPolicy::Research => ("WebSearch,WebFetch", "WebSearch,WebFetch"),
         };
-        cmd.args(["--tools", tools, "--allowedTools", tools])
+        cmd.args(["--tools", tools, "--allowedTools", allowed, "--permission-mode", "dontAsk"])
             .current_dir(&spec.cwd)
             .env_remove("CLAUDECODE")
             .stdin(Stdio::piped())
@@ -189,8 +209,10 @@ mod tests {
         assert!(p.parse(r#"{"type":"mystery"}"#).is_empty());
     }
 
-    use crate::{Backend, RunSpec, SessionMode, ToolPolicy};
+    use crate::{Backend, BackendError, RunSpec, SessionMode, ToolPolicy};
     use std::time::Duration;
+
+    const U1: &str = "0193f1d2-6c8e-7a00-8000-000000000001";
 
     fn spec(dir: &std::path::Path, policy: ToolPolicy, session: SessionMode, schema: Option<serde_json::Value>) -> RunSpec {
         RunSpec {
@@ -219,17 +241,12 @@ mod tests {
     #[test]
     fn read_only_new_session_args() {
         let d = tempfile::tempdir().unwrap();
-        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New("u1".into()), None));
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert_eq!(&a[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
-        assert!(pair(&a, "--tools", "Read,Glob,Grep"));
-        assert!(pair(&a, "--allowedTools", "Read,Glob,Grep"));
-        assert!(pair(&a, "--session-id", "u1"));
+        assert!(a.contains(&format!("--session-id={U1}")));
         assert!(pair(&a, "--model", "opus"));
-        assert!(pair(&a, "--setting-sources", "project"));
-        for flag in ["--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands"] {
-            assert!(a.iter().any(|x| x == flag), "{flag}");
-        }
-        assert!(!a.iter().any(|x| x == "--json-schema" || x == "--resume"));
+        assert!(a.iter().any(|x| x == "--include-partial-messages"));
+        assert!(!a.iter().any(|x| x == "--json-schema" || x.starts_with("--resume")));
         for banned in ["--dangerously-skip-permissions", "--bare", "--yolo", "Bash", "Write", "Edit", "WebFetch"] {
             assert!(!a.iter().any(|x| x.contains(banned)), "{banned}");
         }
@@ -238,21 +255,55 @@ mod tests {
     }
 
     #[test]
+    fn read_only_reads_only_inside_cwd() {
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        assert!(pair(&a, "--tools", "Read"));
+        assert!(pair(&a, "--allowedTools", "Read(./**)"));
+        assert!(pair(&a, "--permission-mode", "dontAsk"));
+        // Glob and Grep could search outside the folder; the engine lists the input files instead.
+        assert!(!a.iter().any(|x| x.contains("Glob") || x.contains("Grep")));
+    }
+
+    #[test]
+    fn project_settings_hooks_and_mcp_are_off() {
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        assert!(pair(&a, "--setting-sources", "user"));
+        assert!(pair(&a, "--settings", r#"{"disableAllHooks":true}"#));
+        for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
+            assert!(a.iter().any(|x| x == flag), "{flag}");
+        }
+    }
+
+    #[test]
     fn research_resume_with_schema_args() {
         let d = tempfile::tempdir().unwrap();
         let schema = serde_json::json!({"type": "object"});
-        let a = args(&spec(d.path(), ToolPolicy::Research, SessionMode::Resume("u1".into()), Some(schema)));
+        let a = args(&spec(d.path(), ToolPolicy::Research, SessionMode::Resume(U1.into()), Some(schema)));
         assert!(pair(&a, "--tools", "WebSearch,WebFetch"));
         assert!(pair(&a, "--allowedTools", "WebSearch,WebFetch"));
-        assert!(pair(&a, "--resume", "u1"));
+        assert!(pair(&a, "--permission-mode", "dontAsk"));
+        assert!(a.contains(&format!("--resume={U1}")));
         assert!(pair(&a, "--json-schema", r#"{"type":"object"}"#));
-        assert!(!a.iter().any(|x| x.contains("Read") || x == "--session-id"));
+        assert!(!a.iter().any(|x| x.contains("Read") || x.starts_with("--session-id")));
+    }
+
+    #[test]
+    fn rejects_session_ids_that_are_not_uuids() {
+        let d = tempfile::tempdir().unwrap();
+        for bad in ["--dangerously-skip-permissions", "u1", ""] {
+            for s in [SessionMode::Resume(bad.into()), SessionMode::New(bad.into())] {
+                let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, s, None));
+                assert!(matches!(r, Err(BackendError::InvalidSession(_))), "{bad}");
+            }
+        }
     }
 
     #[test]
     fn system_prompt_written_and_claudecode_removed() {
         let d = tempfile::tempdir().unwrap();
-        let s = spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New("u1".into()), None);
+        let s = spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None);
         let cmd = ClaudeBackend::default().command(&s).unwrap();
         let file = d.path().join("runs/r1/system.md");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "You are the critic.");
@@ -261,5 +312,27 @@ mod tests {
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "CLAUDECODE" && v.is_none()));
         assert_eq!(cmd.as_std().get_current_dir(), Some(d.path()));
         assert_eq!(cmd.as_std().get_program(), "claude");
+    }
+
+    #[test]
+    fn existing_system_md_is_never_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("runs/r1")).unwrap();
+        std::fs::write(d.path().join("runs/r1/system.md"), "old").unwrap();
+        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(d.path().join("runs/r1/system.md")).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_run_dir_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("runs")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("runs/r1")).unwrap();
+        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        assert!(matches!(r, Err(BackendError::UnsafePath(_))));
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
     }
 }

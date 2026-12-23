@@ -74,6 +74,11 @@ impl AgentEvent {
 pub enum BackendError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// Session ids come from state.toml in the shared studio repo, so they are checked.
+    #[error("session id is not a UUID: {0:?}")]
+    InvalidSession(String),
+    #[error("refusing to write through a symlink: {0}")]
+    UnsafePath(PathBuf),
 }
 
 /// Turns one stdout line of a CLI into events.
