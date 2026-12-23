@@ -91,7 +91,7 @@ async fn run(
         });
     }
     let stderr_tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-    if let Some(mut stderr) = child.stderr.take() {
+    let stderr_task = child.stderr.take().map(|mut stderr| {
         let tail = stderr_tail.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
@@ -104,8 +104,8 @@ async fn run(
                 let excess = t.len().saturating_sub(STDERR_TAIL);
                 t.drain(..excess);
             }
-        });
-    }
+        })
+    });
     let raw_path = spec.run_dir.join("raw.log");
     // Raw output is a debugging aid; the run goes on without it.
     let mut raw = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&raw_path).await.ok();
@@ -160,6 +160,10 @@ async fn run(
         return ev;
     }
     let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
+    // The process can exit before its stderr is drained; a grandchild may hold the pipe, so wait at most 1 s.
+    if let Some(task) = stderr_task {
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+    }
     let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("tail lock")).trim().to_string();
     AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
 }

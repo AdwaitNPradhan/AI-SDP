@@ -63,7 +63,7 @@ impl AppRoot {
         };
         match Engine::new(cfg, tx) {
             Ok(engine) => {
-                let ws = cx.new(|cx| Workspace::new(engine, cx));
+                let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
                 self.screen = Screen::Work(ws);
             }
@@ -93,6 +93,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         theme::apply(cx);
+        views::workspace::bind_keys(cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some("AI-SDP".into()), ..Default::default() }),
             window_min_size: Some(size(px(1000.), px(640.))),

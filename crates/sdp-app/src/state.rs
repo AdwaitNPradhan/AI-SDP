@@ -1,7 +1,32 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageStatus};
+use sdp_core::{GateReport, PlanReview, RUBRIC, RunPurpose, RunStatus, StageState, StageStatus};
+
+/// Which header buttons and inputs are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderActions {
+    pub lock: bool,
+    pub pass: bool,
+    pub composer: bool,
+}
+
+pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: usize) -> HeaderActions {
+    HeaderActions {
+        lock: state.status == StageStatus::GatePassed && live_runs == 0,
+        pass: state.status == StageStatus::Locked && next.is_some_and(|n| n.status == StageStatus::NotStarted),
+        composer: state.status != StageStatus::Locked,
+    }
+}
+
+pub fn gate_label(g: &GateReport) -> String {
+    let ok = g.checks.iter().filter(|c| c.ok).count();
+    match (g.checks.len(), g.passed) {
+        (0, _) => String::new(),
+        (n, true) => format!("Gate ✓ {ok}/{n}"),
+        (n, false) => format!("Gate {ok}/{n}"),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CardStatus {
@@ -215,5 +240,32 @@ mod tests {
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0], ("Goal and success measure".to_string(), 15, 70, "goal why".to_string()));
         assert_eq!(rows[7].0, "Integrations and data");
+    }
+
+    fn st(status: StageStatus) -> sdp_core::StageState {
+        sdp_core::StageState { status, ..Default::default() }
+    }
+
+    #[test]
+    fn header_actions_table() {
+        use StageStatus::*;
+        let a = header_actions(&st(GatePassed), Some(&st(NotStarted)), 0);
+        assert_eq!((a.lock, a.pass, a.composer), (true, false, true));
+        let a = header_actions(&st(GatePassed), Some(&st(NotStarted)), 1);
+        assert_eq!((a.lock, a.pass), (false, false));
+        let a = header_actions(&st(Locked), Some(&st(NotStarted)), 0);
+        assert_eq!((a.lock, a.pass, a.composer), (false, true, false));
+        assert!(!header_actions(&st(Locked), Some(&st(Active)), 0).pass);
+        assert!(!header_actions(&st(Locked), None, 0).pass);
+        assert!(header_actions(&st(Active), None, 0).composer);
+    }
+
+    #[test]
+    fn gate_labels() {
+        use sdp_core::{GateCheck, GateReport};
+        let check = |ok| GateCheck { label: "x".into(), ok };
+        assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
+        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
+        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
     }
 }

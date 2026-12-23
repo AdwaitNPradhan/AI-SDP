@@ -19,7 +19,17 @@ pub fn test_engine() -> TestEngine {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let studio = dir.path().join("studio");
-    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let roster = sdp_core::ProjectConfig::new("x", "y", sdp_core::Track::Fixed).agents;
+    for a in roster.values().flatten() {
+        let id = &a.agent;
+        std::fs::write(
+            agents.join(format!("{id}.md")),
+            format!("---\nname: {id}\ndescription: Test.\n---\nYou are {id}.\n"),
+        )
+        .unwrap();
+    }
     std::fs::create_dir_all(&studio).unwrap();
     git(&studio, &["init", "-q"]);
     git(&studio, &["config", "user.name", "Test Person"]);
@@ -31,7 +41,8 @@ pub fn test_engine() -> TestEngine {
         agents_dir: dir.path().join("agents"),
         max_parallel: 1,
         default_model: "opus".into(),
-        claude_program: "claude".into(),
+        // Never the real CLI: runs fail fast with "claude not found".
+        claude_program: dir.path().join("no-such-claude").to_string_lossy().into_owned().into(),
         run_timeout: std::time::Duration::from_secs(5),
         rt: rt.handle().clone(),
     };

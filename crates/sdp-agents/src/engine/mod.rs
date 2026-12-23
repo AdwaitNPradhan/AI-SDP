@@ -232,6 +232,15 @@ impl Engine {
         self.start_person_run(project, stage, &agent, agent_text, msg.model)
     }
 
+    /// The folder that holds a stage's inputs and artifacts (for opening files).
+    pub fn stage_dir(&self, project: &str, stage: StageKind) -> PathBuf {
+        self.studio.stage_dir(project, stage)
+    }
+
+    pub fn default_model(&self) -> &str {
+        &self.cfg.default_model
+    }
+
     pub fn cancel_run(&self, run_id: &str) {
         if let Some(run) = lock(&self.inner).live.get(run_id) {
             run.canceller.cancel();

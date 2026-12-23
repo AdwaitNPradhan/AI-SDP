@@ -101,6 +101,11 @@ impl ThreadView {
         }
     }
 
+    /// Runs of this stage that have started and not ended.
+    pub fn live_count(&self) -> usize {
+        self.items.iter().filter(|i| matches!(i, ThreadItem::Run(r) if r.state == RunState::Running)).count()
+    }
+
     fn push(&mut self, item: ThreadItem, cx: &mut Context<Self>) {
         self.items.push(item);
         self.scroller.update(cx, |s, cx| {

@@ -3,14 +3,36 @@
 use std::sync::Arc;
 
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, EngineUpdate, ProjectSummary, StageView};
 use sdp_core::{StageKind, ThreadEntry};
 
+use super::composer::{Composer, ComposerEvent};
+use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
+use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::thread::ThreadView;
+use crate::state::header_actions;
 use crate::theme::Tokens;
+
+actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", SendMessage, None),
+        KeyBinding::new("cmd-]", NextStage, None),
+        KeyBinding::new("cmd-[", PrevStage, None),
+        KeyBinding::new("cmd-i", ToggleRightPanel, None),
+    ]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    Lock,
+    Pass,
+}
 
 pub struct Workspace {
     pub engine: Arc<Engine>,
@@ -20,12 +42,25 @@ pub struct Workspace {
     pub notice: Option<String>,
     pub view: Option<StageView>,
     pub thread: Entity<ThreadView>,
+    pub composer: Entity<Composer>,
+    pub show_right: bool,
+    pub confirm: Option<Confirm>,
+    pub push_status: Option<String>,
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(engine: Arc<Engine>, cx: &mut Context<Self>) -> Workspace {
+    pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let thread = cx.new(|cx| ThreadView::new(engine.clone(), cx));
+        let composer = cx.new(|cx| Composer::new(engine.clone(), window, cx));
+        let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
+            let ComposerEvent::Notice(text) = ev;
+            this.notice = Some(text.clone());
+            cx.notify();
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let mut ws = Workspace {
             engine,
             projects: vec![],
@@ -34,7 +69,12 @@ impl Workspace {
             notice: None,
             view: None,
             thread,
-            _subs: vec![],
+            composer,
+            show_right: true,
+            confirm: None,
+            push_status: None,
+            focus,
+            _subs: vec![sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -58,6 +98,8 @@ impl Workspace {
                     }
                     th.set_context(bar, (researched.min(features), features), cx);
                 });
+                let enabled = header_actions(&view.state, view.next_state.as_ref(), 0).composer;
+                self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
                 self.view = Some(view);
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
@@ -106,8 +148,61 @@ impl Workspace {
         }
     }
 
+    pub fn set_confirm(&mut self, confirm: Option<Confirm>, cx: &mut Context<Self>) {
+        self.confirm = confirm;
+        cx.notify();
+    }
+
+    /// The person said yes to Lock or Pass.
+    pub fn confirmed(&mut self, what: Confirm, cx: &mut Context<Self>) {
+        self.confirm = None;
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        match what {
+            Confirm::Lock => match self.engine.lock(&slug, stage) {
+                Ok(_) => self.refresh_view(false, cx),
+                Err(e) => self.notice = Some(format!("Could not lock: {e}")),
+            },
+            Confirm::Pass => match self.engine.pass_to_next(&slug, stage) {
+                Ok(next) => {
+                    self.reload();
+                    self.select(slug, next, cx);
+                }
+                Err(e) => self.notice = Some(format!("Could not pass on: {e}")),
+            },
+        }
+        cx.notify();
+    }
+
+    /// Pushing waits on the network, so it runs off the UI thread.
+    pub fn push_to_team(&mut self, cx: &mut Context<Self>) {
+        self.push_status = Some("Pushing…".to_string());
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.push_to_team() });
+        cx.spawn(async move |this, cx| {
+            let status = match task.await {
+                Ok(sdp_agents::PushOutcome::Pushed) => "Pushed".to_string(),
+                Ok(sdp_agents::PushOutcome::NoRemote) => "No remote set for the studio repo".to_string(),
+                Err(e) => format!("Push failed: {e}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.push_status = Some(status);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn step_stage(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        if let Some(next) = if forward { stage.next() } else { stage.prev() } {
+            self.select(slug, next, cx);
+        }
+    }
+
     pub fn select(&mut self, slug: String, stage: StageKind, cx: &mut Context<Self>) {
         self.new_project = None;
+        self.confirm = None;
         self.selected = Some((slug, stage));
         self.refresh_view(true, cx);
         cx.notify();
@@ -133,7 +228,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_main(&mut self, t: Tokens) -> AnyElement {
+    fn render_main(&mut self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         if let Some(form) = &self.new_project {
             return div().size_full().child(form.clone()).into_any_element();
         }
@@ -146,21 +241,19 @@ impl Workspace {
                 .child("Create a project to start: + Project.")
                 .into_any_element();
         };
-        let name =
-            self.projects.iter().find(|p| p.config.slug == *slug).map_or(slug.clone(), |p| p.config.name.clone());
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{name} · {}", stage.label())),
-            )
+        let (slug, stage) = (slug.clone(), *stage);
+        let center = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(render_header(self, &slug, stage, t, cx))
             .child(div().flex_1().min_h_0().child(self.thread.clone()))
+            .child(self.composer.clone());
+        div()
+            .flex()
+            .size_full()
+            .child(center)
+            .when(self.show_right, |d| d.child(render_right_panel(self, &slug, stage, t, cx)))
             .into_any_element()
     }
 }
@@ -168,9 +261,19 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Tokens::get(cx);
-        let main = self.render_main(t);
+        let main = self.render_main(t, cx);
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
+                this.composer.update(cx, |c, cx| c.send(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                this.show_right = !this.show_right;
+                cx.notify();
+            }))
             .bg(t.bg)
             .text_color(t.text)
             .child(
@@ -198,7 +301,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let te = crate::test_util::test_engine();
         let engine = te.engine.clone();
-        let (ws, cx) = cx.add_window_view(|_, cx| Workspace::new(engine, cx));
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_new_project(window, cx)));
         let form = ws.read_with(cx, |ws, _| ws.new_project.clone().unwrap());
         let project = ProjectConfig::new("Acme CRM", "Acme", Track::Fixed);
@@ -214,5 +317,81 @@ mod tests {
         let log =
             std::process::Command::new("git").arg("-C").arg(&studio).args(["log", "--format=%s"]).output().unwrap();
         assert!(String::from_utf8_lossy(&log.stdout).contains("Create project acme-crm"));
+    }
+
+    fn with_project(
+        cx: &mut TestAppContext,
+    ) -> (crate::test_util::TestEngine, gpui_kit::Entity<Workspace>, &mut gpui_kit::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+        });
+        let te = crate::test_util::test_engine();
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let engine = te.engine.clone();
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        (te, ws, cx)
+    }
+
+    #[gpui_kit::test]
+    fn keys_move_between_stages_and_toggle_the_panel(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss.next().unwrap()));
+        cx.dispatch_action(super::PrevStage);
+        cx.dispatch_action(super::PrevStage);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
+        cx.dispatch_action(super::ToggleRightPanel);
+        ws.read_with(cx, |ws, _| assert!(!ws.show_right));
+    }
+
+    #[gpui_kit::test]
+    fn send_posts_the_message_and_clears_the_box(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| {
+            composer.update(cx, |c, cx| {
+                c.input_for_test().update(cx, |s, cx| s.set_value("Here is the plan", window, cx));
+                c.send(window, cx);
+            })
+        });
+        assert_eq!(ws.read_with(cx, |ws, _| ws.notice.clone()), None);
+        let text = composer.read_with(cx, |c, cx| c.input_for_test().read(cx).value().to_string());
+        assert_eq!(text, "");
+        let view = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap();
+        assert!(
+            view.thread
+                .iter()
+                .any(|i| matches!(i, sdp_core::ThreadItem::Person { text, .. } if text == "Here is the plan"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_stage_turns_the_composer_off(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| {
+            let view = ws.view.as_mut().unwrap();
+            view.state.status = StageStatus::Locked;
+            let a = crate::state::header_actions(&view.state, view.next_state.as_ref(), 0);
+            ws.composer.update(cx, |c, cx| c.set_target(Some(("acme-crm".into(), StageKind::Discuss)), a.composer, cx));
+        });
+        ws.read_with(cx, |ws, cx| assert!(!ws.composer.read(cx).enabled_for_test()));
+    }
+
+    #[gpui_kit::test]
+    fn cmd_enter_in_the_box_sends_once(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+        let (te, ws, cx) = with_project(cx);
+        let input = ws.read_with(cx, |ws, cx| ws.composer.read(cx).input_for_test());
+        cx.update(|window, cx| {
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.simulate_input("Plan text");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        let view = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap();
+        let sent = view.thread.iter().filter(|i| matches!(i, sdp_core::ThreadItem::Person { .. })).count();
+        assert_eq!(sent, 1);
     }
 }
