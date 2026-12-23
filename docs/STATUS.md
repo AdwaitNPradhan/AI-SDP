@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 04:15 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 04:20 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -18,7 +18,7 @@ Last update: 2026-12-24 04:15 (night run, owner away). This file is the morning 
 | XP, levels, streak, achievements; artifact viewer | In work | Milestone 2, phase D |
 | The "Quiet" look, light and dark | In work | Milestone 2, phase A (first 3 tasks done) |
 | Home page, settings, notifications, agents page, logo, `.app` bundle | In work | App shell session |
-| Building follows by itself (Prototype, Prototype Lock, Build) | Spec in work | Milestone 3 (section 4) |
+| Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
 | Visualizer that shows productivity | Not started | Milestone 5 or 6. The events that it needs are recorded since milestone 1. |
@@ -31,7 +31,11 @@ Last update: 2026-12-24 04:15 (night run, owner away). This file is the morning 
 | 03:16 | Milestone 2 spec and plan on local `main` (`ed07be4`, `2ee4180`). |
 | 03:50 to 03:57 | Milestone 2 tasks A1 to A3 done on branch `milestone-2` (tokens, fonts, drawn parts, restyle). |
 | 04:00 | Governor started. Research on Auto Claude and similar tools started. Baseline check of `main` started. |
-| 04:10 | Both builders got their landing rules. Milestone 3 spec started. |
+| 04:05 to 04:11 | Milestone 2 tasks A4 to A6 done (gate checks, critic schema with question objects, answers and re-score). |
+| 04:10 | Both builders got their landing rules. |
+| 04:13 | `main` at `2ee4180` is green (format, strict lint, 123 tests) and pushed to `origin`. |
+| 04:15 | Milestone 3 spec written and committed on branch `claude/governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
+| 04:18 | App shell spec approved in the owner's place (section 3, items 8 to 13). |
 
 Sessions that work now:
 
@@ -51,7 +55,16 @@ Each line is a decision that the owner can change. The reason is after the dash.
 6. **The release `.app` is ad-hoc signed** — signing with a Developer ID and notarization stay with the owner.
 7. **Notifications come only from real events** (a run needs you, a run failed, a gate passed, the limit reset, a badge) — the spec forbids invented activity.
 
-Decisions inside milestone 3 are in its spec, under "Calls made by the governor".
+8. **App shell: agents and tunings live in the studio repo, in git** — the team gets them with a push, and a score jump can be traced to a tuning change.
+9. **App shell: Home is for all projects; Summary stays for one project.** Home is built from the Summary rules, so the 2 views cannot disagree.
+10. **App shell: a toast is 1 quiet line in the top bar** — it covers no button.
+11. **App shell: the Agents page may change the agents of a stage** — the owner asked only to see them; a screen is safer than a file edit.
+12. **App shell: first-run checks, shortcuts sheet, command palette, About, project settings and a menu bar are in.** A usage page, search across chats and automatic updates are later.
+13. **Logo: the designer's recommended concept is used.** The other concepts stay on `docs/design/app-logo.html`, so the owner can change it.
+14. **Build runs use the Claude CLI's own sandbox, and the app proves the sandbox with a real test before the first coding run** — a wrong setting could turn the sandbox off without a sign. If the proof fails, the app does not code.
+15. **Passed tasks merge by themselves into a branch that the app owns. Only the owner's click moves code to the main branch.** Nothing is pushed.
+
+All decisions inside milestone 3 are in its spec, under "Calls made by the governor".
 
 ## 4. What comes next
 
@@ -69,9 +82,10 @@ In work. The full note will be in the shared notes folder and its summary will b
 
 | Check | `main` at `2ee4180` |
 |---|---|
-| `cargo fmt --check` | running |
-| `cargo clippy --workspace --all-targets -- -D warnings` | running |
-| `cargo test --workspace` | running (the builder's baseline: 123 passed, 0 failed) |
+| `cargo fmt --check` | green |
+| `cargo clippy --workspace --all-targets -- -D warnings` | green |
+| `cargo test --workspace` | green: 123 passed, 0 failed, 4 ignored (the 4 are live tests that need `SDP_LIVE=1`) |
+| Pushed to `origin/main` | yes, `2ee4180` |
 
 ## 7. What the owner must do
 
