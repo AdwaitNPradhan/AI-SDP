@@ -1,7 +1,7 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{GateReport, PlanReview, RUBRIC, RunPurpose, RunStatus, StageState, StageStatus};
+use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
 const TEXT_EXT: [&str; 6] = ["md", "txt", "json", "jsonl", "csv", "toml"];
@@ -86,13 +86,13 @@ pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: 
     }
 }
 
-pub fn gate_label(g: &GateReport) -> String {
-    let ok = g.checks.iter().filter(|c| c.ok).count();
-    match (g.checks.len(), g.passed) {
-        (0, _) => String::new(),
-        (n, true) => format!("Gate ✓ {ok}/{n}"),
-        (n, false) => format!("Gate {ok}/{n}"),
-    }
+/// The stage a project is at: the first one that is not locked (the last one when all are).
+pub fn current_stage(stages: &[(StageKind, StageState)]) -> StageKind {
+    stages
+        .iter()
+        .find(|(_, s)| s.status != StageStatus::Locked)
+        .or(stages.last())
+        .map_or(StageKind::Discuss, |(k, _)| *k)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
-    use sdp_core::{StageKind, StageStatus};
+    use sdp_core::StageStatus;
 
     #[test]
     fn marks_are_distinct() {
@@ -332,12 +332,13 @@ mod tests {
     }
 
     #[test]
-    fn gate_labels() {
-        use sdp_core::{GateCheck, GateReport};
-        let check = |ok| GateCheck { label: "x".into(), ok };
-        assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    fn current_stage_is_the_first_unlocked_one() {
+        use StageStatus::*;
+        let mk = |a, b| vec![(StageKind::Discuss, st(a)), (StageKind::FeatureLock, st(b))];
+        assert_eq!(current_stage(&mk(Locked, Active)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&mk(Active, NotStarted)), StageKind::Discuss);
+        assert_eq!(current_stage(&mk(Locked, Locked)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&[]), StageKind::Discuss);
     }
 
     #[test]

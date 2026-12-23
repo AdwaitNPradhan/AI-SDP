@@ -7,11 +7,15 @@ pub mod run_dots;
 pub mod score_ring;
 pub mod stage_dots;
 
+// Some parts wait for the task that draws them (chips A11, run dots A12, badges D2).
+#[allow(unused_imports)]
 pub use badge::badge;
+#[allow(unused_imports)]
 pub use chip::chip;
 pub use gate_line::{gate_line, gate_text};
+#[allow(unused_imports)]
 pub use run_dots::{DotState, DotStyle, dot_style, run_dot};
-pub use score_ring::{RingGeometry, ring_geometry, score_ring};
+pub use score_ring::score_ring;
 pub use stage_dots::stage_dots;
 
 use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Window, point, px};

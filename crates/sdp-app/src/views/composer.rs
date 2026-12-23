@@ -151,10 +151,8 @@ impl Render for Composer {
                 h_flex()
                     .gap_1()
                     .px_2()
-                    .rounded_md()
-                    .bg(t.side)
-                    .border_1()
-                    .border_color(t.line)
+                    .rounded(t.radius_btn)
+                    .bg(t.soft)
                     .text_xs()
                     .when(is_image(&name), |c| c.child(img(path.clone()).size(px(28.)).rounded_sm()))
                     .child(name)
@@ -178,12 +176,36 @@ impl Render for Composer {
             })));
         }
         let enabled = self.enabled && self.target.is_some();
-        v_flex()
-            .id("composer")
+        let bar = h_flex()
             .gap_2()
-            .p_3()
-            .border_t_1()
+            .child(
+                Button::new("attach")
+                    .xsmall()
+                    .ghost()
+                    .label("Attach files…")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+            )
+            .child(models)
+            .child(div().flex_1())
+            .child(
+                Button::new("send")
+                    .small()
+                    .primary()
+                    .label("Send")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+            );
+        let field = v_flex()
+            .id("composer")
+            .w_full()
+            .max_w(px(760.))
+            .gap_2()
+            .p_2()
+            .rounded(t.radius_card)
+            .border_1()
             .border_color(t.line)
+            .bg(t.card)
             .capture_action(cx.listener(|this, _: &Paste, _, cx| this.paste_image(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths());
@@ -191,40 +213,18 @@ impl Render for Composer {
             }))
             .when(!self.attachments.is_empty(), |d| d.child(chips))
             .child(if enabled {
-                div().child(Textarea::new(&self.input).h(px(96.)))
+                div().child(Textarea::new(&self.input).appearance(false).h(px(72.)))
             } else {
                 div()
-                    .h(px(96.))
+                    .h(px(72.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.line)
                     .text_sm()
                     .text_color(t.mute)
                     .child("This stage is locked.")
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("attach")
-                            .xsmall()
-                            .ghost()
-                            .label("Attach files…")
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                    )
-                    .child(models)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("send")
-                            .primary()
-                            .label("Send")
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                    ),
-            )
+            .child(bar);
+        h_flex().flex_none().justify_center().px_6().pt_2().pb_4().child(field)
     }
 }

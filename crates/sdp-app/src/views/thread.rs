@@ -14,7 +14,7 @@ use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, StageKind, 
 
 use crate::state::is_image;
 use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
-use crate::theme::Tokens;
+use crate::theme::{MONO, Tokens};
 
 pub struct ThreadView {
     engine: Arc<Engine>,
@@ -160,9 +160,10 @@ impl ThreadView {
                     v_flex()
                         .max_w(px(560.))
                         .gap_1()
-                        .p_3()
-                        .rounded_lg()
-                        .bg(t.accent.opacity(0.10))
+                        .px_4()
+                        .py_2p5()
+                        .rounded(t.radius_card)
+                        .bg(t.soft)
                         .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
                         .child(div().text_sm().child(text.clone()))
                         .when_some(self.place.as_ref(), |d, (slug, stage)| {
@@ -188,7 +189,8 @@ impl ThreadView {
             }
             ThreadItem::Run(run) => h_flex().child(self.render_card(run, me, t)),
         };
-        row.px_4().py_2().into_any_element()
+        // One centred reading column, at most 760 px wide.
+        h_flex().justify_center().px_6().py_2().child(row.w_full().max_w(px(760.))).into_any_element()
     }
 
     fn render_card(&self, run: &RunView, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
@@ -258,16 +260,7 @@ impl ThreadView {
                 .when(open, |d| d.child(div().text_xs().text_color(t.mute).child(live.tool_names.join(", "))))
         });
 
-        v_flex()
-            .w_full()
-            .max_w(px(760.))
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(t.line)
-            .bg(t.side)
-            .child(header)
+        v_flex().w_full().gap_2().child(header)
             .children(tools)
             .child(body)
     }
@@ -294,7 +287,7 @@ impl ThreadView {
                                     .bg(t.line)
                                     .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
                             )
-                            .child(div().w(px(28.)).child(score.to_string())),
+                            .child(div().w(px(28.)).font_family(MONO).child(score.to_string())),
                     )
                     .child(div().w_full().text_color(t.mute).child(reason)),
             );
@@ -306,7 +299,12 @@ impl ThreadView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().text_2xl().font_weight(FontWeight::BOLD).text_color(total_color).child(total.to_string()),
+                        div()
+                            .font_family(MONO)
+                            .text_2xl()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(total_color)
+                            .child(total.to_string()),
                     )
                     .child(div().text_sm().text_color(t.mute).child(format!("of 100 · bar {}", self.score_bar))),
             )

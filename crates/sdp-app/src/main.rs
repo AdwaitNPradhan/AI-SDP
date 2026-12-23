@@ -96,7 +96,7 @@ impl Render for AppRoot {
             Screen::Setup(v) => (None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.clone().into_any_element()),
         };
-        let bar = TitleBar::new().child(
+        let bar = TitleBar::new().h(px(48.)).child(
             h_flex()
                 .gap_2()
                 .items_center()
@@ -119,9 +119,19 @@ fn main() {
         gpui_kit::init(cx);
         theme::register_fonts(cx);
         theme::apply(cx);
+        // Look checks: SDP_THEME=dark shows the dark look whatever the system uses.
+        #[cfg(feature = "dev-seed")]
+        if std::env::var("SDP_THEME").is_ok_and(|v| v == "dark") {
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+        }
         views::workspace::bind_keys(cx);
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some("AI-SDP".into()), ..TitleBar::title_bar_options() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some("AI-SDP".into()),
+                // Centred in the 48 px top bar.
+                traffic_light_position: Some(point(px(16.), px(16.))),
+                ..TitleBar::title_bar_options()
+            }),
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };

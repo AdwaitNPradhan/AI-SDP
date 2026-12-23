@@ -74,7 +74,7 @@ impl Workspace {
             view: None,
             thread,
             composer,
-            show_right: true,
+            show_right: false,
             confirm: None,
             unlock_reason: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
@@ -112,6 +112,20 @@ impl Workspace {
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
+    }
+
+    pub fn right_panel_open(&self) -> bool {
+        self.show_right
+    }
+
+    pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
+        self.show_right = !self.show_right;
+        cx.notify();
+    }
+
+    /// What the header says about the gate of the shown stage.
+    pub fn gate_text(&self) -> Option<String> {
+        self.view.as_ref().filter(|v| !v.gate.checks.is_empty()).map(|v| super::parts::gate_text(&v.gate))
     }
 
     /// "Project · Stage" for the top bar.
@@ -302,10 +316,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
-                this.show_right = !this.show_right;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
             .bg(t.bg)
             .text_color(t.ink)
             .child(
@@ -317,7 +328,7 @@ impl Render for Workspace {
                     .child(div().flex_1().min_w_0().child(main)),
             )
             .children(self.notice.clone().map(|n| {
-                div().px_3().py_1().border_t_1().border_color(t.line).text_xs().text_color(t.mute).child(n)
+                div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)
             }))
     }
 }
@@ -374,7 +385,19 @@ mod tests {
         cx.dispatch_action(super::PrevStage);
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
         cx.dispatch_action(super::ToggleRightPanel);
-        ws.read_with(cx, |ws, _| assert!(!ws.show_right));
+        ws.read_with(cx, |ws, _| assert!(ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn right_panel_starts_closed(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.read_with(cx, |ws, _| assert!(!ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn header_shows_needs_line(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.read_with(cx, |ws, _| assert!(ws.gate_text().unwrap().starts_with("Needs: Plan score ≥ 80")));
     }
 
     #[gpui_kit::test]

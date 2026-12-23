@@ -1,4 +1,4 @@
-//! Stage title, score, gate, and the Lock and Pass buttons (each asks first).
+//! Stage title, score ring, what the gate needs, and the Lock and Pass buttons (each asks first).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -8,27 +8,36 @@ use gpui_kit::*;
 use sdp_core::StageKind;
 
 use super::workspace::{Confirm, Workspace};
-use crate::state::{gate_label, header_actions};
-use crate::theme::Tokens;
+use super::parts::{gate_line, score_ring};
+use crate::state::header_actions;
+use crate::theme::{MONO, Tokens};
 
 pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mut Context<Workspace>) -> Div {
-    let title = format!("{} · {}", &stage.dir_name()[..2], stage.label());
-    let mut row = h_flex()
-        .gap_3()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(t.line)
-        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title));
+    let mut row = h_flex().flex_none().h(px(64.)).gap_4().px_6().items_center().child(
+        h_flex()
+            .gap_2()
+            .items_baseline()
+            .child(div().font_family(MONO).text_sm().text_color(t.mute).child(format!("{} ·", &stage.dir_name()[..2])))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(stage.label())),
+    );
     let Some(view) = &ws.view else { return row };
     if stage == StageKind::Discuss {
         let bar = ws.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
-        let score = view.state.score.map_or("–".to_string(), |s| s.to_string());
-        row = row.child(div().text_sm().text_color(t.mute).child(format!("Score {score} / bar {bar}")));
+        row = row.child(score_ring(view.state.score, bar, t));
     }
-    let gate = gate_label(&view.gate);
-    let gate_color = if view.gate.passed { t.accent } else { t.mute };
-    row = row.child(div().text_sm().text_color(gate_color).child(gate)).child(div().flex_1());
+    if !view.gate.checks.is_empty() {
+        row = row.child(gate_line(&view.gate, t).flex_1().min_w_0().truncate());
+    } else {
+        row = row.child(div().flex_1());
+    }
+    row = row.child(
+        Button::new("files")
+            .small()
+            .ghost()
+            .label("Files")
+            .tooltip("Inputs, results and runs of this stage (⌘I)")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
+    );
 
     let live = ws.thread.read(cx).live_count();
     let actions = header_actions(&view.state, view.next_state.as_ref(), live);

@@ -1,9 +1,10 @@
 //! The one place colours and fonts live. Views read `Tokens`, so a new look changes only this file.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
-use gpui_kit::component::Theme;
-use gpui_kit::{App, Hsla, Pixels, px, rgb};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry};
+use gpui_kit::{App, Hsla, Pixels, Rgba, px, rgb};
 
 /// Text face (OFL, bundled).
 pub const SANS: &str = "Instrument Sans";
@@ -93,27 +94,72 @@ pub fn register_fonts(cx: &mut App) {
     }
 }
 
-/// Pushes the tokens into the component theme, so buttons and inputs match the views.
+fn hex(c: Hsla) -> String {
+    let c = Rgba::from(c);
+    let b = |v: f32| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
+}
+
+/// The component library's theme file with our tokens over it. It stays in place when the system
+/// switches between light and dark, which a direct edit of the live colours does not.
+fn theme_config(base: &ThemeConfig, t: Tokens) -> Rc<ThemeConfig> {
+    let mut v = serde_json::to_value(base).unwrap_or_default();
+    v["font.family"] = SANS.into();
+    v["mono_font.family"] = MONO.into();
+    v["font.size"] = 14.into();
+    v["radius"] = 8.into();
+    v["radius.lg"] = 12.into();
+    let colors = [
+        ("background", t.bg),
+        ("foreground", t.ink),
+        ("border", t.line),
+        ("input.border", t.line),
+        ("muted.background", t.soft),
+        ("muted.foreground", t.mute),
+        ("accent.background", t.soft),
+        ("accent.foreground", t.ink),
+        ("secondary.background", t.soft),
+        ("secondary.hover.background", t.line),
+        ("secondary.active.background", t.line),
+        ("secondary.foreground", t.ink),
+        ("primary.background", t.accent),
+        ("primary.hover.background", t.accent),
+        ("primary.active.background", t.accent),
+        ("primary.foreground", t.on_accent),
+        ("ring", t.accent),
+        ("link", t.accent),
+        ("link.hover", t.accent),
+        ("link.active", t.accent),
+        ("caret", t.ink),
+        ("popover.background", t.card),
+        ("popover.foreground", t.ink),
+        ("list.hover.background", t.soft),
+        ("list.active.background", t.wash),
+        ("sidebar.background", t.side),
+        ("sidebar.border", t.side),
+        ("title_bar.background", t.side),
+        ("title_bar.border", t.side),
+        ("success.background", t.accent),
+        ("warning.background", t.warn),
+        ("danger.background", t.danger),
+    ];
+    for (key, color) in colors {
+        v["colors"][key] = hex(color).into();
+    }
+    Rc::new(serde_json::from_value(v).unwrap_or_else(|_| base.clone()))
+}
+
+/// Installs the Quiet look as the component theme for both modes.
 pub fn apply(cx: &mut App) {
-    let t = Tokens::get(cx);
-    let theme = Theme::global_mut(cx);
-    theme.font_family = SANS.into();
-    theme.font_size = px(14.);
-    theme.mono_font_family = MONO.into();
-    let c = &mut theme.colors;
-    c.background = t.bg;
-    c.foreground = t.ink;
-    c.muted_foreground = t.mute;
-    c.border = t.line;
-    c.primary = t.accent;
-    c.primary_foreground = t.on_accent;
-    c.ring = t.accent;
-    c.success = t.accent;
-    c.warning = t.warn;
-    c.danger = t.danger;
-    c.sidebar = t.side;
-    c.sidebar_border = t.line;
-    c.sidebar_foreground = t.ink;
+    let registry = ThemeRegistry::global(cx);
+    let light = theme_config(registry.default_light_theme(), Tokens::light());
+    let dark = theme_config(registry.default_dark_theme(), Tokens::dark());
+    let mode = Theme::global(cx).mode;
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark;
+    });
+    Theme::change(mode, None, cx);
 }
 
 #[cfg(test)]
@@ -135,6 +181,16 @@ mod tests {
         assert_eq!(t.bg, rgb(0x151617).into());
         assert_eq!(t.accent, rgb(0x62C5AF).into());
         assert_eq!(t.on_accent, rgb(0x0A201B).into());
+    }
+
+    #[test]
+    fn component_theme_carries_the_tokens() {
+        let cfg = theme_config(&ThemeConfig::default(), Tokens::light());
+        assert_eq!(cfg.colors.primary.as_deref(), Some("#0f6b5c"));
+        assert_eq!(cfg.colors.background.as_deref(), Some("#fcfcfb"));
+        assert_eq!(cfg.font_family.as_deref(), Some(SANS));
+        let dark = theme_config(&ThemeConfig::default(), Tokens::dark());
+        assert_eq!(dark.colors.primary_foreground.as_deref(), Some("#0a201b"));
     }
 
     /// The test platform has no real text system, so check the files instead: a family name that

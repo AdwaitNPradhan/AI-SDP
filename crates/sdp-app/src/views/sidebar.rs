@@ -1,79 +1,91 @@
-//! Projects and their six stages, with a mark, a label and the score.
+//! Projects and stages. The selected project is open; the others show their six stage dots.
 
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_core::StageKind;
 
+use super::parts::stage_dots;
 use super::workspace::Workspace;
-use crate::state::{stage_mark, status_name};
-use crate::theme::Tokens;
+use crate::state::{current_stage, stage_mark, status_name};
+use crate::theme::{MONO, Tokens};
 
 pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let mut list = v_flex().gap_3();
+    let mut list = v_flex().gap_2();
     for p in &ws.projects {
         let slug = p.config.slug.clone();
-        let mut rows = v_flex().gap_px();
-        for (stage, state) in &p.stages {
-            let selected = ws.selected.as_ref().is_some_and(|(s, k)| *s == slug && k == stage);
-            let (row_slug, row_stage) = (slug.clone(), *stage);
-            let status = status_name(state.status);
-            let score = state.score.map(|s| s.to_string()).unwrap_or_default();
-            rows = rows.child(
-                h_flex()
-                    .id(SharedString::from(format!("stage-{slug}-{}", stage.dir_name())))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(t.accent.opacity(0.14)))
-                    .hover(|d| d.bg(t.accent.opacity(0.08)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(row_slug.clone(), row_stage, cx)))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("mark-{slug}-{}", stage.dir_name())))
-                            .w(px(16.))
-                            .child(stage_mark(state.status))
-                            .tooltip(move |window, cx| Tooltip::new(status).build(window, cx)),
-                    )
-                    .child(div().flex_1().text_sm().child(stage_label(*stage)))
-                    .child(div().text_xs().text_color(t.mute).child(score)),
-            );
-        }
-        list = list.child(
-            v_flex()
-                .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(p.config.name.clone()))
-                .child(rows),
+        let shown = ws.selected.as_ref().filter(|(s, _)| *s == slug).map(|(_, k)| *k);
+        let active = shown.unwrap_or_else(|| current_stage(&p.stages));
+        let dots: Vec<_> = p.stages.iter().map(|(k, s)| (*k, s.status, s.score)).collect();
+        let head_slug = slug.clone();
+        let mut block = v_flex().gap_px().child(
+            h_flex()
+                .id(SharedString::from(format!("project-{slug}")))
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(t.radius_btn)
+                .cursor_pointer()
+                .hover(|d| d.bg(t.soft))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(head_slug.clone(), active, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(if shown.is_some() { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if shown.is_some() { t.ink } else { t.mute })
+                        .child(p.config.name.clone()),
+                )
+                .child(stage_dots(&dots, active, t)),
         );
+        if shown.is_some() {
+            for (stage, state) in &p.stages {
+                let selected = shown == Some(*stage);
+                let (row_slug, row_stage) = (slug.clone(), *stage);
+                let status = status_name(state.status);
+                block = block.child(
+                    h_flex()
+                        .id(SharedString::from(format!("stage-{slug}-{}", stage.dir_name())))
+                        .gap_2()
+                        .pl_4()
+                        .pr_2()
+                        .py_1p5()
+                        .rounded(t.radius_btn)
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(if selected { t.ink } else { t.mute })
+                        .when(selected, |d| d.bg(t.soft).font_weight(FontWeight::MEDIUM))
+                        .hover(|d| d.bg(t.soft))
+                        .on_click(cx.listener(move |this, _, _, cx| this.select(row_slug.clone(), row_stage, cx)))
+                        .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
+                        .child(div().w(px(14.)).text_xs().child(stage_mark(state.status)))
+                        .child(div().flex_1().child(stage.label()))
+                        .children(state.score.map(|s| div().font_family(MONO).text_xs().child(s.to_string()))),
+                );
+            }
+        }
+        list = list.child(block);
     }
     if ws.projects.is_empty() {
-        list = list.child(div().text_sm().text_color(t.mute).child("No projects yet."));
+        list = list.child(div().px_2().text_sm().text_color(t.mute).child("No projects yet."));
     }
     v_flex()
-        .w(px(260.))
+        .w(px(248.))
         .h_full()
         .flex_none()
         .bg(t.side)
-        .border_r_1()
-        .border_color(t.line)
         .p_3()
         .gap_3()
-        .child(
-            h_flex().justify_between().child(div().text_sm().text_color(t.mute).child("Projects")).child(
-                Button::new("new-project")
-                    .small()
-                    .label("+ Project")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
-            ),
-        )
         .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
-}
-
-fn stage_label(stage: StageKind) -> &'static str {
-    stage.label()
+        .child(
+            Button::new("new-project")
+                .small()
+                .ghost()
+                .label("+ Project")
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
+        )
 }

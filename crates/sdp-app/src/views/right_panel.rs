@@ -7,7 +7,7 @@ use sdp_core::{RunState, StageKind, ThreadItem};
 
 use super::workspace::Workspace;
 use crate::state::{CardStatus, open_args};
-use crate::theme::Tokens;
+use crate::theme::{MONO, Tokens};
 
 pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mut Context<Workspace>) -> Div {
     let dir = ws.engine.stage_dir(slug, stage);
@@ -23,7 +23,7 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .px_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .hover(|d| d.bg(t.accent.opacity(0.08)))
+                    .hover(|d| d.bg(t.soft))
                     .child(f.clone())
                     .on_click(move |_, _, _| {
                         let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
@@ -51,7 +51,7 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(div().text_color(t.mute).child(short))
+                    .child(div().font_family(MONO).text_color(t.mute).child(short))
                     .child(div().flex_1().min_w_0().truncate().child(ws.engine.agent_name(&r.agent)))
                     .child(div().flex_none().child(status.label())),
             );
