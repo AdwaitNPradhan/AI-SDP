@@ -1210,6 +1210,10 @@ pub mod prefs;
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice { #[default] System, Light, Dark }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HomeView { #[default] List, Board }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LevelModels { pub fast: String, pub balanced: String, pub deep: String } // "haiku", "sonnet", "opus"
@@ -1222,6 +1226,7 @@ pub struct WindowPlace { pub x: f32, pub y: f32, pub width: f32, pub height: f32
 #[serde(default)]
 pub struct ShellPrefs {
     pub theme: ThemeChoice,                 // System
+    pub home_view: HomeView,                // List
     pub new_project_score_bar: u8,          // 80
     pub claude_program: String,             // "claude"
     pub busy_fallback: bool,                // false
@@ -1260,6 +1265,7 @@ fn defaults() {
     assert_eq!((p.question_research_max, p.lower_level_near_limit, p.window), (5, true, None));
     assert_eq!((p.level_models.fast.as_str(), p.level_models.balanced.as_str(), p.level_models.deep.as_str()), ("haiku", "sonnet", "opus"));
     assert_eq!(p.notifications, sdp_core::NotifyPrefs::default());
+    assert_eq!(p.home_view, HomeView::List);
     assert_eq!(p.clone().clamped(), p);
 }
 
@@ -1273,14 +1279,14 @@ fn an_old_settings_file_loads_with_defaults() {
 
 #[test]
 fn all_keys_round_trip_in_one_file() {
-    let mut shell = ShellPrefs { theme: ThemeChoice::Dark, new_project_score_bar: 70, run_usd: Some(1.5), day_pause_usd: Some(10.0),
+    let mut shell = ShellPrefs { theme: ThemeChoice::Dark, home_view: HomeView::Board, new_project_score_bar: 70, run_usd: Some(1.5), day_pause_usd: Some(10.0),
         window: Some(WindowPlace { x: 10.0, y: 20.0, width: 1200.0, height: 800.0 }), ..Default::default() };
     shell.level_models.deep = "opus-next".into();
     shell.notifications.muted_projects.insert("acme".into());
     shell.notifications.dock_badge = false;
     let f = File { studio_repo: "/tmp/studio".into(), max_parallel: 2, default_model: "auto".into(), shell };
     let text = toml::to_string(&f).unwrap();
-    assert!(text.contains("theme = \"dark\"") && text.contains("[notifications]") && text.contains("[level_models]"), "{text}");
+    assert!(text.contains("theme = \"dark\"") && text.contains("home_view = \"board\"") && text.contains("[notifications]") && text.contains("[level_models]"), "{text}");
     assert_eq!(toml::from_str::<File>(&text).unwrap(), f);
 }
 
@@ -1357,7 +1363,7 @@ The checks, their commands and their exact texts:
 |---|---|---|---|
 | `Git` | `git --version` | `git {version}` | Bad, blocks: `Install git.` |
 | `GitName` | `git -C <studio> config user.name` (without `-C <studio>` when no studio is set) | `commits as {name}` | Bad, blocks: ``Set your name: `git config --global user.name "Your Name"` `` |
-| `ClaudeCli` | `<claude_program> --version` | `Claude CLI {version}` | Bad, blocks: `Install Claude Code, or set its path in Settings.` |
+| `ClaudeCli` | `<claude_program> --version` | `Claude CLI {version}` | Bad, blocks: `Install Claude Code, or choose the program.` |
 | `ClaudeSignIn` | `<claude_program> auth status --json` | `signed in` | Bad, does not block: ``Run `claude auth login` in a terminal.`` When the answer cannot be read: Info `The sign-in could not be checked.` When `ClaudeCli` is Bad: Info `Needs the Claude CLI.` |
 | `StudioFolder` | none | `{path}` | No folder set: Bad, blocks: `Choose a folder.` Missing: Bad, blocks: `The folder does not exist.` Not writable: Bad, blocks: `The app cannot write to this folder.` |
 | `Remote` | `sdp_agents::remote_url` | `Remote: {host}` (for a folder path: `Remote: a folder on this Mac`) | Info: `No git remote yet. You can add it later in Settings.` |
@@ -1414,7 +1420,7 @@ fn nothing_installed_and_no_folder() {
     assert_eq!(texts(&checks), [
         (CheckId::Git, CheckState::Bad, "Install git."),
         (CheckId::GitName, CheckState::Bad, "Set your name: `git config --global user.name \"Your Name\"`"),
-        (CheckId::ClaudeCli, CheckState::Bad, "Install Claude Code, or set its path in Settings."),
+        (CheckId::ClaudeCli, CheckState::Bad, "Install Claude Code, or choose the program."),
         (CheckId::ClaudeSignIn, CheckState::Info, "Needs the Claude CLI."),
         (CheckId::StudioFolder, CheckState::Bad, "Choose a folder."),
         (CheckId::Remote, CheckState::Info, "No git remote yet. You can add it later in Settings."),

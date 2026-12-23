@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-SDP · App shell · Quiet</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#FCFCFB;--side:#F3F3F1;--soft:#F1F1EF;--card:#FFFFFF;--line:#E7E7E3;--ink:#1D1E20;--mute:#5D6167;--accent:#0F6B5C;--on:#FFFFFF;--wash:#E6F1EE;--warn:#80500A;--warnbg:#FCF0D8;--dot:#A9ACA8;--rule:#D6D6D1;--shadow:0 1px 2px rgba(20,22,24,.05),0 8px 28px rgba(20,22,24,.07)}
+.dark{--bg:#151617;--side:#111213;--soft:#222426;--card:#1D1F21;--line:#303336;--ink:#ECEDEE;--mute:#A3A8AE;--accent:#62C5AF;--on:#0A201B;--wash:#1A312C;--warn:#E9BC6E;--warnbg:#34290F;--dot:#6A6F75;--rule:#3A3E42;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 28px rgba(0,0,0,.35);color:var(--ink)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#E4E4E0;font:14px/1.5 "Instrument Sans",system-ui,sans-serif;color:var(--ink);padding:32px;min-width:1504px;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:var(--on)}
+button,input,select{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer;white-space:nowrap}
+input,textarea{caret-color:var(--accent)}
+::placeholder{color:var(--mute);opacity:1}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.n,code{font-family:"JetBrains Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums;font-size:.9em}
+.m{color:var(--mute)}
+.s{font-size:12.5px}
+h2.sec{font-size:15px;font-weight:600;margin:0 0 12px;width:1440px}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-3px}
+.row{display:flex;align-items:center;gap:8px}
+.sp{flex:1}
+.btn{height:32px;padding:0 14px;border-radius:8px;font-weight:500;display:inline-flex;align-items:center;gap:7px}
+.btn:hover{background:var(--soft)}
+.btn.p{background:var(--accent);color:var(--on)}
+.btn.p:hover{background:linear-gradient(rgba(0,0,0,.1),rgba(0,0,0,.1)),var(--accent)}
+.btn.q{background:var(--soft)}
+.btn.sm{height:30px;padding:0 12px;font-size:13px}
+.btn:disabled{background:var(--soft);color:var(--mute);cursor:not-allowed}
+.link{color:var(--accent);font-weight:500;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;font-size:12.5px}
+.link.m{color:var(--mute)}
+.tag{font-size:11.5px;font-weight:500;background:var(--warnbg);color:var(--warn);border-radius:6px;padding:1px 8px;white-space:nowrap}
+.tag.q{background:var(--soft);color:var(--mute)}
+.opt{height:28px;padding:0 12px;border-radius:999px;background:var(--soft);font-size:13px}
+.opt:hover{background:var(--wash)}
+.opt.on{background:var(--accent);color:var(--on)}
+
+/* app: the same shell as milestone 2 */
+.app{width:1440px;height:900px;background:var(--bg);border-radius:14px;overflow:hidden;box-shadow:var(--shadow);display:grid;grid-template:48px 1fr/248px 1fr}
+.top{grid-column:1/-1;display:flex;align-items:center;gap:6px;padding:0 16px;background:var(--side);position:relative}
+.top b{font-weight:600;width:232px}
+.brand{display:flex;align-items:center;gap:8px}
+.mark{width:20px;height:20px;color:var(--accent);flex:none}
+.side{background:var(--side);padding:12px 12px 14px;display:flex;flex-direction:column;gap:2px}
+.proj,.chat{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:8px}
+.proj{font-weight:600}
+.stages{list-style:none}
+.stages>li{position:relative;padding-left:32px;min-height:34px;color:var(--mute)}
+.stages>li::before{content:"";position:absolute;left:13px;top:12px;width:9px;height:9px;border-radius:50%;border:1.5px solid var(--dot)}
+.stages>li:not(:last-child)::after{content:"";position:absolute;left:17px;top:25px;bottom:-9px;width:1px;background:var(--rule)}
+.stages>li>div.h{display:flex;height:34px;align-items:center;padding-right:8px}
+.stages>li.on{color:var(--ink);font-weight:600}
+.stages>li.on::before{background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 3px var(--wash)}
+.chat.sel{background:var(--card);box-shadow:0 1px 2px rgba(20,22,24,.08);font-weight:500}
+.main{display:flex;flex-direction:column;min-height:0}
+.head{height:68px;display:flex;align-items:center;gap:16px;padding:0 24px;flex:none}
+.head h1{font-size:18px;font-weight:600;letter-spacing:-.01em}
+.head h1 .n{font-weight:500;font-size:17px}
+.runs{display:flex;gap:6px}
+.runs i{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--mute)}
+.runs i.d{background:var(--accent);border-color:var(--accent)}
+.runs i.r{border:2px solid var(--accent);width:10px;height:10px;margin-top:-1px}
+.col{width:760px;margin:0 auto;position:relative;flex:none}
+
+/* toast line and alert line */
+.toast{display:flex;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:999px;background:var(--card);box-shadow:0 1px 2px rgba(20,22,24,.08);font-size:13px}
+.toast i{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+.top>.toast{position:absolute;left:calc(50% + 124px);transform:translateX(-50%)}
+.alert{display:flex;align-items:center;gap:12px;height:36px;margin:10px 24px 0;padding:0 6px 0 14px;border-radius:10px;background:var(--warnbg);color:var(--warn);font-size:13px;flex:none}
+.alert .link{color:inherit;font-size:13px}
+.alert .x{width:26px;height:26px;border-radius:6px;display:grid;place-items:center}
+
+/* home */
+.page{flex:1;min-height:0;overflow:hidden;padding-top:28px}
+.blk{margin-bottom:34px}
+.hd{font-size:15px;font-weight:600;display:flex;align-items:baseline;gap:8px;height:30px}
+.hd .n{color:var(--mute);font-weight:400;font-size:13px}
+.rows>*+*{border-top:1px solid var(--line)}
+.need{display:grid;grid-template-columns:216px 1fr 16px;align-items:center;gap:12px;height:44px}
+.need b{font-weight:500}
+.need svg{color:var(--mute)}
+.gain,.ok{color:var(--accent)}
+.ok{font-weight:500}
+.prow{display:grid;grid-template-columns:104px 84px 108px 1fr 44px 76px 24px;align-items:center;gap:12px;height:48px}
+.prow b{font-weight:600}
+.prow .t{text-align:right}
+.dots{display:flex;align-items:center}
+.dots i{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--dot);flex:none;position:relative}
+.dots i+i{margin-left:10px}
+.dots i+i::before{content:"";position:absolute;left:-11.5px;top:2.5px;width:10px;height:1px;background:var(--rule)}
+.dots i.d,.dots i.c{background:var(--accent);border-color:var(--accent)}
+.dots i.c{box-shadow:0 0 0 3px var(--wash)}
+.day{font-size:12.5px;color:var(--mute);padding:8px 0 2px}
+.ev{display:grid;grid-template-columns:52px 196px 1fr;gap:12px;align-items:center;height:28px;font-size:13.5px}
+
+/* agents */
+.seg{display:inline-flex;background:var(--soft);border-radius:8px;padding:2px}
+.seg button{height:28px;padding:0 12px;border-radius:6px;font-size:13px;color:var(--mute)}
+.seg button.on{background:var(--card);color:var(--ink);font-weight:500;box-shadow:0 1px 2px rgba(20,22,24,.08)}
+.search{height:32px;width:220px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);font-size:13px}
+.note{font-size:12.5px;color:var(--mute);padding:0 24px 14px;margin-top:-14px;flex:none}
+.split{flex:1;min-height:0;display:grid;grid-template-columns:360px 1fr;border-top:1px solid var(--line)}
+.alist{padding:0 12px 0 16px;border-right:1px solid var(--line);overflow:hidden;position:relative;min-height:0}
+.filters{display:flex;gap:6px;align-items:center;height:48px;margin:0 -12px 4px -16px;padding:0 24px;border-bottom:1px solid var(--line)}
+.grp{display:flex;align-items:center;gap:8px;height:36px;padding:0 8px;font-weight:600;font-size:13px}
+.grp .n{color:var(--mute);font-weight:400}
+.ag{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:8px}
+.ag>.s{margin-left:auto}
+.ag.sel{background:var(--soft);font-weight:500}
+.ag.off{color:var(--mute)}
+.thumb{position:absolute;right:3px;top:470px;width:4px;height:96px;border-radius:4px;background:var(--rule)}
+.sw{width:30px;height:18px;border-radius:999px;background:var(--dot);position:relative;flex:none;display:inline-block;vertical-align:-4px}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--on)}
+.sw.on{background:var(--accent)}
+.sw.on::after{left:14px}
+.sw.dis{opacity:.55}
+.adet{padding:20px 32px 0 28px;overflow:hidden;min-height:0}
+.adet>div{max-width:700px}
+.ttl{font-size:18px;font-weight:600;letter-spacing:-.01em}
+.lbl{font-size:13px;font-weight:600;margin:18px 0 6px}
+.kv{display:flex;justify-content:space-between;align-items:center;padding:3px 0;gap:12px}
+.card{background:var(--card);border-radius:12px;box-shadow:var(--shadow);padding:14px 18px}
+.f4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px 16px}
+.f2{display:grid;grid-template-columns:repeat(2,1fr);gap:12px 16px}
+.fld>span:first-child{display:block;font-size:12.5px;color:var(--mute);margin-bottom:4px}
+.pick,.inp{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:13px;text-align:left}
+.pick svg{color:var(--mute)}
+.ta{min-height:52px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:13px}
+.ck{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--dot);display:inline-grid;place-items:center;flex:none;vertical-align:-3px;margin-right:6px}
+.ck.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
+.ck svg{width:12px;height:12px;stroke-width:2.2}
+.ck.dis{opacity:.55}
+.tl{white-space:nowrap}
+
+/* settings */
+.setgrid{flex:1;min-height:0;display:grid;grid-template-columns:232px 1fr}
+.snav{padding:18px 12px 0 16px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+.snav .search{width:100%;margin-bottom:10px}
+.sbody{padding:0 32px 0 28px;min-height:0;overflow:hidden}
+.sbody>div{max-width:680px}
+.set{background:var(--card);border-radius:12px;box-shadow:var(--shadow)}
+.srow{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 16px}
+.srow+.srow{border-top:1px solid var(--line)}
+.srow>.lb{flex:1;min-width:0}
+.srow small{display:block;color:var(--mute);font-size:12.5px}
+.srow .inp.num{width:76px;justify-content:flex-end}
+
+/* states */
+.grid{display:grid;grid-template-columns:repeat(2,708px);gap:28px 24px;width:1440px;align-items:start}
+.frame>h3{font-size:13px;font-weight:600;margin-bottom:8px}
+.panel{background:var(--bg);border-radius:14px;box-shadow:var(--shadow);padding:20px}
+.wide{grid-column:1/-1}
+.panel h4{font-size:13px;font-weight:600;margin:18px 0 6px}
+.panel h4:first-child{margin-top:0}
+.menu{background:var(--card);border-radius:12px;box-shadow:var(--shadow);padding:6px}
+.mi{display:flex;gap:12px;align-items:center;padding:6px 10px;border-radius:8px}
+.mi.sel,.mi:hover{background:var(--wash)}
+.hr{height:1px;background:var(--line);margin:5px 6px}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12.5px;font-weight:500;color:var(--mute);padding:6px 10px;border-bottom:1px solid var(--line)}
+td{padding:7px 10px;border-bottom:1px solid var(--line)}
+.strow{display:grid;grid-template-columns:150px 1fr auto;align-items:center;gap:16px;min-height:46px}
+.chs{display:flex;gap:6px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
+.chip.lead{background:var(--wash);border-color:transparent}
+.chip small{font-size:11.5px;font-weight:500;color:var(--accent)}
+.chip.add{border-style:dashed;color:var(--mute);background:none}
+.warnbox{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:8px 12px;font-size:13px}
+.ways{display:grid;grid-template-columns:repeat(2,1fr);gap:28px 40px}
+.ways p{margin:0 0 12px}
+.minibar{display:flex;align-items:center;gap:6px;height:48px;padding:0 16px;background:var(--side);border-radius:10px}
+.minibar b{font-weight:600;margin-right:14px}
+.banner{display:flex;gap:10px;align-items:center;width:372px;padding:10px 14px 10px 12px;border-radius:16px;background:var(--card);box-shadow:var(--shadow)}
+.plate{width:36px;height:36px;border-radius:9px;background:var(--accent);color:var(--on);display:grid;place-items:center;flex:none;position:relative}
+.plate .mark{color:inherit;width:22px;height:22px}
+.dock{display:inline-flex;gap:10px;padding:8px 10px;border-radius:18px;background:var(--soft)}
+.dock>i{width:44px;height:44px;border-radius:11px;background:var(--line)}
+.dock .plate{width:44px;height:44px;border-radius:11px}
+.dock .plate .mark{width:28px;height:28px}
+.bdg{position:absolute;right:-6px;top:-6px;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--ink);color:var(--bg);font:500 12px/20px "JetBrains Mono",ui-monospace,monospace;text-align:center}
+.ks{display:inline-flex;gap:4px}
+.kbd.n{font-family:"JetBrains Mono",ui-monospace,monospace}
+.kbd{display:inline-block;min-width:22px;text-align:center;font:500 12px/20px "Instrument Sans",system-ui,sans-serif;background:var(--soft);border-radius:5px;padding:0 6px}
+.keys{display:grid;grid-template-columns:1fr 1fr;gap:0 40px}
+.chk{display:flex;gap:10px;align-items:center;padding:3px 0}
+.chk svg{color:var(--accent)}
+.chk .dash{width:16px;text-align:center;color:var(--mute)}
+.center{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:40px 0}
+.tip{background:var(--card);border-radius:10px;box-shadow:var(--shadow);padding:8px 12px;font-size:12.5px;width:max-content;margin-top:8px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="mark" viewBox="0 0 24 24"><path d="M20.5 12A8.5 8.5 0 1 1 12 3.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="6" r="2.4" fill="currentColor"/></symbol>
+<symbol id="check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></symbol>
+<symbol id="down" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+<symbol id="plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+<symbol id="go" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></symbol>
+<symbol id="x" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></symbol>
+<symbol id="more" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"/></symbol>
+</svg>
+
+<h2 class="sec">1 · Home, 1440×900</h2>
+<div class="app" id="home">
+<header class="top">
+  <b class="brand"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg>AI-SDP</b><span>Home</span>
+  <button class="toast"><i></i>Beta Shop · Feature Lock — gate passed, ready to lock</button>
+  <span class="sp"></span>
+  <span class="m s" style="padding:0 6px" title="Usage in the 5-hour window">5h <span class="n">38%</span></span>
+</header>
+<nav class="side" aria-label="Pages, projects and stages">
+  <div class="chat sel">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
+  <div class="proj">Acme CRM</div>
+  <ul class="stages">
+    <li class="on"><div class="h">Discuss<span class="sp"></span><span class="n">72</span></div></li>
+    <li><div class="h">Feature Lock</div></li>
+    <li><div class="h">Prototype</div></li>
+    <li><div class="h">Prototype Lock</div></li>
+    <li><div class="h">Build</div></li>
+    <li><div class="h">Ship &amp; Care</div></li>
+  </ul>
+  <div class="proj m" style="font-weight:500;margin-top:12px">Beta Shop</div>
+  <span class="sp"></span>
+  <div class="chat">Agents</div>
+  <div class="chat">Settings</div>
+  <div class="s m" style="padding:10px 8px 0">Lv <span class="n">3</span> · <span class="n">420/600</span> XP · <span class="n">4</span>-day streak<br><button class="link">Achievements</button></div>
+</nav>
+<main class="main">
+  <div class="alert" role="alert">The studio repo has no remote.<button class="link">Add remote</button><span class="sp"></span><button class="x" aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></div>
+  <div class="page"><div class="col">
+    <section class="blk" aria-label="Needs you">
+      <h2 class="hd">Needs you <span class="n">3</span></h2>
+      <div class="rows">
+        <div class="need" role="link" tabindex="0"><span><b>Beta Shop</b> <span class="m">· Feature Lock</span></span><span>Ready to lock</span><svg class="i"><use href="#go"/></svg></div>
+        <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Answer <span class="n">3</span> questions <span class="m">· about</span> <span class="n gain">+9</span></span><svg class="i"><use href="#go"/></svg></div>
+        <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Check <span class="n">1</span> web answer</span><svg class="i"><use href="#go"/></svg></div>
+      </div>
+    </section>
+    <section class="blk" aria-label="Projects">
+      <div class="row"><h2 class="hd">Projects</h2><span class="sp"></span><button class="btn q sm"><svg class="i"><use href="#plus"/></svg>New project</button></div>
+      <div class="rows">
+        <div class="prow" role="link" tabindex="0"><b>Beta Shop</b><span class="m s">Beta GmbH</span>
+          <span class="dots" role="img" aria-label="Stage 2 of 6"><i class="d"></i><i class="c"></i><i></i><i></i><i></i><i></i></span>
+          <span>Feature Lock · <span class="ok">ready to lock</span></span><span></span>
+          <span class="m s t">Just now</span><button class="m" aria-label="More for Beta Shop"><svg class="i" style="stroke-width:2.2"><use href="#more"/></svg></button></div>
+        <div class="prow" role="link" tabindex="0"><b>Acme CRM</b><span class="m s">Acme Ltd</span>
+          <span class="dots" role="img" aria-label="Stage 1 of 6"><i class="c"></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span>Discuss · <span class="n">72</span> of <span class="n">80</span></span>
+          <span class="runs" role="img" aria-label="3 runs: 1 running, 2 waiting" title="1 running · 2 waiting"><i class="r"></i><i></i><i></i></span>
+          <span class="m s t"><span class="n">2</span> min ago</span><button class="m" aria-label="More for Acme CRM"><svg class="i" style="stroke-width:2.2"><use href="#more"/></svg></button></div>
+      </div>
+      <button class="link" style="margin-top:6px">Show archived (<span class="n">2</span>)</button>
+    </section>
+    <section aria-label="Recent">
+      <h2 class="hd">Recent</h2>
+      <div class="day">Today</div>
+      <div class="ev"><span class="n m">10:44</span><span class="m">Beta Shop · Feature Lock</span><span>Gate passed</span></div>
+      <div class="ev"><span class="n m">10:43</span><span class="m">Beta Shop · Feature Lock</span><span>Saved the feature list (version <span class="n">2</span>)</span></div>
+      <div class="ev"><span class="n m">10:42</span><span class="m">Acme CRM · Discuss</span><span>Scored <span class="n">72</span> (round <span class="n">2</span>)</span></div>
+      <div class="ev"><span class="n m">10:40</span><span class="m">Acme CRM · Discuss</span><span>Research done: Payments for EU B2B</span></div>
+      <div class="ev"><span class="n m">10:31</span><span class="m">Acme CRM · Discuss</span><span>Sent <span class="n">2</span> answers</span></div>
+      <div class="day">Yesterday</div>
+      <div class="ev"><span class="n m">17:30</span><span class="m">Beta Shop · Feature Lock</span><span>Saved the feature list (version <span class="n">1</span>)</span></div>
+      <div class="ev"><span class="n m">17:06</span><span class="m">Beta Shop · Feature Lock</span><span>Started Feature Lock</span></div>
+      <div class="ev"><span class="n m">17:05</span><span class="m">Beta Shop · Discuss</span><span>Locked (version <span class="n">1</span>)</span></div>
+      <button class="link" style="margin-top:8px">Show more</button>
+    </section>
+  </div></div>
+</main>
+</div>
+
+<h2 class="sec" style="margin-top:48px">2 · Agents, 1440×900</h2>
+<div class="app">
+<header class="top">
+  <b class="brand"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg>AI-SDP</b><span>Agents</span><span class="sp"></span>
+  <button class="opt" title="Notifications are muted. Click to turn them on.">Muted</button>
+  <span class="m s" style="padding:0 6px" title="Usage in the 5-hour window">5h <span class="n">38%</span></span>
+</header>
+<nav class="side" aria-label="Pages, projects and stages">
+  <div class="chat">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
+  <div class="proj">Acme CRM</div>
+  <ul class="stages">
+    <li class="on"><div class="h">Discuss<span class="sp"></span><span class="n">72</span></div></li>
+    <li><div class="h">Feature Lock</div></li>
+    <li><div class="h">Prototype</div></li>
+    <li><div class="h">Prototype Lock</div></li>
+    <li><div class="h">Build</div></li>
+    <li><div class="h">Ship &amp; Care</div></li>
+  </ul>
+  <div class="proj m" style="font-weight:500;margin-top:12px">Beta Shop</div>
+  <span class="sp"></span>
+  <div class="chat sel">Agents</div>
+  <div class="chat">Settings</div>
+  <div class="s m" style="padding:10px 8px 0">Lv <span class="n">3</span> · <span class="n">420/600</span> XP · <span class="n">4</span>-day streak<br><button class="link">Achievements</button></div>
+</nav>
+<main class="main">
+  <div class="head">
+    <h1><span class="n">225</span> agents</h1>
+    <span class="m"><span class="n">3</span> yours · <span class="n">14</span> off</span>
+    <span class="sp"></span>
+    <span class="seg" role="tablist"><button class="on" role="tab" aria-selected="true">Library</button><button role="tab" aria-selected="false">By stage</button></span>
+    <input class="search" aria-label="Search agents" placeholder="Search name, id or description">
+    <button class="btn q"><svg class="i"><use href="#plus"/></svg>New agent</button>
+  </div>
+  <p class="note">Saved in the studio repo. Your team gets it when you push.</p>
+  <div class="split">
+    <div class="alist" aria-label="Agent list">
+      <div class="filters"><button class="opt on" aria-pressed="true">All</button><button class="opt">In use</button><button class="opt">Yours</button><button class="opt">Off</button></div>
+      <div class="ag">Senior SecOps Engineer<span class="s m">Ship &amp; Care</span></div>
+      <div class="ag">Threat Detection Engineer</div>
+      <div class="ag">Threat Intelligence Analyst</div>
+      <div class="grp">Specialized <span class="n">17</span><span class="sp"></span><span class="sw on" role="switch" aria-checked="true" aria-label="All Specialized agents"></span></div>
+      <div class="ag">Chief of Staff</div>
+      <div class="ag">Civil Engineer</div>
+      <div class="ag">Codebase Archaeologist</div>
+      <div class="ag">Cultural Intelligence Strategist</div>
+      <div class="ag">Developer Advocate</div>
+      <div class="ag">Document Generator</div>
+      <div class="ag">FedRAMP &amp; RMF Compliance Engineer</div>
+      <div class="ag off">Focus Music Architect<span class="s">Off</span></div>
+      <div class="ag">French Consulting Market Navigator</div>
+      <div class="ag">Korean Business Navigator</div>
+      <div class="ag sel">Master Plan Architect<span class="s m">lead in Discuss</span></div>
+      <div class="ag">MCP Builder</div>
+      <div class="ag">Model QA Specialist</div>
+      <div class="ag">Pricing Analyst</div>
+      <div class="ag">Salesforce Architect</div>
+      <div class="ag off">Strategy Duel Agent<span class="s">Off</span></div>
+      <div class="ag">Workflow Architect</div>
+      <div class="grp">Support <span class="n">6</span><span class="sp"></span><span class="sw on" role="switch" aria-checked="true" aria-label="All Support agents"></span></div>
+      <i class="thumb" aria-hidden="true"></i>
+    </div>
+    <div class="adet"><div>
+      <div class="row"><h2 class="ttl">Master Plan Architect</h2><span class="sp"></span><span class="s m">On · used in <span class="n">3</span> stages</span><span class="sw on dis" role="switch" aria-checked="true" aria-disabled="true" aria-label="On"></span></div>
+      <div class="s m" style="margin-top:2px"><code>specialized-master-plan-architect</code> · Specialized · <span class="tag q">Bundled</span></div>
+      <p style="margin:10px 0 4px">Planning architect and critic that teaches first principles, red-teams risks, and writes 5-part Markdown implementation plans with zero code execution. Use for architecture blueprints, plan review.</p>
+      <button class="link">Show prompt</button>
+
+      <h3 class="lbl">Used in</h3>
+      <div class="row" style="padding:3px 0">New projects · Discuss<span class="tag q">lead</span></div>
+      <div class="row" style="padding:3px 0">Acme CRM · Discuss<span class="tag q">lead</span></div>
+      <div class="row" style="padding:3px 0">Beta Shop · Discuss<span class="tag q">lead</span></div>
+
+      <div class="row" style="margin:18px 0 6px"><h3 class="lbl" style="margin:0">Tuning · everywhere</h3><span class="sp"></span><button class="link">Reset</button></div>
+      <div class="card">
+        <div class="f4">
+          <div class="fld"><span>Model</span><button class="pick">Auto<svg class="i"><use href="#down"/></svg></button></div>
+          <div class="fld"><span>Effort</span><button class="pick">Auto<svg class="i"><use href="#down"/></svg></button></div>
+          <div class="fld"><span>Dollar limit for one run</span><button class="pick">Off<svg class="i"><use href="#down"/></svg></button></div>
+          <div class="fld"><span>Time limit for one run</span><span class="inp"><span><span class="n">30</span> min</span></span></div>
+        </div>
+        <div class="fld" style="margin-top:12px"><span>Extra instructions</span><div class="ta m">Added after the agent prompt. At most <span class="n">4,000</span> characters.</div></div>
+        <div class="row" style="margin-top:12px;gap:18px"><span class="s m">Tools</span>
+          <span class="tl"><i class="ck on dis"><svg class="i"><use href="#check"/></svg></i>Read <span class="m">(needed)</span></span>
+          <span class="sp"></span><span class="s m tl">A tuning can only remove tools.</span></div>
+        <p class="s m" style="margin-top:10px">Score runs do not use this. Set it for one stage.</p>
+      </div>
+
+      <h3 class="lbl">Tuning · in one stage</h3>
+      <div class="kv"><span>Acme CRM · Discuss</span><span class="row" style="gap:14px"><span class="m">Deep · effort high</span><button class="link">Edit</button></span></div>
+
+      <p class="m" style="margin:14px 0 12px">Last <span class="n">30</span> days: <span class="n">42</span> runs · middle time <span class="n">38</span> s · about <span class="n">$4.60</span></p>
+      <div class="row"><button class="btn q sm">Mention in chat</button><button class="btn q sm">Duplicate</button><button class="btn q sm">Show file</button></div>
+    </div></div>
+  </div>
+</main>
+</div>
+
+<h2 class="sec" style="margin-top:48px">3 · Settings, 1440×900</h2>
+<div class="app">
+<header class="top">
+  <b class="brand"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg>AI-SDP</b><span>Settings</span><span class="sp"></span>
+  <span class="m s" style="padding:0 6px" title="Usage in the 5-hour window">5h <span class="n">38%</span></span>
+</header>
+<nav class="side" aria-label="Pages, projects and stages">
+  <div class="chat">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
+  <div class="proj">Acme CRM</div>
+  <ul class="stages">
+    <li class="on"><div class="h">Discuss<span class="sp"></span><span class="n">72</span></div></li>
+    <li><div class="h">Feature Lock</div></li>
+    <li><div class="h">Prototype</div></li>
+    <li><div class="h">Prototype Lock</div></li>
+    <li><div class="h">Build</div></li>
+    <li><div class="h">Ship &amp; Care</div></li>
+  </ul>
+  <div class="proj m" style="font-weight:500;margin-top:12px">Beta Shop</div>
+  <span class="sp"></span>
+  <div class="chat">Agents</div>
+  <div class="chat sel">Settings</div>
+  <div class="s m" style="padding:10px 8px 0">Lv <span class="n">3</span> · <span class="n">420/600</span> XP · <span class="n">4</span>-day streak<br><button class="link">Achievements</button></div>
+</nav>
+<main class="main">
+  <div class="setgrid">
+    <nav class="snav" aria-label="Settings sections">
+      <input class="search" aria-label="Search settings" placeholder="Search settings">
+      <div class="ag">General</div>
+      <div class="ag sel">Studio</div>
+      <div class="ag">Agents and models</div>
+      <div class="ag">Cost and limits</div>
+      <div class="ag">Notifications</div>
+      <div class="ag">Shortcuts</div>
+      <div class="ag">About</div>
+    </nav>
+    <div class="sbody"><div>
+      <div class="head" style="padding:0"><h1>Studio</h1><span class="sp"></span><span class="s m">These settings are for this Mac.</span></div>
+      <h3 class="lbl" style="margin-top:0">Folder</h3>
+      <div class="set">
+        <div class="srow"><div class="lb">Studio folder<small>AI-SDP keeps plans and chats there, in git.</small></div><code>~/Studio</code><button class="btn q sm">Change…</button><button class="btn q sm">Show in Finder</button></div>
+        <div class="srow"><div class="lb">Commits as<small>Read from git. AI-SDP never changes it.</small></div><span>Your Name</span></div>
+        <div class="srow"><div class="lb">Branch<small>Read from git.</small></div><code>main</code></div>
+      </div>
+      <h3 class="lbl" style="margin-top:24px">Team remote</h3>
+      <div class="set">
+        <div class="srow" style="flex-direction:column;align-items:stretch;gap:8px">
+          <div class="lb">Remote<small>Where a push sends the studio repo.</small></div>
+          <div class="row"><span class="inp" style="flex:1"><code>git@github.com:your-team/studio.git</code></span><button class="btn q sm">Save</button><button class="btn q sm">Test</button><button class="btn sm">Remove</button></div>
+          <div class="s ok"><svg class="i"><use href="#check"/></svg> Connected</div>
+        </div>
+        <div class="srow"><div class="lb">Push<small><span class="n">4</span> commits are not pushed. AI-SDP pushes only when you click.</small></div><button class="btn p sm"><span>Push to team (<span class="n">4</span>)</span></button></div>
+      </div>
+    </div></div>
+  </div>
+</main>
+</div>
+
+<h2 class="sec" style="margin-top:48px">4 · States</h2>
+<div class="grid">
+
+<div class="frame wide"><h3>Agents · By stage</h3><div class="panel">
+  <div class="row" style="margin-bottom:8px"><span class="m">Agents for</span><button class="pick" style="width:200px">New projects<svg class="i"><use href="#down"/></svg></button><span class="sp"></span><span class="s m">Saved in <code>studio.toml</code>. A stage keeps at least <span class="n">1</span> agent.</span></div>
+  <div class="rows">
+    <div class="strow"><span><span class="n m">01 ·</span> Discuss</span><span class="chs"><button class="chip lead">Master Plan Architect<small>lead</small></button><button class="chip">Trend Researcher</button><button class="chip">Research Synthesist</button><button class="chip">Product Manager</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link">Stage tuning: Balanced</button></div>
+    <div class="strow"><span><span class="n m">02 ·</span> Feature Lock</span><span class="chs"><button class="chip lead">Senior Project Manager<small>lead</small></button><button class="chip">Sprint Prioritizer</button><button class="chip">Software Architect</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
+    <div class="strow"><span><span class="n m">03 ·</span> Prototype</span><span class="chs"><button class="chip lead">Rapid Prototyper<small>lead</small></button><button class="chip">UX Architect</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
+    <div class="strow"><span><span class="n m">04 ·</span> Prototype Lock</span><span class="chs"><button class="chip lead">UI Finish-Gate Reviewer<small>lead</small></button><button class="chip">Evidence Collector</button><button class="chip">Code Reviewer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
+    <div class="strow"><span><span class="n m">05 ·</span> Build</span><span class="chs"><button class="chip lead">Agents Orchestrator<small>lead</small></button><button class="chip">Senior Developer</button><button class="chip">Code Reviewer</button><button class="chip">Test Automation Engineer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
+    <div class="strow"><span><span class="n m">06 ·</span> Ship &amp; Care</span><span class="chs"><button class="chip lead">DevOps Automator<small>lead</small></button><button class="chip">Reality Checker</button><button class="chip">Senior SecOps Engineer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
+  </div>
+  <p class="s m" style="margin-top:10px">A chip menu has Make lead, Remove and Tune in this stage.</p>
+</div></div>
+
+<div class="frame"><h3>Tuning · one agent in one stage</h3><div class="panel">
+  <div class="row" style="margin-bottom:14px"><b style="font-size:15px;font-weight:600">Master Plan Architect</b><span class="m">in Acme CRM · Discuss</span></div>
+  <div class="f4">
+    <div class="fld"><span>Model</span><button class="pick">Deep<svg class="i"><use href="#down"/></svg></button></div>
+    <div class="fld"><span>Effort</span><button class="pick">high<svg class="i"><use href="#down"/></svg></button></div>
+    <div class="fld"><span>Dollar limit</span><span class="inp"><span class="n">$2.00</span></span></div>
+    <div class="fld"><span>Time limit</span><span class="inp"><span><span class="n">20</span> min</span></span></div>
+  </div>
+  <div class="fld" style="margin-top:12px"><span>Extra instructions</span><div class="ta">Name the open risks first. Give each risk a size.</div></div>
+  <div class="row" style="margin-top:12px;gap:18px"><span class="s m">Tools</span><span class="tl"><i class="ck on dis"><svg class="i"><use href="#check"/></svg></i>Read <span class="m">(needed)</span></span></div>
+  <div class="warnbox" style="margin-top:14px">Scores before and after this change cannot be compared.</div>
+  <div class="row" style="margin-top:14px"><span class="s m">Saved in <code>project.toml</code> of Acme CRM.</span><span class="sp"></span><button class="btn">Cancel</button><button class="btn p">Save</button></div>
+</div></div>
+
+<div class="frame"><h3>Settings · Cost and limits</h3><div class="panel" style="padding:12px">
+  <div class="set">
+    <div class="srow"><div class="lb">Runs at the same time<small><span class="n">1</span> to <span class="n">8</span>.</small></div><span class="inp num"><span class="n">4</span></span></div>
+    <div class="srow"><div class="lb">Time limit for one run<small><span class="n">5</span> to <span class="n">120</span> minutes.</small></div><span class="inp num"><span><span class="n">30</span> min</span></span></div>
+    <div class="srow"><div class="lb">Dollar limit for one run<small><span class="n">$0.10</span> to <span class="n">$50</span>.</small></div><span class="inp num">Off</span></div>
+    <div class="srow"><div class="lb m">Today about <span class="n">$1.84</span> · <span class="n">23</span> runs. Last <span class="n">7</span> days about <span class="n">$9.12</span>.</div></div>
+    <div class="srow"><div class="lb">Warn me when today's cost passes<small>An alert and a notification, once a day.</small></div><span class="inp num"><span class="n">$5.00</span></span></div>
+    <div class="srow"><div class="lb">Pause automatic runs when today's cost passes<small>Automatic runs are the research runs that start after a score.</small></div><span class="inp num">Off</span></div>
+    <div class="srow"><div class="lb">Web questions to research for each score<small><span class="n">0</span> to <span class="n">5</span>. <span class="n">0</span> turns it off.</small></div><span class="inp num"><span class="n">5</span></span></div>
+    <div class="srow"><div class="lb">When the limit is near, Auto uses a lower level</div><span class="sw on" role="switch" aria-checked="true" aria-label="When the limit is near, Auto uses a lower level"></span></div>
+  </div>
+</div></div>
+
+<div class="frame"><h3>Settings · Notifications</h3><div class="panel">
+  <table>
+    <thead><tr><th style="width:56%">Tell me when</th><th style="width:22%">In app</th><th>macOS</th></tr></thead>
+    <tbody>
+      <tr><td>Work waits on you</td><td><span class="sw on" role="switch" aria-checked="true" aria-label="In app"></span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>A run failed</td><td><span class="sw on" role="switch" aria-checked="true" aria-label="In app"></span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>Runs are done</td><td><span class="sw on" role="switch" aria-checked="true" aria-label="In app"></span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>A gate passed</td><td><span class="sw on" role="switch" aria-checked="true" aria-label="In app"></span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>Push failed</td><td>— <span class="s m">alert line</span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>Limit and budget</td><td>— <span class="s m">alert line</span></td><td><span class="sw on" role="switch" aria-checked="true" aria-label="macOS"></span></td></tr>
+      <tr><td>Badge earned</td><td><span class="sw on" role="switch" aria-checked="true" aria-label="In app"></span></td><td>—</td></tr>
+    </tbody>
+  </table>
+  <h4>Mute notifications</h4>
+  <div class="row"><button class="opt">For <span class="n">1</span> hour</button><button class="opt">Until tomorrow, <span class="n">08:00</span></button><button class="opt">Until I turn it on</button></div>
+  <h4>macOS</h4>
+  <div class="row"><button class="btn q sm">Send a test notification</button><button class="btn q sm">Open System Settings</button></div>
+  <div class="row" style="margin-top:14px"><span>Show the count on the Dock icon</span><span class="sp"></span><span class="sw on" role="switch" aria-checked="true" aria-label="Show the count on the Dock icon"></span></div>
+</div></div>
+
+<div class="frame"><h3>First run</h3><div class="panel" style="padding:28px">
+  <div class="row" style="gap:10px;margin-bottom:18px"><svg class="mark" style="width:28px;height:28px" aria-hidden="true"><use href="#mark"/></svg><b style="font-size:18px;font-weight:600">Welcome to AI-SDP</b></div>
+  <div class="row"><div><div>Folder for your projects</div><div class="s m">AI-SDP keeps plans and chats there, in git.</div></div><span class="sp"></span><code>~/Studio</code><button class="btn q sm">Choose folder…</button></div>
+  <div style="margin:18px 0">
+    <div class="chk"><svg class="i"><use href="#check"/></svg><span>git <span class="n">2.54</span> · commits as Your Name</span></div>
+    <div class="chk"><svg class="i"><use href="#check"/></svg><span>Claude CLI <span class="n">2.1.357</span> · signed in</span></div>
+    <div class="chk"><svg class="i"><use href="#check"/></svg><span><span class="n">225</span> agents, <span class="n">3</span> yours</span></div>
+    <div class="chk m"><span class="dash">–</span><span>No git remote yet. You can add it later in Settings.</span></div>
+  </div>
+  <div class="row"><span>Tell me when work waits on me</span><span class="sp"></span><button class="btn q sm">Allow notifications</button></div>
+  <div class="row" style="margin-top:20px"><span class="sp"></span><button class="btn p">Start</button></div>
+</div></div>
+
+<div class="frame wide"><h3>The 4 ways to tell you something</h3><div class="panel ways" style="padding:24px 28px">
+  <div><h4>Toast line</h4><p class="s m">Something happened in a place that you do not look at. It shows for <span class="n">4</span> seconds, and a click opens the place.</p>
+    <div class="minibar"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><b>AI-SDP</b><span>Home</span><span class="sp"></span><span class="toast"><i></i><span>Acme CRM · Discuss — research done, <span class="n">5</span> of <span class="n">5</span></span></span><span class="sp"></span><span class="m s">5h <span class="n">38%</span></span></div></div>
+  <div><h4>Alert line</h4><p class="s m">The app has a problem that you must fix. It stays until it is fixed or closed.</p>
+    <div class="alert" style="margin:6px 0 0"><span>Push failed: remote: Repository not found.</span><button class="link">Show details</button><span class="sp"></span><button class="x" aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></div></div>
+  <div><h4>macOS notification</h4><p class="s m">The same as a toast line, while another app is in front. A click opens the place.</p>
+    <div class="banner"><span class="plate"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg></span><div style="flex:1;line-height:1.35"><div class="row"><b style="font-weight:600;font-size:13px">Acme CRM · Discuss</b><span class="sp"></span><span class="s m">now</span></div><div style="font-size:13px"><span class="n">3</span> questions wait for you</div></div></div></div>
+  <div><h4>Dock badge</h4><p class="s m">A count of what waits on you. macOS draws the badge in its own colour.</p>
+    <span class="dock"><i></i><i></i><span class="plate"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><span class="bdg">3</span></span><i></i></span></div>
+</div></div>
+
+<div class="frame"><h3>Keyboard shortcuts sheet</h3><div class="panel">
+  <div class="row" style="margin-bottom:12px"><b style="font-size:15px;font-weight:600">Keyboard shortcuts</b><span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd">/</span></span></div>
+  <div class="keys">
+    <div>
+      <h4>General</h4>
+      <div class="kv"><span>Command palette</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">K</span></span></div>
+      <div class="kv"><span>Settings</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">,</span></span></div>
+      <div class="kv"><span>Keyboard shortcuts</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">/</span></span></div>
+      <div class="kv"><span>New project</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">N</span></span></div>
+      <div class="kv"><span>Mute notifications</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">M</span></span></div>
+    </div>
+    <div>
+      <h4>Go to</h4>
+      <div class="kv"><span>Home</span><span class="ks"><span class="kbd">⌘</span><span class="kbd n">1</span></span></div>
+      <div class="kv"><span>Agents</span><span class="ks"><span class="kbd">⌘</span><span class="kbd n">2</span></span></div>
+      <h4>Chat</h4>
+      <div class="kv"><span>Send the message</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">↩</span></span></div>
+      <h4>Stage</h4>
+      <div class="kv"><span>Next stage</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">]</span></span></div>
+      <div class="kv"><span>Previous stage</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">[</span></span></div>
+      <div class="kv"><span>Right panel</span><span class="ks"><span class="kbd">⌘</span><span class="kbd">I</span></span></div>
+    </div>
+  </div>
+</div></div>
+
+<div class="frame"><h3>Command palette</h3><div class="panel">
+  <div class="menu" role="listbox" aria-label="Command palette">
+    <div style="padding:8px 10px 10px" class="m">Type a command or a name</div>
+    <div class="hr"></div>
+    <div class="s m" style="padding:4px 10px">Go to</div>
+    <div class="mi sel">Home<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd n">1</span></span></div>
+    <div class="mi">Agents<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd n">2</span></span></div>
+    <div class="mi">Settings<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd">,</span></span></div>
+    <div class="mi">Achievements</div>
+    <div class="s m" style="padding:8px 10px 4px">Projects</div>
+    <div class="mi">Acme CRM<span class="m">Discuss</span></div>
+    <div class="mi">Beta Shop<span class="m">Feature Lock</span></div>
+    <div class="s m" style="padding:8px 10px 4px">Actions</div>
+    <div class="mi">New project<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd">N</span></span></div>
+    <div class="mi">Summary</div>
+    <div class="mi">Push to team</div>
+    <div class="mi">Mute notifications<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">M</span></span></div>
+    <div class="mi">Theme</div>
+    <div class="mi">Keyboard shortcuts<span class="sp"></span><span class="ks"><span class="kbd">⌘</span><span class="kbd">/</span></span></div>
+  </div>
+</div></div>
+
+<div class="frame"><h3>About</h3><div class="panel" style="padding:28px">
+  <div class="row" style="gap:14px"><span class="plate" style="width:48px;height:48px;border-radius:12px"><svg class="mark" style="width:30px;height:30px" aria-hidden="true"><use href="#mark"/></svg></span><div><b style="font-size:18px;font-weight:600">AI-SDP</b><div class="s m">Version <span class="n">0.1.0</span> · commit <span class="n">2ee4180</span></div></div><span class="sp"></span><button class="btn q sm">Check setup</button></div>
+  <h4 style="margin-top:22px">Folders</h4>
+  <div class="kv"><span>Settings file</span><span class="row"><code class="m">~/Library/Application Support/AI-SDP/settings.toml</code><button class="link">Show in Finder</button></span></div>
+  <div class="kv"><span>Agents</span><span class="row"><code class="m">~/Library/Application Support/AI-SDP/agents</code><button class="link">Show in Finder</button></span></div>
+  <div class="kv"><span>Studio</span><span class="row"><code class="m">~/Studio</code><button class="link">Show in Finder</button></span></div>
+  <h4>Licences</h4>
+  <div class="kv"><span>Instrument Sans</span><span class="row"><span class="m">SIL Open Font License <span class="n">1.1</span></span><button class="link">Show</button></span></div>
+  <div class="kv"><span>JetBrains Mono</span><span class="row"><span class="m">SIL Open Font License <span class="n">1.1</span></span><button class="link">Show</button></span></div>
+</div></div>
+
+<div class="frame"><h3>Project settings</h3><div class="panel">
+  <div class="row" style="margin-bottom:14px"><b style="font-size:15px;font-weight:600">Acme CRM</b><span class="m">Project settings</span></div>
+  <div class="f2">
+    <div class="fld"><span>Name</span><span class="inp">Acme CRM</span></div>
+    <div class="fld"><span>Client</span><span class="inp">Acme Ltd</span></div>
+  </div>
+  <p class="s m" style="margin-top:4px">The folder name stays <code>acme-crm</code>.</p>
+  <div class="fld" style="margin-top:12px"><span>Score needed to pass</span><div class="row" style="gap:12px"><span class="inp" style="width:76px"><span class="n">75</span></span><span class="tag">The gate changes. The scores stay.</span></div></div>
+  <div class="fld" style="margin-top:12px"><span>Stack brief</span><div class="ta">Rust API, React web app, Postgres. Hosted in the EU.</div></div>
+  <div class="hr" style="margin:16px 0 12px"></div>
+  <div class="row"><div><div>Archive this project</div><div class="s m">It leaves the sidebar and Home. “Show archived” on Home brings it back.</div></div><span class="sp"></span><button class="btn q sm">Archive</button></div>
+</div></div>
+
+<div class="frame"><h3>Home with no projects</h3><div class="panel">
+  <div class="center">
+    <svg class="mark" style="width:40px;height:40px" aria-hidden="true"><use href="#mark"/></svg>
+    <b style="font-size:18px;font-weight:600;margin-top:6px">Start your first project</b>
+    <p class="m" style="max-width:44ch;text-wrap:balance">A project takes a client plan through <span class="n">6</span> stages, and you lock each stage.</p>
+    <button class="btn p" style="margin-top:8px"><svg class="i"><use href="#plus"/></svg>New project</button>
+  </div>
+</div></div>
+
+<div class="frame"><h3>Run readout with a tuning</h3><div class="panel">
+  <div><strong style="font-size:16px;font-weight:600">Score <span class="n">78</span> · <span class="n">2</span> questions</strong></div>
+  <div class="s m" style="margin-top:2px">deep · opus · high · <span class="n">41</span> s · <span class="n">12.4k</span> tok · <span class="n">$0.18</span> · <span style="text-decoration:underline dotted;text-underline-offset:3px">tuned</span><span class="tag" style="margin-left:8px">The tuning changed since the last round.</span></div>
+  <div class="tip"><div class="kv"><span class="m">Model</span><span>Deep · this agent in this stage</span></div><div class="kv"><span class="m">Effort</span><span>high · this agent in this stage</span></div><div class="kv"><span class="m">Dollar limit</span><span><span class="n">$2.00</span> · this agent in this stage</span></div></div>
+  <div class="hr" style="margin:16px 0 12px"></div>
+  <div><b style="font-weight:600">Trend Researcher</b> <span class="s m">· a chat answer</span></div>
+  <div class="s m" style="margin-top:2px">balanced · sonnet · high · <span class="n">38</span> s · <span class="n">9.1k</span> tok · <span class="n">$0.07</span> · <span style="text-decoration:underline dotted;text-underline-offset:3px">tuned</span></div>
+  <div class="tip"><div class="kv"><span class="m">Model</span><span>Balanced · this stage</span></div><div class="kv"><span class="m">Effort</span><span>high · this agent</span></div></div>
+  <p class="s m" style="margin-top:14px">A hover on “tuned” says which scope set each field.</p>
+</div></div>
+
+<div class="frame"><h3>Agents · Problems</h3><div class="panel">
+  <h4>Problems <span class="n m" style="font-weight:400">1</span></h4>
+  <div class="row" style="gap:12px;align-items:flex-start"><div><code>agents/engineering-code-reviewer.md</code><div class="s m">Same id as a bundled agent. Rename the file.</div></div><span class="sp"></span><button class="btn q sm">Show file</button></div>
+</div></div>
+
+</div>
+
+<h2 class="sec" style="margin-top:48px">5 · Dark</h2>
+<div class="dark" id="dark"></div>
+<script>
+// Mockup only: the dark frame reuses the Home frame markup.
+const home = document.getElementById('home').cloneNode(true);
+home.removeAttribute('id');
+document.getElementById('dark').append(home);
+</script>
+</body>
+</html>
