@@ -1,6 +1,65 @@
+use std::path::PathBuf;
+use std::process::Stdio;
+
 use serde_json::Value;
 
-use crate::{AgentEvent, LineParser, Usage};
+use crate::{AgentEvent, Backend, BackendError, LineParser, RunSpec, SessionMode, ToolPolicy, Usage};
+
+/// Claude Code, run non-interactively on the person's own login.
+#[derive(Debug, Clone)]
+pub struct ClaudeBackend {
+    pub program: PathBuf,
+}
+
+impl Default for ClaudeBackend {
+    fn default() -> Self {
+        Self { program: PathBuf::from("claude") }
+    }
+}
+
+impl Backend for ClaudeBackend {
+    fn command(&self, spec: &RunSpec) -> Result<tokio::process::Command, BackendError> {
+        std::fs::create_dir_all(&spec.run_dir)?;
+        let prompt_file = spec.run_dir.join("system.md");
+        std::fs::write(&prompt_file, &spec.system_prompt)?;
+
+        let mut cmd = tokio::process::Command::new(&self.program);
+        cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .arg("--system-prompt-file")
+            .arg(&prompt_file)
+            // Keep the person's own hooks, plugins and MCP servers out of agent runs.
+            // Never --bare: it turns off OAuth, and so subscription login.
+            .args(["--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands"]);
+        if let Some(model) = &spec.model {
+            cmd.args(["--model", model]);
+        }
+        match &spec.session {
+            SessionMode::New(id) => cmd.args(["--session-id", id]),
+            SessionMode::Resume(id) => cmd.args(["--resume", id]),
+        };
+        if let Some(schema) = &spec.json_schema {
+            cmd.arg("--json-schema").arg(schema.to_string());
+        }
+        let tools = match spec.policy {
+            ToolPolicy::ReadOnly => "Read,Glob,Grep",
+            ToolPolicy::Research => "WebSearch,WebFetch",
+        };
+        cmd.args(["--tools", tools, "--allowedTools", tools])
+            .current_dir(&spec.cwd)
+            .env_remove("CLAUDECODE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        Ok(cmd)
+    }
+
+    fn new_parser(&self) -> Box<dyn LineParser> {
+        Box::new(ClaudeParser::default())
+    }
+}
 
 /// Reads Claude Code `--output-format stream-json` lines.
 #[derive(Debug, Default)]
@@ -128,5 +187,79 @@ mod tests {
         assert!(p.parse("not json").is_empty());
         assert!(p.parse("").is_empty());
         assert!(p.parse(r#"{"type":"mystery"}"#).is_empty());
+    }
+
+    use crate::{Backend, RunSpec, SessionMode, ToolPolicy};
+    use std::time::Duration;
+
+    fn spec(dir: &std::path::Path, policy: ToolPolicy, session: SessionMode, schema: Option<serde_json::Value>) -> RunSpec {
+        RunSpec {
+            run_id: "r1".into(),
+            model: Some("opus".into()),
+            system_prompt: "You are the critic.".into(),
+            message: "--looks like a flag".into(),
+            cwd: dir.to_path_buf(),
+            policy,
+            timeout: Duration::from_secs(60),
+            json_schema: schema,
+            session,
+            run_dir: dir.join("runs/r1"),
+        }
+    }
+
+    fn args(spec: &RunSpec) -> Vec<String> {
+        let cmd = ClaudeBackend::default().command(spec).unwrap();
+        cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    fn pair(a: &[String], k: &str, v: &str) -> bool {
+        a.windows(2).any(|w| w[0] == k && w[1] == v)
+    }
+
+    #[test]
+    fn read_only_new_session_args() {
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New("u1".into()), None));
+        assert_eq!(&a[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
+        assert!(pair(&a, "--tools", "Read,Glob,Grep"));
+        assert!(pair(&a, "--allowedTools", "Read,Glob,Grep"));
+        assert!(pair(&a, "--session-id", "u1"));
+        assert!(pair(&a, "--model", "opus"));
+        assert!(pair(&a, "--setting-sources", "project"));
+        for flag in ["--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands"] {
+            assert!(a.iter().any(|x| x == flag), "{flag}");
+        }
+        assert!(!a.iter().any(|x| x == "--json-schema" || x == "--resume"));
+        for banned in ["--dangerously-skip-permissions", "--bare", "--yolo", "Bash", "Write", "Edit", "WebFetch"] {
+            assert!(!a.iter().any(|x| x.contains(banned)), "{banned}");
+        }
+        // The message goes in on stdin, never as an argument.
+        assert!(!a.iter().any(|x| x.contains("looks like a flag")));
+    }
+
+    #[test]
+    fn research_resume_with_schema_args() {
+        let d = tempfile::tempdir().unwrap();
+        let schema = serde_json::json!({"type": "object"});
+        let a = args(&spec(d.path(), ToolPolicy::Research, SessionMode::Resume("u1".into()), Some(schema)));
+        assert!(pair(&a, "--tools", "WebSearch,WebFetch"));
+        assert!(pair(&a, "--allowedTools", "WebSearch,WebFetch"));
+        assert!(pair(&a, "--resume", "u1"));
+        assert!(pair(&a, "--json-schema", r#"{"type":"object"}"#));
+        assert!(!a.iter().any(|x| x.contains("Read") || x == "--session-id"));
+    }
+
+    #[test]
+    fn system_prompt_written_and_claudecode_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let s = spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New("u1".into()), None);
+        let cmd = ClaudeBackend::default().command(&s).unwrap();
+        let file = d.path().join("runs/r1/system.md");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "You are the critic.");
+        let a: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(pair(&a, "--system-prompt-file", &file.to_string_lossy()));
+        assert!(cmd.as_std().get_envs().any(|(k, v)| k == "CLAUDECODE" && v.is_none()));
+        assert_eq!(cmd.as_std().get_current_dir(), Some(d.path()));
+        assert_eq!(cmd.as_std().get_program(), "claude");
     }
 }
