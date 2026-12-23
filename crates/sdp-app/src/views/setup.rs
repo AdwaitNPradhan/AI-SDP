@@ -32,7 +32,8 @@ impl SetupView {
     }
 
     fn pick(&mut self, which: Which, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        let rx =
+            cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = rx.await else { return };
             let Some(path) = paths.pop() else { return };
@@ -81,44 +82,42 @@ fn row(t: Tokens, id: &'static str, label: &'static str, value: &Option<PathBuf>
 impl Render for SetupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Tokens::get(cx);
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .bg(t.bg)
-            .text_color(t.text)
-            .child(
-                v_flex()
-                    .w(px(520.))
-                    .gap_4()
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.panel)
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Set up AI-SDP"))
-                    .child(div().text_sm().text_color(t.muted).child(
-                        "The studio repo holds every project's plans and state. The agents folder holds the agent files.",
-                    ))
-                    .child(row(t, "studio-path", "Studio repo", &self.studio).child(
-                        Button::new("pick-studio").label("Choose studio repo…").on_click(
-                            cx.listener(|this, _, _, cx| this.pick(Which::Studio, cx)),
-                        ),
-                    ))
-                    .child(row(t, "agents-path", "Agents folder", &self.agents).child(
-                        Button::new("pick-agents").label("Choose agents folder…").on_click(
-                            cx.listener(|this, _, _, cx| this.pick(Which::Agents, cx)),
-                        ),
-                    ))
-                    .children(self.error.clone().map(|e| div().text_sm().text_color(t.danger).child(e)))
-                    .child(
-                        h_flex().justify_end().child(
-                            Button::new("save-settings")
-                                .primary()
-                                .label("Save")
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        ),
+        v_flex().size_full().items_center().justify_center().bg(t.bg).text_color(t.text).child(
+            v_flex()
+                .w(px(520.))
+                .gap_4()
+                .p_6()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.panel)
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Set up AI-SDP"))
+                .child(div().text_sm().text_color(t.muted).child(
+                    "The studio repo holds every project's plans and state. The agents folder holds the agent files.",
+                ))
+                .child(
+                    row(t, "studio-path", "Studio repo", &self.studio).child(
+                        Button::new("pick-studio")
+                            .label("Choose studio repo…")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick(Which::Studio, cx))),
                     ),
-            )
+                )
+                .child(
+                    row(t, "agents-path", "Agents folder", &self.agents).child(
+                        Button::new("pick-agents")
+                            .label("Choose agents folder…")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick(Which::Agents, cx))),
+                    ),
+                )
+                .children(self.error.clone().map(|e| div().text_sm().text_color(t.danger).child(e)))
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new("save-settings")
+                            .primary()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
+                ),
+        )
     }
 }

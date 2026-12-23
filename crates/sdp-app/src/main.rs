@@ -3,6 +3,8 @@
 mod bridge;
 mod settings;
 mod state;
+#[cfg(test)]
+mod test_util;
 mod theme;
 mod views;
 

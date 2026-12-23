@@ -1,7 +1,88 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::StageStatus;
+use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageStatus};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CardStatus {
+    /// Queued for a pool slot: the process has not started yet.
+    #[default]
+    Waiting,
+    Running,
+    Done,
+    Failed(String),
+    Cancelled,
+    Interrupted,
+}
+
+impl CardStatus {
+    pub fn from_ended(status: RunStatus, text: &str) -> CardStatus {
+        match status {
+            RunStatus::Done => CardStatus::Done,
+            RunStatus::Failed => CardStatus::Failed(text.to_string()),
+            RunStatus::Cancelled => CardStatus::Cancelled,
+            RunStatus::Interrupted => CardStatus::Interrupted,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            CardStatus::Waiting => "Waiting",
+            CardStatus::Running => "Running",
+            CardStatus::Done => "Done",
+            CardStatus::Failed(_) => "Failed",
+            CardStatus::Cancelled => "Cancelled",
+            CardStatus::Interrupted => "Interrupted",
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self, CardStatus::Waiting | CardStatus::Running)
+    }
+}
+
+/// What the UI has seen of one run's stream.
+#[derive(Debug, Clone, Default)]
+pub struct LiveRun {
+    pub status: CardStatus,
+    pub text: String,
+    pub tool_calls: u32,
+    pub tool_names: Vec<String>,
+}
+
+pub fn apply_run_event(live: &mut LiveRun, ev: &AgentEvent) {
+    match ev {
+        AgentEvent::Spawned { .. } => live.status = CardStatus::Running,
+        AgentEvent::Text(t) => live.text.push_str(t),
+        AgentEvent::ToolUse { name, .. } => {
+            live.tool_calls += 1;
+            live.tool_names.push(name.clone());
+        }
+        AgentEvent::ToolResult { .. } | AgentEvent::Usage(_) => {}
+        AgentEvent::Done { .. } => live.status = CardStatus::Done,
+        AgentEvent::Error(e) if e == "cancelled" => live.status = CardStatus::Cancelled,
+        AgentEvent::Error(e) => live.status = CardStatus::Failed(e.clone()),
+    }
+}
+
+/// (label, weight, score, reason) for each rubric criterion, in rubric order.
+pub fn score_rows(review: &PlanReview) -> Vec<(String, u8, u8, String)> {
+    RUBRIC
+        .iter()
+        .map(|(id, label, weight)| {
+            let c = review.criteria.iter().find(|c| c.id == *id);
+            (label.to_string(), *weight, c.map_or(0, |c| c.score), c.map_or(String::new(), |c| c.reason.clone()))
+        })
+        .collect()
+}
+
+pub fn purpose_label(p: &RunPurpose) -> String {
+    match p {
+        RunPurpose::Score => "Plan review".to_string(),
+        RunPurpose::Research { feature } => format!("Research: {feature}"),
+        RunPurpose::Chat => "Chat".to_string(),
+    }
+}
 
 pub fn stage_mark(s: StageStatus) -> &'static str {
     match s {
@@ -84,5 +165,55 @@ mod tests {
     fn coalesce_keeps_other_updates_in_order() {
         let out = coalesce(vec![text("r1", "a"), EngineUpdate::ProjectsChanged, text("r1", "b")]);
         assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn run_event_states() {
+        let mut live = LiveRun::default();
+        assert_eq!(live.status, CardStatus::Waiting);
+        apply_run_event(&mut live, &AgentEvent::Spawned { pid: 7 });
+        assert_eq!(live.status, CardStatus::Running);
+        apply_run_event(&mut live, &AgentEvent::Text("a".into()));
+        apply_run_event(&mut live, &AgentEvent::Text("b".into()));
+        assert_eq!(live.text, "ab");
+        for _ in 0..2 {
+            apply_run_event(&mut live, &AgentEvent::ToolUse { name: "Read".into(), input: serde_json::json!({}) });
+        }
+        assert_eq!(live.tool_calls, 2);
+        apply_run_event(&mut live, &AgentEvent::Error("cancelled".into()));
+        assert_eq!(live.status, CardStatus::Cancelled);
+        let mut done = LiveRun::default();
+        apply_run_event(&mut done, &AgentEvent::Done { result: "ok".into(), structured: None });
+        assert_eq!(done.status, CardStatus::Done);
+    }
+
+    #[test]
+    fn error_shows_reason() {
+        let mut live = LiveRun::default();
+        apply_run_event(&mut live, &AgentEvent::Error("claude not found at x".into()));
+        assert_eq!(live.status, CardStatus::Failed("claude not found at x".into()));
+    }
+
+    #[test]
+    fn score_rows_in_rubric_order() {
+        let review = sdp_core::PlanReview {
+            summary: "s".into(),
+            // Reversed on purpose: rows must follow the rubric, not the reply.
+            criteria: sdp_core::RUBRIC
+                .iter()
+                .rev()
+                .map(|(id, _, _)| sdp_core::CriterionScore {
+                    id: id.to_string(),
+                    score: 70,
+                    reason: format!("{id} why"),
+                })
+                .collect(),
+            missing_questions: vec![],
+            features: vec![],
+        };
+        let rows = score_rows(&review);
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[0], ("Goal and success measure".to_string(), 15, 70, "goal why".to_string()));
+        assert_eq!(rows[7].0, "Integrations and data");
     }
 }

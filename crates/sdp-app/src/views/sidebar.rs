@@ -1,10 +1,10 @@
 //! Projects and their six stages, with a mark, a label and the score.
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::StageKind;
 
@@ -44,13 +44,12 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                     .child(div().text_xs().text_color(t.muted).child(score)),
             );
         }
-        list = list
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(p.config.name.clone()))
-                    .child(rows),
-            );
+        list = list.child(
+            v_flex()
+                .gap_1()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(p.config.name.clone()))
+                .child(rows),
+        );
     }
     if ws.projects.is_empty() {
         list = list.child(div().text_sm().text_color(t.muted).child("No projects yet."));
@@ -65,15 +64,12 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         .p_3()
         .gap_3()
         .child(
-            h_flex()
-                .justify_between()
-                .child(div().text_sm().text_color(t.muted).child("Projects"))
-                .child(
-                    Button::new("new-project")
-                        .small()
-                        .label("+ Project")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
-                ),
+            h_flex().justify_between().child(div().text_sm().text_color(t.muted).child("Projects")).child(
+                Button::new("new-project")
+                    .small()
+                    .label("+ Project")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
+            ),
         )
         .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
 }
