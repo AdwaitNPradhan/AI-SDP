@@ -2,6 +2,7 @@
 //! No process spawning, no async runtime, no UI.
 
 pub mod agents;
+pub mod docx;
 pub mod events;
 pub mod machine;
 pub mod project;
@@ -11,6 +12,7 @@ pub mod thread;
 pub mod stage;
 
 pub use agents::*;
+pub use docx::*;
 pub use events::*;
 pub use machine::*;
 pub use project::*;
