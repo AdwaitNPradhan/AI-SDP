@@ -1,0 +1,9 @@
+//! The app shell: pages around the stage chats, their settings and their models.
+#![allow(dead_code)] // part 2 of the plan wires these modules into the views and removes this line
+
+pub mod agents_model;
+pub mod checks;
+pub mod dock_badge;
+pub mod prefs;
+pub mod programs;
+pub mod shortcuts;

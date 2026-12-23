@@ -5,6 +5,7 @@ mod bridge;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
 mod settings;
+mod shell;
 mod state;
 #[cfg(test)]
 mod test_util;
