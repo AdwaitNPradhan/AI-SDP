@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 04:50 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -38,9 +38,12 @@ Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning 
 | 04:15 | Milestone 3 spec written and committed on branch `claude/governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
 | 04:18 | App shell spec approved in the owner's place (section 3, items 8 to 13). |
 | 04:25 | New must-have from the owner: an interactive office view of the agents, like Gather, "to an extent". Study of the 3 reference folders and of the drawing limits started. |
-| 04:30 | Office view spec committed (`f6c5598`). Both studies are in the shared notes. A fresh reviewer reads the spec as a builder. The plan is in work. |
-| 04:35 | The first session did not start a builder session for the office view (the app does not let the governor start sessions, and the first session must not do it in its place). The governor builds the office view with subagents on branch `office-view`. |
-| 04:50 | Research on Auto Claude and 9 other tools is done (section 5). The milestone 3 spec got 6 changes from it (`fcca8a8`). |
+| 04:24 | Office view spec committed (`f6c5598`). Both studies are in the shared notes. A fresh reviewer reads the spec as a builder. The plan is in work. |
+| 04:27 | The first session did not start a builder session for the office view (the app does not let the governor start sessions, and the first session must not do it in its place). The governor builds the office view with subagents on branch `office-view`. |
+| 04:31 | Research on Auto Claude and 9 other tools is done (section 5). The milestone 3 spec got 6 changes from it (`fcca8a8`). |
+| 04:41 | The fresh reviewer of the milestone 3 spec found 7 open questions, 5 contradictions and 8 safety holes. Its main claims were checked against the official CLI documents. The spec has a fix for each (`0111787`, calls 25 to 37). |
+| 04:45 | The fresh reviewer of the office view spec found 6 open questions and 10 places where the map could show something untrue. The spec has a fix for each (`3dc26e8`). |
+| 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
 
 Sessions that work now:
 
@@ -66,13 +69,18 @@ Each line is a decision that the owner can change. The reason is after the dash.
 11. **App shell: the Agents page may change the agents of a stage** — the owner asked only to see them; a screen is safer than a file edit.
 12. **App shell: first-run checks, shortcuts sheet, command palette, About, project settings and a menu bar are in.** A usage page, search across chats and automatic updates are later.
 13. **Logo: the designer's recommended concept is used.** The other concepts stay on `docs/design/app-logo.html`, so the owner can change it.
-14. **Build runs use the Claude CLI's own sandbox, and the app proves the sandbox with a real test before the first coding run** — a wrong setting could turn the sandbox off without a sign. If the proof fails, the app does not code.
+14. **Build runs use the Claude CLI's own sandbox, and the app proves the sandbox with a real test before the first coding run** — a wrong setting could turn the sandbox off without a sign. If the proof fails, the app does not code. **The owner should check this decision first.** The CLI's own documents say that this sandbox "isn't a security boundary": a run can send the code that it can read to an approved package host, and the macOS Keychain is not covered. The spec blocks what it can (no secrets readable, own package caches for each project, the Keychain tool blocked and tested, approval on this machine only) and the setup card says the rest in plain words. So build runs are for plans and clients that the owner trusts. The stronger option, a virtual machine, needs a copy of the login token, which the vendor's rules do not allow. Details: milestone 3 spec, §8.25 and §9.4.
 15. **Passed tasks merge by themselves into a branch that the app owns. Only the owner's click moves code to the main branch.** Nothing is pushed.
 
 16. **Office view: a 2D map drawn by the app with plain shapes, in the Quiet look.** No pixel art, no 3D, no image files. Each stage is a room and each agent is a character. A character moves only when a real run changes. The owner has a character too ("You"). The map only opens things; it has no Lock, Pass or Stop.
-17. **The governor builds the office view with subagents, and a fresh reviewer checks it** — no new builder session could be started (see 04:35). The rules part starts now, because it adds only new files. The map part starts when milestone 2 is on `main`.
+17. **The governor builds the office view with subagents, and a fresh reviewer checks it** — no new builder session could be started (see 04:27). The rules part starts now, because it adds only new files. The map part starts when milestone 2 is on `main`.
 
-All decisions inside milestone 3 are in its spec, under "Calls made by the governor". All decisions inside the office view are in its spec, under the same heading.
+18. **Milestone 3 changes 1 rule of milestone 1: Prototype, Prototype Lock and Build can be unlocked with a reason, also after Feature Lock.** Discuss and Feature Lock stay closed after Feature Lock, because they hold the scope. Reason: a build stage that was locked too early had no way back.
+19. **New scope from client feedback cannot be fixed at once in Prototype Lock.** It can only be kept for later or dropped, because milestone 1 decided that a scope change after Feature Lock is a priced change request.
+20. **For a retainer project, the owner selects the features of a build by hand** until milestone 4 brings real increments.
+21. **The office map never shows a number of its own.** Each count, text, time and cost comes from the same source as the chat, the Summary and Home. A live run shows no cost and no timer on the map, because the cost is known only at the end.
+
+All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
 ## 4. What comes next
 
@@ -161,6 +169,6 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 ## 7. What the owner must do
 
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
-- Read section 3 and change any decision that is wrong.
+- Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
 - Check 1 point with the vendor of the CLI: its rules say that a product that starts the CLI needs the vendor's commercial terms. The research note (section 3) has the details. This is a plain reading of a public page, not legal advice.
 - Optional: tell the first session "start a builder for the office view". It then starts a separate builder session, and the governor only directs and reviews.
