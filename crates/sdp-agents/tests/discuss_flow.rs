@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{Level, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -83,7 +83,8 @@ impl Harness {
             studio_root: dir.join("studio"),
             agents_dir: dir.join("agents"),
             max_parallel: 4,
-            default_model: "opus".into(),
+            default_model: ModelChoice::Auto,
+            purpose_levels: Default::default(),
             claude_program: dir.join("claude"),
             run_timeout: Duration::from_secs(20),
             rt: tokio::runtime::Handle::current(),
@@ -312,6 +313,94 @@ async fn an_answered_web_question_is_not_researched() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(question_research_runs(&h), 1);
     assert!(answer_files(&h).is_empty());
+}
+
+/// The value after each `--model` flag, in call order.
+fn models(h: &Harness) -> Vec<String> {
+    let model = |c: Vec<String>| c.iter().position(|a| a == "--model").map(|i| c[i + 1].clone());
+    h.calls().into_iter().filter_map(model).collect()
+}
+
+fn ask(h: &Harness, text: &str, model: ModelChoice) {
+    let msg = PersonMessage { text: text.into(), attachments: vec![], model: Some(model) };
+    h.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn score_run_ignores_composer_level() {
+    let mut h = Harness::new(&["low.jsonl"], &[]);
+    ask(&h, "Here is the plan", ModelChoice::Level(Level::Fast));
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["opus"], "a gate run stays Deep");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_uses_asked_level_and_auto_model() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "text.jsonl"], &[]);
+    ask(&h, "@product-manager hello", ModelChoice::Level(Level::Fast));
+    h.until_runs_end(1).await;
+    ask(&h, "@product-manager again", ModelChoice::Auto);
+    h.until_runs_end(1).await;
+    ask(&h, "@product-manager once more", ModelChoice::Exact("claude-sonnet-5-6".into()));
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["haiku", "sonnet", "claude-sonnet-5-6"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_runs_use_the_auto_model() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(models(&h), ["opus", "haiku"], "score is Deep, question research is Fast");
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let mut got = models(&h);
+    got.sort();
+    assert_eq!(got, ["opus", "sonnet", "sonnet"], "feature research is Balanced");
+}
+
+/// Order for a chat run: project.toml, then the purpose level of Settings, then the Settings default.
+/// A score run reads project.toml only.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_and_project_models_apply_in_order() {
+    let h = Harness::new(&["text.jsonl", "low.jsonl", "text.jsonl", "text.jsonl", "low.jsonl"], &[]);
+    let ended = |h: &Harness| h.thread().iter().filter(|e| matches!(e, ThreadEntry::RunEnded { .. })).count();
+    let engine_with = |purpose: &str, level: Level| {
+        let cfg = EngineConfig {
+            default_model: ModelChoice::Level(Level::Fast),
+            purpose_levels: [(purpose.to_string(), level)].into(),
+            ..Harness::config(h.dir.path())
+        };
+        Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap()
+    };
+    let send = |engine: &Arc<Engine>, text: &str| {
+        let msg = PersonMessage { text: text.into(), attachments: vec![], model: None };
+        engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+    };
+
+    let engine = engine_with("score", Level::Fast);
+    send(&engine, "@product-manager hello");
+    eventually(|| ended(&h) == 1).await;
+    send(&engine, "the plan");
+    eventually(|| ended(&h) == 2).await;
+    assert_eq!(models(&h), ["haiku", "opus"], "chat takes the default; a score ignores Settings");
+
+    let engine = engine_with("chat", Level::Deep);
+    send(&engine, "@product-manager hello");
+    eventually(|| ended(&h) == 3).await;
+    assert_eq!(models(&h)[2], "opus", "the level of the purpose is before the default");
+
+    let path = h.root().join("projects").join(SLUG).join("project.toml");
+    let mut project: ProjectConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for agent in project.agents.get_mut(StageKind::Discuss.dir_name()).unwrap() {
+        agent.model = Some(if agent.agent == LEAD { "sonnet" } else { "balanced" }.to_string());
+    }
+    std::fs::write(&path, toml::to_string(&project).unwrap()).unwrap();
+    send(&engine, "@product-manager again");
+    eventually(|| ended(&h) == 4).await;
+    send(&engine, "the plan again");
+    eventually(|| ended(&h) == 5).await;
+    assert_eq!(models(&h)[3..], ["sonnet", "sonnet"], "project.toml wins for chat and sets the score model");
 }
 
 #[tokio::test(flavor = "multi_thread")]

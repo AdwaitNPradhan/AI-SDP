@@ -10,16 +10,17 @@ use std::time::Duration;
 
 use chrono::Utc;
 use sdp_core::{
-    AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, MachineCtx, PlanReview, ProjectConfig, Refusal,
-    RunPurpose, RunStatus, StageAction, StageKind, StageState, StageStatus, StoreError, Studio, ThreadEntry,
-    ThreadItem, apply, compose_system_prompt, docx_to_markdown, fold_thread, hash_file, stages_to_mark_stale,
+    AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, Level, MachineCtx, ModelChoice, PlanReview,
+    ProjectConfig, Refusal, RunPurpose, RunStatus, StageAction, StageKind, StageState, StageStatus, StoreError, Studio,
+    ThreadEntry, ThreadItem, apply, auto_level, compose_system_prompt, docx_to_markdown, fold_thread, hash_file,
+    is_gate_run, stages_to_mark_stale,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     AgentEvent, Backend, ClaudeBackend, GitError, PushOutcome, RunCanceller, RunHandle, RunSpec, SessionMode,
-    Supervisor, ToolPolicy, git,
+    Supervisor, ToolPolicy, claude_level, claude_model, git,
 };
 
 const PASTE_LIMIT: usize = 2000;
@@ -29,7 +30,10 @@ pub struct EngineConfig {
     pub studio_root: PathBuf,
     pub agents_dir: PathBuf,
     pub max_parallel: usize,
-    pub default_model: String,
+    /// What a run gets when nothing else chooses its model. Auto: the app decides by purpose.
+    pub default_model: ModelChoice,
+    /// A level for one purpose (`RunPurpose::key`), from Settings.
+    pub purpose_levels: BTreeMap<String, Level>,
     pub claude_program: PathBuf,
     pub run_timeout: Duration,
     pub rt: tokio::runtime::Handle,
@@ -48,7 +52,8 @@ pub enum EngineUpdate {
 pub struct PersonMessage {
     pub text: String,
     pub attachments: Vec<PathBuf>,
-    pub model: Option<String>,
+    /// The person's choice for this message only. A gate run does not use it.
+    pub model: Option<ModelChoice>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,12 +133,13 @@ struct RunInfo {
     agent: String,
     purpose: RunPurpose,
     session: SessionMode,
+    level: Level,
     model: String,
     /// A Score run that already retried once after a reply that did not match the schema.
     retry: bool,
     /// The person's message (text, model) behind this run, so it can be sent again once if the
     /// CLI lost the conversation it was meant to continue.
-    person: Option<(String, Option<String>)>,
+    person: Option<(String, Option<ModelChoice>)>,
 }
 
 /// What the CLI prints when `--resume` names a conversation it does not have.
@@ -151,7 +157,7 @@ struct LiveRun {
 
 struct Queued {
     text: String,
-    model: Option<String>,
+    model: Option<ModelChoice>,
 }
 
 #[derive(Default)]
@@ -354,8 +360,13 @@ impl Engine {
         self.studio.stage_dir(project, stage)
     }
 
-    pub fn default_model(&self) -> &str {
-        &self.cfg.default_model
+    /// Some when a message with this text starts a gate run: the level of that run, which the
+    /// person cannot change.
+    pub fn fixed_level(&self, project: &str, stage: StageKind, text: &str) -> Option<Level> {
+        let cfg = self.studio.read_project(project).ok()?;
+        let (agent, _) = route(text, stage_agents(&cfg, stage), &lead(&cfg, stage).ok()?).ok()?;
+        let purpose = person_purpose(&cfg, stage, &agent);
+        is_gate_run(&purpose).then(|| self.model_for(&cfg, stage, &agent, &purpose, None).0)
     }
 
     pub fn cancel_run(&self, run_id: &str) {
@@ -548,7 +559,7 @@ impl Engine {
         stage: StageKind,
         agent: &str,
         text: String,
-        model: Option<String>,
+        model: Option<ModelChoice>,
     ) -> Result<(), EngineError> {
         let cfg = self.studio.read_project(project)?;
         let mut state = self.studio.read_stage(project, stage)?;
@@ -561,27 +572,24 @@ impl Engine {
                 SessionMode::New(id)
             }
         };
-        let purpose = if stage == StageKind::Discuss && agent == lead(&cfg, stage)? {
-            RunPurpose::Score
-        } else {
-            RunPurpose::Chat
-        };
+        let purpose = person_purpose(&cfg, stage, agent);
         let mut message = format!("{text}{}", self.inputs_listing(project, stage)?);
         if purpose == RunPurpose::Score {
             let round = discuss::score_round(self, project, stage)?;
             message.push_str(&format!("\n\nThis is score round {round}. New question ids start with r{round}-q."));
         }
-        let model_choice = model.clone();
+        let (level, run_model) = self.model_for(&cfg, stage, agent, &purpose, model.clone());
         let info = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
             stage,
             agent: agent.to_string(),
-            model: self.model_for(&cfg, stage, agent, model),
+            level,
+            model: run_model,
             purpose,
             session,
             retry: false,
-            person: Some((text, model_choice)),
+            person: Some((text, model)),
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
@@ -599,7 +607,10 @@ impl Engine {
             RunPurpose::Score => discuss::score_instructions(),
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
             RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
-            RunPurpose::Chat => include_str!("../prompts/chat.md").to_string(),
+            // No run has the last 2 purposes yet; each gets its own prompt with its feature.
+            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
+                include_str!("../prompts/chat.md").to_string()
+            }
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
         let spec = RunSpec {
@@ -613,7 +624,9 @@ impl Engine {
             json_schema: match info.purpose {
                 RunPurpose::Score => Some(sdp_core::plan_review_schema()),
                 RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
-                RunPurpose::Research { .. } | RunPurpose::Chat => None,
+                RunPurpose::Research { .. } | RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
+                    None
+                }
             },
             session: info.session.clone(),
             run_dir,
@@ -756,7 +769,7 @@ impl Engine {
             RunPurpose::QuestionResearch { question_id } => {
                 discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
             }
-            RunPurpose::Chat => Ok(()),
+            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => Ok(()),
         }
     }
 
@@ -777,9 +790,35 @@ impl Engine {
 
     // ---- helpers ----
 
-    fn model_for(&self, cfg: &ProjectConfig, stage: StageKind, agent: &str, asked: Option<String>) -> String {
-        let configured = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.clone());
-        asked.or(configured).unwrap_or_else(|| self.cfg.default_model.clone())
+    /// The level and the model of a run.
+    ///
+    /// A gate run takes the model of its agent in `project.toml`, or else Deep: no other choice
+    /// changes it, so a score does not move because of the model. Every other run takes the first
+    /// choice that is not Auto: the person's choice for this message, the agent's model in
+    /// `project.toml`, the level of the purpose in Settings, the default in Settings. When all
+    /// are Auto, the app decides by purpose.
+    pub(crate) fn model_for(
+        &self,
+        cfg: &ProjectConfig,
+        stage: StageKind,
+        agent: &str,
+        purpose: &RunPurpose,
+        asked: Option<ModelChoice>,
+    ) -> (Level, String) {
+        let agent_model = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.as_deref());
+        let configured = agent_model.map(ModelChoice::parse);
+        let choices = if is_gate_run(purpose) {
+            vec![configured]
+        } else {
+            let for_purpose = self.cfg.purpose_levels.get(purpose.key()).map(|l| ModelChoice::Level(*l));
+            vec![asked, configured, for_purpose, Some(self.cfg.default_model.clone())]
+        };
+        let auto = auto_level(purpose, None);
+        match choices.into_iter().flatten().find(|c| *c != ModelChoice::Auto) {
+            Some(ModelChoice::Level(level)) => (level, claude_model(level).to_string()),
+            Some(ModelChoice::Exact(name)) => (claude_level(&name).unwrap_or(auto), name),
+            _ => (auto, claude_model(auto).to_string()),
+        }
     }
 
     /// The agents have no search tools, so the message names every input file.
@@ -835,6 +874,12 @@ impl Engine {
 
 fn stage_agents(cfg: &ProjectConfig, stage: StageKind) -> &[AgentRef] {
     cfg.agents.get(stage.dir_name()).map_or(&[], Vec::as_slice)
+}
+
+/// A message to the Discuss lead asks for a score; every other message is chat.
+fn person_purpose(cfg: &ProjectConfig, stage: StageKind, agent: &str) -> RunPurpose {
+    let to_lead = stage_agents(cfg, stage).first().is_some_and(|a| a.agent == agent);
+    if stage == StageKind::Discuss && to_lead { RunPurpose::Score } else { RunPurpose::Chat }
 }
 
 fn lead(cfg: &ProjectConfig, stage: StageKind) -> Result<String, EngineError> {

@@ -5,9 +5,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Estimate, GateCheck, GateReport, LimitStatus, PlanReview, ProjectConfig, RunPurpose, StageKind, StageState,
-    WebAnswer,
+    Estimate, GateCheck, GateReport, Level, LimitState, LimitStatus, PlanReview, ProjectConfig, RunPurpose, StageKind,
+    StageState, WebAnswer,
 };
+
+/// A gate run writes what a gate reads (the score, the feature list). Its model stays fixed, so
+/// the result does not change because of the model.
+pub fn is_gate_run(purpose: &RunPurpose) -> bool {
+    matches!(purpose, RunPurpose::Score | RunPurpose::FeatureList)
+}
+
+/// The level that Auto gives a run. Near the usage limit, every run but a gate run goes 1 level down.
+pub fn auto_level(purpose: &RunPurpose, limit: Option<&LimitStatus>) -> Level {
+    let level = match purpose {
+        RunPurpose::Score | RunPurpose::FeatureList => Level::Deep,
+        RunPurpose::Research { .. } | RunPurpose::Chat => Level::Balanced,
+        RunPurpose::QuestionResearch { .. } | RunPurpose::ChatBrief => Level::Fast,
+    };
+    let near_limit = limit.is_some_and(|l| l.status == LimitState::Warning);
+    if near_limit && !is_gate_run(purpose) { level.lower() } else { level }
+}
 
 /// One run as the header dots and the Summary show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +189,29 @@ mod tests {
         let r = gate(StageKind::Discuss, &Fx::new(None, 0, false).input());
         assert!(!r.passed);
         assert_eq!(r.checks[0].needs, "score 80");
+    }
+
+    #[test]
+    fn auto_table() {
+        assert_eq!(auto_level(&RunPurpose::Score, None), Level::Deep);
+        assert_eq!(auto_level(&RunPurpose::FeatureList, None), Level::Deep);
+        assert_eq!(auto_level(&RunPurpose::Research { feature: "x".into() }, None), Level::Balanced);
+        assert_eq!(auto_level(&RunPurpose::QuestionResearch { question_id: "q".into() }, None), Level::Fast);
+        assert_eq!(auto_level(&RunPurpose::Chat, None), Level::Balanced);
+        assert_eq!(auto_level(&RunPurpose::ChatBrief, None), Level::Fast);
+    }
+
+    #[test]
+    fn warning_lowers_all_but_gate_runs() {
+        let w = LimitStatus { status: LimitState::Warning, resets_at: None, used_pct: Some(85) };
+        assert_eq!(auto_level(&RunPurpose::Chat, Some(&w)), Level::Fast);
+        assert_eq!(auto_level(&RunPurpose::Research { feature: "x".into() }, Some(&w)), Level::Fast);
+        assert_eq!(auto_level(&RunPurpose::Score, Some(&w)), Level::Deep);
+        assert_eq!(auto_level(&RunPurpose::FeatureList, Some(&w)), Level::Deep);
+        let ok = LimitStatus { status: LimitState::Ok, resets_at: None, used_pct: Some(10) };
+        assert_eq!(auto_level(&RunPurpose::Chat, Some(&ok)), Level::Balanced);
+        assert!(is_gate_run(&RunPurpose::Score) && is_gate_run(&RunPurpose::FeatureList));
+        assert!(!is_gate_run(&RunPurpose::Chat));
     }
 
     #[test]

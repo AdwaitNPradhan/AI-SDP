@@ -40,7 +40,8 @@ pub fn test_engine() -> TestEngine {
         studio_root: studio,
         agents_dir: dir.path().join("agents"),
         max_parallel: 1,
-        default_model: "opus".into(),
+        default_model: sdp_core::ModelChoice::Auto,
+        purpose_levels: Default::default(),
         // Never the real CLI: runs fail fast with "claude not found".
         claude_program: dir.path().join("no-such-claude").to_string_lossy().into_owned().into(),
         run_timeout: std::time::Duration::from_secs(5),

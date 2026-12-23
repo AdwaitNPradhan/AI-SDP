@@ -169,6 +169,8 @@ pub fn purpose_label(p: &RunPurpose) -> String {
         RunPurpose::Research { feature } => format!("Research: {feature}"),
         RunPurpose::QuestionResearch { question_id } => format!("Question research: {question_id}"),
         RunPurpose::Chat => "Chat".to_string(),
+        RunPurpose::FeatureList => "Feature list".to_string(),
+        RunPurpose::ChatBrief => "Chat brief".to_string(),
     }
 }
 

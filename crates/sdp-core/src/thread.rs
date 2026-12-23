@@ -13,6 +13,24 @@ pub enum RunPurpose {
     /// Web research for one question of the critic.
     QuestionResearch { question_id: String },
     Chat,
+    /// Writes the feature list and the estimate of Feature Lock.
+    FeatureList,
+    /// Sums up 2 chats into the brief that opens a new chat.
+    ChatBrief,
+}
+
+impl RunPurpose {
+    /// The name of the purpose in settings and in run records.
+    pub fn key(&self) -> &'static str {
+        match self {
+            RunPurpose::Score => "score",
+            RunPurpose::Research { .. } => "research",
+            RunPurpose::QuestionResearch { .. } => "question_research",
+            RunPurpose::Chat => "chat",
+            RunPurpose::FeatureList => "feature_list",
+            RunPurpose::ChatBrief => "chat_brief",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

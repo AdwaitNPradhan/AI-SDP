@@ -2,6 +2,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use sdp_core::Level;
 use serde_json::Value;
 
 use crate::{AgentEvent, Backend, BackendError, LineParser, RunSpec, SessionMode, ToolPolicy, Usage};
@@ -155,6 +156,21 @@ impl LineParser for ClaudeParser {
         }
         out
     }
+}
+
+/// The Claude model of each level.
+pub fn claude_model(level: Level) -> &'static str {
+    match level {
+        Level::Fast => "haiku",
+        Level::Balanced => "sonnet",
+        Level::Deep => "opus",
+    }
+}
+
+/// The level that an exact Claude model name stands for, when the name tells.
+pub fn claude_level(model: &str) -> Option<Level> {
+    let model = model.to_ascii_lowercase();
+    Level::ALL.into_iter().find(|l| model.contains(claude_model(*l)))
 }
 
 #[cfg(test)]

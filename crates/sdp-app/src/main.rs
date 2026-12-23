@@ -65,6 +65,7 @@ impl AppRoot {
             agents_dir,
             max_parallel: s.max_parallel,
             default_model: s.default_model.clone(),
+            purpose_levels: s.purpose_levels.clone(),
             claude_program: "claude".into(),
             run_timeout: RUN_TIMEOUT,
             rt: self.rt.clone(),

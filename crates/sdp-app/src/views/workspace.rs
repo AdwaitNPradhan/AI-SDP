@@ -435,6 +435,35 @@ mod tests {
         ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
     }
 
+    /// The level choice is for 1 message, and a message to the critic cannot change the level.
+    #[gpui_kit::test]
+    fn level_choice_is_for_one_message_and_not_for_the_critic(cx: &mut TestAppContext) {
+        use sdp_core::{Level, ModelChoice};
+        let (_te, ws, cx) = with_project(cx);
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        let type_text = |cx: &mut gpui_kit::VisualTestContext, text: &str| {
+            cx.update(|window, cx| composer.update(cx, |c, cx| c.set_text(text, window, cx)));
+        };
+        // No @name: the message goes to the critic, whose level is fixed.
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "critic: Deep (fixed)"));
+        type_text(cx, "@product-manager is the scope clear?");
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Auto"));
+        composer.update(cx, |c, cx| c.choose_model(ModelChoice::Level(Level::Fast), cx));
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Fast"));
+        // A message to the critic does not take the choice.
+        type_text(cx, "Here is the plan");
+        composer.read_with(cx, |c, _| assert_eq!((c.model_label().as_str(), c.asked_model()), ("critic: Deep (fixed)", None)));
+        type_text(cx, "@product-manager is the scope clear?");
+        composer.read_with(cx, |c, _| assert_eq!(c.asked_model(), Some(ModelChoice::Level(Level::Fast))));
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        composer.read_with(cx, |c, _| assert_eq!(c.asked_model(), None, "the next message is Auto again"));
+        // Another stage has no critic: every message is chat.
+        cx.dispatch_action(super::NextStage);
+        cx.run_until_parked();
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Auto"));
+    }
+
     #[gpui_kit::test]
     fn right_panel_starts_closed(cx: &mut TestAppContext) {
         let (_te, ws, cx) = with_project(cx);
