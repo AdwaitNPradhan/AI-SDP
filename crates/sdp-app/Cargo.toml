@@ -1,0 +1,13 @@
+[package]
+name = "sdp-app"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sdp-core.workspace = true
+sdp-agents.workspace = true
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

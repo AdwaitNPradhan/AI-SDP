@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+sdp-core = { path = "crates/sdp-core" }
+sdp-agents = { path = "crates/sdp-agents" }
+gpui-kit = "=1.1.0" # pins gpui =0.3.0 and gpui-component 1.1
