@@ -246,7 +246,7 @@ Every rule has unit tests: order, cap, queue, each transition, each refusal, eac
 
 ### 9.4 Run policies (`sdp-agents`)
 
-`ToolPolicy` gets 3 new values. The facts behind the flags are in the shared notes (`claude-cli-headless-reference.md`, from the official documents). Spike 1 (§9.12) confirms each one on the installed CLI before code depends on it.
+`ToolPolicy` gets 3 new values. The facts behind the flags are in [docs/research/2026-12-24-cli-headless-reference.md](../../research/2026-12-24-cli-headless-reference.md) (from the official documents). Spike 1 (§9.12) confirms each one on the installed CLI before code depends on it.
 
 | Policy | Used by | May do |
 |---|---|---|
@@ -429,7 +429,7 @@ XP (`game`, additions): `TaskPassed` in round 1 gives +20, in a later round +10.
 2. **Check result.** Confirm how the stream marks a shell command that ends with a non-zero code, how a tool result pairs with its tool call, what the result of a command says when it reaches the time limit with background commands off, and the fields of an entry in `permission_denials`.
 3. **Structured output** at the end of a long run that used tools.
 
-Each spike costs a few short runs. Record the result in the SDD ledger and in the shared notes.
+Each spike costs a few short runs. Record the result in the SDD ledger and in `docs/research/2026-12-24-cli-headless-reference.md`.
 
 ### 9.13 Testing
 
@@ -466,4 +466,4 @@ Each phase ends with a usable app, its own commits and a review.
 - A background runner, a "Run prototype" button, a click for each merge as a setting, and a person's override for a failed task.
 - A runner inside a virtual machine or a container, for code and plans that the person does not trust. It needs a way to sign in the CLI there that the vendor's rules allow.
 - Checks that the engine runs itself in its own sandbox, with no agent turn, so a check result needs no reading of an agent's events.
-- From the research on rival tools (shared notes, `research-autonomous-coding-tools.md`): a preview pane with a port for each worktree; a review agent that starts the app and takes screenshots; a text box that sends extra instructions to a running coder; import of GitHub issues as tasks; several client repos in 1 project; archive and restore of a finished project.
+- From the research on rival tools ([docs/research/2026-12-24-autonomous-coding-tools.md](../../research/2026-12-24-autonomous-coding-tools.md)): a preview pane with a port for each worktree; a review agent that starts the app and takes screenshots; a text box that sends extra instructions to a running coder; import of GitHub issues as tasks; several client repos in 1 project; archive and restore of a finished project.

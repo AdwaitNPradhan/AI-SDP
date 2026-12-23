@@ -38,13 +38,13 @@ Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning 
 | 04:15 | Milestone 3 spec written and committed on branch `claude/governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
 | 04:18 | App shell spec approved in the owner's place (section 3, items 8 to 13). |
 | 04:25 | New must-have from the owner: an interactive office view of the agents, like Gather, "to an extent". Study of the 3 reference folders and of the drawing limits started. |
-| 04:24 | Office view spec committed (`f6c5598`). Both studies are in the shared notes. A fresh reviewer reads the spec as a builder. The plan is in work. |
+| 04:24 | Office view spec committed (`f6c5598`). Both studies are in `docs/research/`. A fresh reviewer reads the spec as a builder. The plan is in work. |
 | 04:27 | The first session did not start a builder session for the office view (the app does not let the governor start sessions, and the first session must not do it in its place). The governor builds the office view with subagents on branch `office-view`. |
 | 04:31 | Research on Auto Claude and 9 other tools is done (section 5). The milestone 3 spec got 6 changes from it (`fcca8a8`). |
 | 04:41 | The fresh reviewer of the milestone 3 spec found 7 open questions, 5 contradictions and 8 safety holes. Its main claims were checked against the official CLI documents. The spec has a fix for each (`0111787`, calls 25 to 37). |
 | 04:45 | The fresh reviewer of the office view spec found 6 open questions and 10 places where the map could show something untrue. The spec has a fix for each (`3dc26e8`). |
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
-| 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list (shared notes, `m2-early-review-ab6e0ca.md`). A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
+| 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list. A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
 
 Sessions that work now:
 
@@ -96,7 +96,7 @@ All decisions inside milestone 3 are in its spec, under "Calls made by the gover
 
 ## 5. Research: match and beat
 
-The full note has 522 lines and 80 sources. It is outside the repo, in the shared notes folder of tonight's sessions: `~/Library/Application Support/Claude/side-session-notes/local_b79eddf0-6170-4fdc-bab8-749b732357b1/research-autonomous-coding-tools.md`. No tool was installed or run; all facts come from text sources.
+The full note has 522 lines and 80 sources: [docs/research/2026-12-24-autonomous-coding-tools.md](research/2026-12-24-autonomous-coding-tools.md). No tool was installed or run; all facts come from text sources.
 
 **What the research found**
 
