@@ -265,7 +265,7 @@ fn safe_rel(rel: &str) -> Result<PathBuf, StoreError> {
 
 /// Keeps only the last path part. `None` for empty names, `.`, `..` and hidden names.
 pub fn sanitize_file_name(name: &str) -> Option<String> {
-    let last = name.split(['/', '\\']).filter(|p| !p.is_empty()).next_back()?;
+    let last = name.split(['/', '\\']).rfind(|p| !p.is_empty())?;
     if last.starts_with('.') {
         return None;
     }

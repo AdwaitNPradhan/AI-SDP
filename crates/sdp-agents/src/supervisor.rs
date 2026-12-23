@@ -107,10 +107,8 @@ async fn run(
         });
     }
     let raw_path = spec.run_dir.join("raw.log");
-    let mut raw = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&raw_path).await {
-        Ok(f) => Some(f),
-        Err(_) => None, // raw output is a debugging aid; the run goes on without it
-    };
+    // Raw output is a debugging aid; the run goes on without it.
+    let mut raw = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&raw_path).await.ok();
 
     let stdout = child.stdout.take().expect("stdout is piped");
     let mut lines = BufReader::new(stdout).lines();

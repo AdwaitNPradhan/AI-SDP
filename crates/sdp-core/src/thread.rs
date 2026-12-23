@@ -93,11 +93,10 @@ pub fn fold_thread(entries: &[ThreadEntry], live: &HashSet<String>) -> Vec<Threa
         }
     }
     for item in &mut items {
-        if let ThreadItem::Run(r) = item {
-            if r.state == RunState::Running && !live.contains(&r.run_id) {
+        if let ThreadItem::Run(r) = item
+            && r.state == RunState::Running && !live.contains(&r.run_id) {
                 r.state = RunState::Ended(RunStatus::Interrupted);
             }
-        }
     }
     items
 }

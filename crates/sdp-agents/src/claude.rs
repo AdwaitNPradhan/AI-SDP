@@ -98,12 +98,11 @@ impl LineParser for ClaudeParser {
         match v["type"].as_str() {
             Some("stream_event") => {
                 let delta = &v["event"]["delta"];
-                if v["event"]["type"] == "content_block_delta" && delta["type"] == "text_delta" {
-                    if let Some(t) = delta["text"].as_str() {
+                if v["event"]["type"] == "content_block_delta" && delta["type"] == "text_delta"
+                    && let Some(t) = delta["text"].as_str() {
                         self.saw_delta = true;
                         out.push(AgentEvent::Text(t.to_string()));
                     }
-                }
             }
             Some("assistant") => {
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
