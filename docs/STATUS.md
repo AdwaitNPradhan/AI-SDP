@@ -1,6 +1,6 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 04:20 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 04:27 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
 
 ## 1. Where the product stands
 
@@ -21,7 +21,8 @@ Last update: 2026-12-24 04:20 (night run, owner away). This file is the morning 
 | Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
-| Visualizer that shows productivity | Not started | Milestone 5 or 6. The events that it needs are recorded since milestone 1. |
+| **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Spec in work | Its own spec, plan and builder tonight (section 4) |
+| Productivity numbers and the 3D studio | Not started | Later. The events that they need are recorded since milestone 1. |
 | Signing and notarization | Left to the owner | Needs the owner's Apple Developer ID |
 
 ## 2. Tonight
@@ -36,6 +37,7 @@ Last update: 2026-12-24 04:20 (night run, owner away). This file is the morning 
 | 04:13 | `main` at `2ee4180` is green (format, strict lint, 123 tests) and pushed to `origin`. |
 | 04:15 | Milestone 3 spec written and committed on branch `claude/governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
 | 04:18 | App shell spec approved in the owner's place (section 3, items 8 to 13). |
+| 04:25 | New must-have from the owner: an interactive office view of the agents, like Gather, "to an extent". Study of the 3 reference folders and of the drawing limits started. |
 
 Sessions that work now:
 
@@ -71,8 +73,9 @@ All decisions inside milestone 3 are in its spec, under "Calls made by the gover
 1. Milestone 2 lands on `main`. The governor checks it (format, strict lint, all tests, a run of the app) and pushes.
 2. The app shell lands on `main`. Same checks. Release `.app` built. Push.
 3. Milestone 3 (spec: `docs/superpowers/specs/2026-12-24-milestone-3-design.md`, in work): client repo, task graph, a runner that codes each task in its own git worktree, a review loop with at most 3 rounds, gates for Prototype, Prototype Lock and Build, and a task board.
-4. Milestone 4: Ship & Care, change requests, Sync stages, retainer increments, pull requests.
-5. Milestone 5: Codex adapter, then the visualizer (a 2D studio board from real events first; the 3D studio after it).
+4. **Office view** (must-have): a 2D office map inside the app. Each stage is a room. Each agent is a character that sits, waits or walks when its real run changes state. Pan, zoom, hover, click, and a list view. Original art in the Quiet look. It is built in its own worktree after milestone 2 lands, and it is in the final review. If it is not finished and green tonight, the rest is pushed without it and this file says so.
+5. Milestone 4: Ship & Care, change requests, Sync stages, retainer increments, pull requests.
+6. Milestone 5: Codex adapter, productivity numbers, and the 3D studio if the owner still wants it after the office view.
 
 ## 5. Research: match and beat
 
