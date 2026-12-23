@@ -6,3 +6,4 @@ pub mod setup;
 pub mod sidebar;
 pub mod thread;
 pub mod workspace;
+pub mod parts;
