@@ -174,6 +174,16 @@ pub fn discuss_gate(review: Option<&PlanReview>, researched: usize, bar: u8) -> 
     }
 }
 
+/// Where a feature's research is kept. The slug keeps it readable; the hash of the full name keeps
+/// features apart whose slugs match ("C++ SDK", "C# SDK") or are empty (non-Latin names).
+pub fn research_file(feature: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let slug = crate::slugify(feature);
+    let hash = Sha256::digest(feature.as_bytes());
+    let short: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("research/{}-{short}.md", if slug.is_empty() { "feature" } else { &slug })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +286,17 @@ mod tests {
         let none = discuss_gate(None, 0, 80);
         assert_eq!(none.checks.len(), 2);
         assert!(!none.passed && none.checks.iter().all(|c| !c.ok));
+    }
+
+    #[test]
+    fn research_files_never_collide() {
+        let pairs = [("C++ SDK", "C# SDK"), ("लॉगिन", "बिलिंग"), ("Login", "login!")];
+        for (a, b) in pairs {
+            assert_ne!(research_file(a), research_file(b), "{a} / {b}");
+        }
+        let f = research_file("Login");
+        assert!(f.starts_with("research/login-") && f.ends_with(".md"), "{f}");
+        assert_eq!(f, research_file("Login"));
+        assert!(research_file("लॉगिन").starts_with("research/feature-"));
     }
 }

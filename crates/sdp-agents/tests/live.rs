@@ -170,12 +170,13 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 /// The whole Discuss stage on the real CLI: score, research, gate, lock, pass, and the git record.
-/// The score bar is 1 and the plan has one feature, so it costs 2 runs.
+/// The score bar is 1 and the plan has one feature, so it costs a few small runs. A second message
+/// to the critic checks the resume path.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_discuss_flow() {
     use sdp_agents::{Engine, EngineConfig, PersonMessage};
-    use sdp_core::{ProjectConfig, StageKind, StageStatus, ThreadItem, Track};
+    use sdp_core::{ProjectConfig, RunState, RunStatus, RunView, StageKind, StageStatus, ThreadItem, Track};
     if !live() {
         return;
     }
@@ -226,6 +227,45 @@ async fn live_discuss_flow() {
         assert!(!failed && std::time::Instant::now() < deadline, "gate did not pass: {:#?}", view.thread);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+
+    // A second message resumes the critic's conversation: --resume with --json-schema on the real CLI.
+    let lead = "specialized-master-plan-architect";
+    let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
+    let session = view.state.sessions.get(lead).cloned().expect("critic session");
+    let msg = PersonMessage {
+        text: "One change: the budget is fixed. Score the plan again.".into(),
+        attachments: vec![],
+        model: None,
+    };
+    engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
+    let scores = |v: &sdp_agents::StageView| -> Vec<RunView> {
+        v.thread
+            .iter()
+            .filter_map(|i| match i {
+                ThreadItem::Run(r) if r.agent == lead => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    loop {
+        let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
+        let rescored = scores(&view).get(1).is_some_and(|r| matches!(r.state, RunState::Ended(_)));
+        if rescored && engine.live_run_ids().is_empty() && view.state.status == StageStatus::GatePassed {
+            break;
+        }
+        let bad = view.thread.iter().any(|i| {
+            matches!(i, ThreadItem::System { text, .. } if text.contains("failed") || text.contains("Could not continue"))
+        });
+        assert!(!bad && std::time::Instant::now() < deadline, "re-score did not finish: {:#?}", view.thread);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
+    let second = scores(&view)[1].clone();
+    assert_eq!(second.state, RunState::Ended(RunStatus::Done), "{second:?}");
+    let raw =
+        std::fs::read_to_string(studio.join("projects/live-check/runs").join(&second.run_id).join("raw.log")).unwrap();
+    let init: serde_json::Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+    assert_eq!(init["session_id"].as_str(), Some(session.as_str()), "the CLI did not continue the same conversation");
 
     engine.lock("live-check", StageKind::Discuss).unwrap();
     assert_eq!(engine.pass_to_next("live-check", StageKind::Discuss).unwrap(), StageKind::Discuss.next().unwrap());

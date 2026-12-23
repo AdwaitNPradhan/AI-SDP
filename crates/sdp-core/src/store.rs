@@ -126,7 +126,8 @@ impl Studio {
         fs::create_dir_all(&dir)?;
         let mut line = serde_json::to_string(e).map_err(|e| StoreError::Json(e.to_string()))?;
         line.push('\n');
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("thread.jsonl"))?;
+        let mut f = fs::OpenOptions::new().create(true).append(true).read(true).open(dir.join("thread.jsonl"))?;
+        cut_torn_tail(&mut f)?;
         f.write_all(line.as_bytes())?;
         f.sync_data()?;
         Ok(())
@@ -314,6 +315,36 @@ fn from_toml<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, StoreError> {
     toml::from_str(s).map_err(|e| StoreError::Toml(e.to_string()))
 }
 
+/// A crash can leave a half-written last line. Cut it off, so the next entry starts on its own line
+/// instead of being glued onto the torn one.
+fn cut_torn_tail(f: &mut fs::File) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = f.metadata()?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    let mut last = [0u8; 1];
+    f.seek(SeekFrom::Start(len - 1))?;
+    f.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(());
+    }
+    // Scan back in blocks for the last newline; keep everything up to and including it.
+    let mut end = len;
+    let mut buf = vec![0u8; 8192];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let n = (end - start) as usize;
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(&mut buf[..n])?;
+        if let Some(pos) = buf[..n].iter().rposition(|b| *b == b'\n') {
+            return f.set_len(start + pos as u64 + 1);
+        }
+        end = start;
+    }
+    f.set_len(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +494,21 @@ mod tests {
         middle.extend_from_slice(&std::fs::read(&path).unwrap());
         std::fs::write(&path, middle).unwrap();
         assert!(s.read_thread("acme-crm", StageKind::Discuss).is_err());
+    }
+
+    #[test]
+    fn append_after_torn_tail_keeps_thread_readable() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let e = ThreadEntry::System { ts: Utc::now(), text: "hi".into() };
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        let path = s.stage_dir("acme-crm", StageKind::Discuss).join("thread.jsonl");
+        let mut raw = std::fs::read(&path).unwrap();
+        raw.extend_from_slice(b"{\"kind\":\"pers");
+        std::fs::write(&path, &raw).unwrap();
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
+        assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap().len(), 3);
     }
 
     #[test]

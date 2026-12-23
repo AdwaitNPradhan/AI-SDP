@@ -49,15 +49,24 @@ impl EventLog {
         EventLog { dir: project_dir.join("events"), session_id: session_id.to_string() }
     }
 
+    /// The studio repo comes from git and may hold symlinks; never write through one.
     pub fn append(&self, e: &Event) -> std::io::Result<()> {
-        fs::create_dir_all(&self.dir)?;
+        let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
         let file = match &e.run_id {
             Some(run) => format!("{run}.jsonl"),
             None => format!("session-{}.jsonl", self.session_id),
         };
+        let path = self.dir.join(file);
+        if is_link(&self.dir) || is_link(&path) {
+            return Err(std::io::Error::other(format!(
+                "refusing to write events through a symlink: {}",
+                path.display()
+            )));
+        }
+        fs::create_dir_all(&self.dir)?;
         let mut line = serde_json::to_string(e).map_err(std::io::Error::other)?;
         line.push('\n');
-        fs::OpenOptions::new().create(true).append(true).open(self.dir.join(file))?.write_all(line.as_bytes())
+        fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())
     }
 }
 
@@ -100,5 +109,32 @@ mod tests {
     fn kinds_serialize_snake_case() {
         assert_eq!(serde_json::to_value(EventKind::WaitingOnPerson).unwrap(), "waiting_on_person");
         assert_eq!(serde_json::to_value(EventKind::GatePassed).unwrap(), "gate_passed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_events_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("events")).unwrap();
+        let log = EventLog::new(&project, "s1");
+        assert!(log.append(&ev(Some("r1"), EventKind::RunStarted)).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_event_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "keep").unwrap();
+        std::fs::create_dir_all(dir.path().join("events")).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("events/r1.jsonl")).unwrap();
+        let log = EventLog::new(dir.path(), "s1");
+        assert!(log.append(&ev(Some("r1"), EventKind::RunStarted)).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
 }

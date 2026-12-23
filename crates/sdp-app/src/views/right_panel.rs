@@ -6,7 +6,7 @@ use gpui_kit::*;
 use sdp_core::{RunState, StageKind, ThreadItem};
 
 use super::workspace::Workspace;
-use crate::state::CardStatus;
+use crate::state::{CardStatus, open_args};
 use crate::theme::Tokens;
 
 pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mut Context<Workspace>) -> Div {
@@ -25,9 +25,8 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .cursor_pointer()
                     .hover(|d| d.bg(t.accent.opacity(0.08)))
                     .child(f.clone())
-                    // macOS: the default app for the file type opens it.
                     .on_click(move |_, _, _| {
-                        let _ = std::process::Command::new("open").arg(&path).spawn();
+                        let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
                     }),
             );
         }

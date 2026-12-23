@@ -156,16 +156,23 @@ async fn run(
             return AgentEvent::Error("cancelled".into());
         }
     };
-    if let Some(ev) = last {
-        return ev;
+    if let Some(ev) = last.as_ref().filter(|e| !matches!(e, AgentEvent::Error(_))) {
+        return ev.clone();
     }
-    let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
     // The process can exit before its stderr is drained; a grandchild may hold the pipe, so wait at most 1 s.
     if let Some(task) = stderr_task {
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
     }
     let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("tail lock")).trim().to_string();
-    AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
+    match last {
+        // The result line names the kind of error; stderr says why ("No conversation found …").
+        Some(AgentEvent::Error(e)) if !tail.is_empty() => AgentEvent::Error(format!("{e}: {tail}")),
+        Some(ev) => ev,
+        None => {
+            let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
+            AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
+        }
+    }
 }
 
 /// SIGTERM to the whole process group, SIGKILL if it is still there after the grace period.

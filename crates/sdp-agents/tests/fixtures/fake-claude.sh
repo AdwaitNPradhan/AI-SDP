@@ -7,6 +7,7 @@
 #   FAKE_EXIT      exit code (default 0)
 #   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
 #   FAKE_STDIN_OUT file that collects this run's stdin, then a "---" line
+# In a fixture, a line "#stderr <text>" goes to stderr and "#exit <n>" sets the exit code.
 if [ -n "$FAKE_STDIN_OUT" ]; then
   { cat; printf -- '\n---\n'; } >> "$FAKE_STDIN_OUT"
 else
@@ -26,9 +27,13 @@ if [ -n "$FAKE_SEQ_DIR" ]; then
 fi
 if [ -n "$fixture" ] && [ -f "$fixture" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "#stderr "*) printf '%s\n' "${line#\#stderr }" >&2; continue ;;
+      "#exit "*) code="${line#\#exit }"; continue ;;
+    esac
     printf '%s\n' "$line"
     if [ "${FAKE_DELAY:-0}" != "0" ]; then sleep "$FAKE_DELAY"; fi
   done < "$fixture"
 fi
 if [ -n "$FAKE_STDERR" ]; then printf '%s\n' "$FAKE_STDERR" >&2; fi
-exit "${FAKE_EXIT:-0}"
+exit "${code:-${FAKE_EXIT:-0}}"

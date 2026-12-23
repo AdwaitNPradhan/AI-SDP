@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use sdp_core::{
     EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind,
-    StageStatus, ThreadEntry, apply, discuss_gate, slugify,
+    StageStatus, ThreadEntry, apply, discuss_gate, research_file,
 };
 use serde_json::{Value, json};
 
@@ -19,11 +19,6 @@ pub(super) fn score_instructions() -> String {
     let rubric: String =
         RUBRIC.iter().map(|(id, label, weight)| format!("\n- {id}: {label} (weight {weight})")).collect();
     format!("{}\nRubric:{rubric}\n", include_str!("../prompts/discuss_score.md"))
-}
-
-fn research_file(feature: &str) -> String {
-    let slug = slugify(feature);
-    format!("research/{}.md", if slug.is_empty() { "feature" } else { &slug })
 }
 
 /// Structured output first; else the reply text, with a Markdown code fence removed.
@@ -58,6 +53,7 @@ pub(super) fn after_score(
                 run_id: new_run_id(),
                 session: SessionMode::Resume(info.session.id().to_string()),
                 retry: true,
+                person: None,
                 ..info.clone()
             };
             let message = format!("Your last reply did not match the schema: {e}. Reply again with JSON only.");
@@ -93,6 +89,7 @@ pub(super) fn after_score(
                 session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
                 model: engine.model_for(&cfg, stage, RESEARCHER, None),
                 retry: false,
+                person: None,
             };
             engine.start_run(run, research_message(f, &review.summary), ToolPolicy::Research, None)?;
         }

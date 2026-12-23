@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
 use sdp_core::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
-use sdp_core::{Refusal, ThreadItem};
+use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const SLUG: &str = "acme-crm";
@@ -71,22 +71,28 @@ impl Harness {
         std::fs::write(&wrapper, script).unwrap();
         Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
 
+        let _ = (root, agents, wrapper);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let engine = Engine::new(
-            EngineConfig {
-                studio_root: root,
-                agents_dir: agents,
-                max_parallel: 4,
-                default_model: "opus".into(),
-                claude_program: wrapper,
-                run_timeout: Duration::from_secs(20),
-                rt: tokio::runtime::Handle::current(),
-            },
-            tx,
-        )
-        .unwrap();
+        let engine = Engine::new(Harness::config(dir.path()), tx).unwrap();
         engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
         Harness { dir, engine, rx }
+    }
+
+    fn config(dir: &Path) -> EngineConfig {
+        EngineConfig {
+            studio_root: dir.join("studio"),
+            agents_dir: dir.join("agents"),
+            max_parallel: 4,
+            default_model: "opus".into(),
+            claude_program: dir.join("claude"),
+            run_timeout: Duration::from_secs(20),
+            rt: tokio::runtime::Handle::current(),
+        }
+    }
+
+    /// A second engine on the same studio: what the app sees after it is closed and opened again.
+    fn restart(&self) -> Arc<Engine> {
+        Engine::new(Harness::config(self.dir.path()), tokio::sync::mpsc::unbounded_channel().0).unwrap()
     }
 
     fn root(&self) -> PathBuf {
@@ -183,8 +189,8 @@ async fn score_then_research_then_gate_passes() {
     let art = h.stage_dir().join("artifacts");
     eventually(|| h.state().status == StageStatus::GatePassed).await;
     assert!(art.join("plan-review.json").is_file() && art.join("plan-review.md").is_file());
-    assert!(std::fs::read_to_string(art.join("research/login.md")).unwrap().contains("Prior art"));
-    assert!(art.join("research/billing.md").is_file());
+    assert!(std::fs::read_to_string(art.join(research_file("Login"))).unwrap().contains("Prior art"));
+    assert!(art.join(research_file("Billing")).is_file());
     assert_eq!(h.state().score, Some(86));
     eventually(|| h.run_commits() == 3).await;
     let events = h.root().join("projects").join(SLUG).join("events");
@@ -241,10 +247,33 @@ async fn message_during_live_run_is_queued() {
             ThreadEntry::System { .. } => "system",
         })
         .collect();
-    assert_eq!(kinds, ["person", "started", "person", "ended", "started", "ended"]);
+    assert_eq!(kinds, ["person", "started", "person", "system", "ended", "system", "started", "ended"]);
     let calls = h.calls();
     let session = calls[0].iter().find_map(|a| a.strip_prefix("--session-id=")).unwrap().to_string();
     assert!(calls[1].contains(&format!("--resume={session}")));
+}
+
+/// The app closed while a message waited for its agent: on the next start the thread says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_message_lost_on_close_is_marked_not_sent() {
+    let h = Harness::new(&["low.jsonl", "low.jsonl"], &["FAKE_DELAY=2"]);
+    h.send("first").unwrap();
+    h.send("second").unwrap();
+    let _after_restart = h.restart();
+    let notes: Vec<String> = h
+        .thread()
+        .into_iter()
+        .filter_map(|i| match i {
+            ThreadEntry::System { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].starts_with("Waiting for"), "{notes:?}");
+    assert!(notes[1].starts_with("Not sent to") && notes[1].contains("Send the message again"), "{notes:?}");
+    // A second start does not repeat the note.
+    let _again = h.restart();
+    assert_eq!(h.thread().iter().filter(|e| matches!(e, ThreadEntry::System { .. })).count(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -255,6 +284,31 @@ async fn at_mention_routes_to_chat_agent() {
     assert_eq!(started(&entries), [("product-manager".to_string(), RunPurpose::Chat)]);
     assert!(matches!(&entries[0], ThreadEntry::Person { to_agent: Some(a), .. } if a == "product-manager"));
     assert!(!h.calls()[0].iter().any(|a| a == "--json-schema"));
+}
+
+/// The CLI lost the conversation (app quit before it began, old transcripts cleaned, studio moved):
+/// the engine forgets the session, says so, and sends the message again in a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_session_is_replaced_and_the_message_resent() {
+    let mut h = Harness::new(&["text.jsonl", "no-session.jsonl", "text.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager hi").unwrap();
+    h.until_runs_end(1).await;
+    h.send("@product-manager again").unwrap();
+    let entries = h.until_runs_end(2).await;
+    assert!(
+        entries.iter().any(|e| matches!(e, ThreadEntry::System { text, .. } if text.contains("new conversation"))),
+        "{entries:#?}"
+    );
+    let calls = h.calls();
+    let first = calls[0].iter().find_map(|a| a.strip_prefix("--session-id=")).unwrap().to_string();
+    assert!(calls[1].contains(&format!("--resume={first}")));
+    let fresh = calls[2].iter().find_map(|a| a.strip_prefix("--session-id=")).expect("resent as a new session");
+    assert_ne!(fresh, first);
+    assert_eq!(h.state().sessions.get("product-manager").map(String::as_str), Some(fresh));
+    // The next message continues the new conversation.
+    h.send("@product-manager third").unwrap();
+    h.until_runs_end(1).await;
+    assert!(h.calls()[3].contains(&format!("--resume={fresh}")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -298,7 +352,7 @@ async fn lock_records_hashes_and_commits() {
     assert_eq!(state.locked_by.as_deref(), Some("Test Person"));
     assert!(state.input_hashes["inputs/plan.md"].starts_with("sha256:"));
     assert!(state.input_hashes.contains_key("artifacts/plan-review.json"));
-    assert!(state.input_hashes.contains_key("artifacts/research/login.md"));
+    assert!(state.input_hashes.contains_key(&format!("artifacts/{}", research_file("Login"))));
     assert_eq!(h.state(), state);
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Lock 01-discuss v1 (acme-crm)");
     // A locked stage takes no more messages.
@@ -330,7 +384,7 @@ async fn pass_copies_artifacts_and_starts_next() {
         toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
     assert_eq!(state.status, StageStatus::Active);
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
-    assert!(next.join("inputs/from-01-discuss/research/billing.md").is_file());
+    assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
     assert!(thread.contains("Inputs from Discuss copied: 4 files."), "{thread}");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");

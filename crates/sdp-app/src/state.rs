@@ -3,6 +3,25 @@
 use sdp_agents::{AgentEvent, EngineUpdate};
 use sdp_core::{GateReport, PlanReview, RUBRIC, RunPurpose, RunStatus, StageState, StageStatus};
 
+/// Text files open in the text editor; passive documents open in their viewer.
+const TEXT_EXT: [&str; 6] = ["md", "txt", "json", "jsonl", "csv", "toml"];
+const DOC_EXT: [&str; 9] = ["pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", "xlsx", "pptx"];
+
+/// Arguments for macOS `open`. Studio files can come from a teammate through git, without the
+/// quarantine flag, so anything that could run (a `.command`, a binary, a symlink) is only shown
+/// in Finder, never launched.
+pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let flag = match () {
+        _ if !regular => Some("-R"),
+        _ if TEXT_EXT.contains(&ext.as_str()) => Some("-t"),
+        _ if DOC_EXT.contains(&ext.as_str()) => None,
+        _ => Some("-R"),
+    };
+    flag.map(Into::into).into_iter().chain([path.as_os_str().to_owned()]).collect()
+}
+
 /// Which header buttons and inputs are on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderActions {
@@ -267,5 +286,31 @@ mod tests {
         assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
         assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    }
+
+    #[test]
+    fn only_passive_files_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, "x").unwrap();
+            p
+        };
+        let args =
+            |p: &std::path::Path| open_args(p).iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let plan = file("plan.md");
+        assert_eq!(args(&plan), ["-t".to_string(), plan.display().to_string()]);
+        let pdf = file("brief.PDF");
+        assert_eq!(args(&pdf), [pdf.display().to_string()]);
+        for bad in ["notes.command", "run.terminal", "tool", "page.html", "brief.pdf.command"] {
+            let p = file(bad);
+            assert_eq!(args(&p), ["-R".to_string(), p.display().to_string()], "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.pdf");
+            std::os::unix::fs::symlink(&pdf, &link).unwrap();
+            assert_eq!(args(&link)[0], "-R");
+        }
     }
 }

@@ -98,6 +98,17 @@ struct RunInfo {
     model: String,
     /// A Score run that already retried once after a reply that did not match the schema.
     retry: bool,
+    /// The person's message (text, model) behind this run, so it can be sent again once if the
+    /// CLI lost the conversation it was meant to continue.
+    person: Option<(String, Option<String>)>,
+}
+
+/// What the CLI prints when `--resume` names a conversation it does not have.
+const LOST_SESSION: &str = "No conversation found";
+
+/// A resumed run that failed because the CLI no longer has that conversation.
+fn lost_session(info: &RunInfo, status: RunStatus, text: &str) -> bool {
+    matches!(info.session, SessionMode::Resume(_)) && status == RunStatus::Failed && text.contains(LOST_SESSION)
 }
 
 struct LiveRun {
@@ -156,7 +167,35 @@ impl Engine {
             inner: Mutex::new(Inner::default()),
         });
         engine.commit(Path::new(".gitignore"), "Ignore run folders");
+        if let Err(e) = engine.mark_unsent() {
+            engine.notice(format!("Could not check for messages that were never sent: {e}"));
+        }
         Ok(engine)
+    }
+
+    /// Queued messages live in memory. A "waiting" note with no "sending" note after it means the
+    /// app closed first: say so in the thread, so the person knows to send it again.
+    fn mark_unsent(&self) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        for p in self.studio.list_projects()? {
+            for stage in StageKind::ALL {
+                let mut waiting: Vec<String> = Vec::new();
+                for e in self.studio.read_thread(&p.slug, stage)? {
+                    let ThreadEntry::System { text, .. } = e else { continue };
+                    if let Some(agent) = notes::waiting_agent(&text) {
+                        waiting.push(agent.to_string());
+                    } else if let Some(agent) = notes::resolved_agent(&text)
+                        && let Some(i) = waiting.iter().position(|a| a == agent)
+                    {
+                        waiting.remove(i);
+                    }
+                }
+                for agent in waiting {
+                    self.append(&p.slug, stage, ThreadEntry::System { ts: Utc::now(), text: notes::not_sent(&agent) })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn create_project(&self, cfg: ProjectConfig) -> Result<(), EngineError> {
@@ -226,7 +265,9 @@ impl Engine {
 
         if self.agent_busy(project, stage, &agent) {
             let key = (project.to_string(), stage, agent);
+            let note = notes::waiting(&key.2);
             lock(&self.inner).queues.entry(key).or_default().push_back(Queued { text: agent_text, model: msg.model });
+            self.append(project, stage, ThreadEntry::System { ts: Utc::now(), text: note })?;
             return Ok(());
         }
         self.start_person_run(project, stage, &agent, agent_text, msg.model)
@@ -376,6 +417,7 @@ impl Engine {
             RunPurpose::Chat
         };
         let message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        let model_choice = model.clone();
         let info = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
@@ -385,6 +427,7 @@ impl Engine {
             purpose,
             session,
             retry: false,
+            person: Some((text, model_choice)),
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
@@ -491,6 +534,12 @@ impl Engine {
         };
         let path = Path::new("projects").join(&info.project);
         self.commit(&path, &format!("Run {} {word} ({})", info.agent, info.project));
+        if lost_session(&info, status, &text)
+            && let Some((text, model)) = info.person.clone()
+            && let Err(e) = self.start_person_run(&info.project, info.stage, &info.agent, text, model)
+        {
+            self.notice(format!("Could not send the message to {} again: {e}", info.agent));
+        }
         if let Err(e) = self.start_queued(&info.project, info.stage, &info.agent) {
             self.notice(format!("Could not start the next message for {}: {e}", info.agent));
         }
@@ -525,6 +574,23 @@ impl Engine {
                 self.studio.write_stage(&info.project, info.stage, &state)?;
             }
         }
+        // A conversation the CLI no longer has can never be resumed: forget it, so the next run starts fresh.
+        if lost_session(info, status, text)
+            && let SessionMode::Resume(id) = &info.session
+        {
+            let mut state = self.studio.read_stage(&info.project, info.stage)?;
+            if state.sessions.get(&info.agent) == Some(id) {
+                state.sessions.remove(&info.agent);
+                self.studio.write_stage(&info.project, info.stage, &state)?;
+            }
+            let next = if info.person.is_some() {
+                "Sending the message again in a new conversation."
+            } else {
+                "The next message starts a new conversation."
+            };
+            let text = format!("Could not continue the earlier conversation with {}. {next}", info.agent);
+            self.append(&info.project, info.stage, ThreadEntry::System { ts: Utc::now(), text })?;
+        }
         match &info.purpose {
             RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref()),
             RunPurpose::Research { feature } => discuss::after_research(self, info, feature, status, text),
@@ -539,7 +605,10 @@ impl Engine {
         let key = (project.to_string(), stage, agent.to_string());
         let next = lock(&self.inner).queues.get_mut(&key).and_then(VecDeque::pop_front);
         match next {
-            Some(q) => self.start_person_run(project, stage, agent, q.text, q.model),
+            Some(q) => {
+                self.append(project, stage, ThreadEntry::System { ts: Utc::now(), text: notes::sending(agent) })?;
+                self.start_person_run(project, stage, agent, q.text, q.model)
+            }
             None => Ok(()),
         }
     }
@@ -624,5 +693,33 @@ fn route(text: &str, agents: &[AgentRef], lead: &str) -> Result<(String, String)
     match agents.iter().filter(|a| a.agent.starts_with(name)).collect::<Vec<_>>().as_slice() {
         [a] if !name.is_empty() => Ok((a.agent.clone(), body)),
         _ => Err(EngineError::UnknownAgent(name.to_string())),
+    }
+}
+
+/// Thread notes for messages that wait for a busy agent. They are the only record of the
+/// in-memory queue that survives the app closing, so their wording is parsed back.
+mod notes {
+    const WAITING: (&str, &str) = ("Waiting for ", " to finish. This message is sent after that.");
+    const SENDING: (&str, &str) = ("Sending the waiting message to ", ".");
+    const NOT_SENT: (&str, &str) = ("Not sent to ", ": the app closed before it was free. Send the message again.");
+
+    pub fn waiting(agent: &str) -> String {
+        format!("{}{agent}{}", WAITING.0, WAITING.1)
+    }
+    pub fn sending(agent: &str) -> String {
+        format!("{}{agent}{}", SENDING.0, SENDING.1)
+    }
+    pub fn not_sent(agent: &str) -> String {
+        format!("{}{agent}{}", NOT_SENT.0, NOT_SENT.1)
+    }
+    fn agent_in<'a>(text: &'a str, (pre, post): (&str, &str)) -> Option<&'a str> {
+        text.strip_prefix(pre)?.strip_suffix(post)
+    }
+    pub fn waiting_agent(text: &str) -> Option<&str> {
+        agent_in(text, WAITING)
+    }
+    /// The agent of a "sending" or "not sent" note: either ends one wait.
+    pub fn resolved_agent(text: &str) -> Option<&str> {
+        agent_in(text, SENDING).or_else(|| agent_in(text, NOT_SENT))
     }
 }

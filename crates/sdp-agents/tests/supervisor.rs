@@ -94,6 +94,15 @@ async fn missing_binary_yields_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn error_result_carries_the_stderr_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let b = fake(&[("FAKE_FIXTURE", "no-session.jsonl")]);
+    let ev = collect(Supervisor::new(1).start(b, spec(d.path(), "r1", Duration::from_secs(5)))).await;
+    let Some(AgentEvent::Error(e)) = ev.last() else { panic!("{ev:?}") };
+    assert!(e.starts_with("error_during_execution") && e.contains("No conversation found with session ID"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nonzero_exit_includes_stderr_tail() {
     let d = tempfile::tempdir().unwrap();
     let b = fake(&[("FAKE_FIXTURE", "empty.jsonl"), ("FAKE_EXIT", "1"), ("FAKE_STDERR", "Not logged in")]);
