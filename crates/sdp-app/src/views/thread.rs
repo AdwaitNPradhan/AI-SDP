@@ -1,6 +1,6 @@
 //! The stage thread: person messages, streaming run cards, the score card and system notes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
@@ -10,7 +10,10 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
-use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
+use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
+use sdp_core::WebAnswer;
+
+use super::question_cards::{QuestionCards, QuestionCardsEvent};
 
 use crate::state::is_image;
 use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
@@ -27,10 +30,21 @@ pub struct ThreadView {
     research: (usize, usize),
     /// The shown project and stage; attachment paths are relative to its folder.
     place: Option<(String, StageKind)>,
+    /// The open questions of the latest review; drawn under the latest score card only.
+    cards: Entity<QuestionCards>,
+    /// The run id of the latest score card that holds a valid review.
+    latest_score: Option<String>,
+    _subs: Vec<Subscription>,
 }
 
 impl ThreadView {
     pub fn new(engine: Arc<Engine>, cx: &mut Context<Self>) -> ThreadView {
+        let cards = cx.new(|_| QuestionCards::new(engine.clone()));
+        let sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
+            if let QuestionCardsEvent::Resized = ev {
+                this.remeasure_latest_score(cx);
+            }
+        });
         ThreadView {
             engine,
             items: vec![],
@@ -40,6 +54,51 @@ impl ThreadView {
             score_bar: 80,
             research: (0, 0),
             place: None,
+            cards,
+            latest_score: None,
+            _subs: vec![sub],
+        }
+    }
+
+    pub fn cards(&self) -> Entity<QuestionCards> {
+        self.cards.clone()
+    }
+
+    /// The open questions and web answers of the shown stage, for the cards.
+    pub fn set_questions(
+        &mut self,
+        questions: Vec<Question>,
+        web: BTreeMap<String, WebAnswer>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.place.clone();
+        self.cards.update(cx, |c, cx| c.set_data(place, questions, web, enabled, cx));
+    }
+
+    fn find_latest_score(&self) -> Option<String> {
+        let scored = |item: &ThreadItem| match item {
+            ThreadItem::Run(r) if r.purpose == RunPurpose::Score && valid_review(r).is_some() => Some(r.run_id.clone()),
+            _ => None,
+        };
+        self.items.iter().rev().find_map(scored)
+    }
+
+    /// The cards move to the newest score card: both rows change height.
+    fn update_latest_score(&mut self, cx: &mut Context<Self>) {
+        let latest = self.find_latest_score();
+        if latest != self.latest_score {
+            let before = std::mem::replace(&mut self.latest_score, latest);
+            if let Some(i) = before.and_then(|id| self.index_of(&id)) {
+                self.remeasure(i, cx);
+            }
+            self.remeasure_latest_score(cx);
+        }
+    }
+
+    fn remeasure_latest_score(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.latest_score.clone().and_then(|id| self.index_of(&id)) {
+            self.remeasure(i, cx);
         }
     }
 
@@ -49,6 +108,7 @@ impl ThreadView {
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
+        self.latest_score = self.find_latest_score();
         let n = self.items.len();
         self.scroller.update(cx, |s, cx| s.reset(n, cx));
         cx.notify();
@@ -90,6 +150,7 @@ impl ThreadView {
                         r.structured = structured;
                     }
                     self.remeasure(i, cx);
+                    self.update_latest_score(cx);
                 }
             }
         }
@@ -187,13 +248,23 @@ impl ThreadView {
             ThreadItem::System { text, .. } => {
                 h_flex().justify_center().child(div().text_xs().text_color(t.mute).child(text.clone()))
             }
-            ThreadItem::Run(run) => h_flex().child(self.render_card(run, me, t)),
+            ThreadItem::Run(run) => {
+                let latest = self.latest_score.as_deref() == Some(run.run_id.as_str());
+                let cards = (latest && !self.cards.read(cx).is_empty()).then(|| self.cards.clone());
+                h_flex().child(self.render_card(run, cards, me, t))
+            }
         };
         // One centred reading column, at most 760 px wide.
         h_flex().justify_center().px_6().py_2().child(row.w_full().max_w(px(760.))).into_any_element()
     }
 
-    fn render_card(&self, run: &RunView, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
+    fn render_card(
+        &self,
+        run: &RunView,
+        cards: Option<Entity<QuestionCards>>,
+        me: &WeakEntity<ThreadView>,
+        t: Tokens,
+    ) -> Div {
         let live = self.live.get(&run.run_id).cloned().unwrap_or_default();
         let status = match &run.state {
             RunState::Ended(s) => CardStatus::from_ended(*s, &run.text),
@@ -229,7 +300,8 @@ impl ThreadView {
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
             CardStatus::Done if run.purpose == RunPurpose::Score => match valid_review(run) {
-                Some(review) => self.render_score(&review, t).into_any_element(),
+                // The cards show the open questions, so the plain list stays only on earlier cards.
+                Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
                 None => markdown(run).into_any_element(),
             },
             _ => markdown(run).into_any_element(),
@@ -260,12 +332,10 @@ impl ThreadView {
                 .when(open, |d| d.child(div().text_xs().text_color(t.mute).child(live.tool_names.join(", "))))
         });
 
-        v_flex().w_full().gap_2().child(header)
-            .children(tools)
-            .child(body)
+        v_flex().w_full().gap_2().child(header).children(tools).child(body).children(cards)
     }
 
-    fn render_score(&self, review: &PlanReview, t: Tokens) -> Div {
+    fn render_score(&self, review: &PlanReview, list_questions: bool, t: Tokens) -> Div {
         let total = review.total();
         let total_color = if total >= self.score_bar { t.accent } else { t.warn };
         let mut rows = v_flex().gap_1();
@@ -310,7 +380,7 @@ impl ThreadView {
             )
             .child(div().text_sm().child(review.summary.clone()))
             .child(rows)
-            .when(!review.questions.is_empty(), |d| {
+            .when(list_questions && !review.questions.is_empty(), |d| {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
                     .children(review.questions.iter().map(|q| div().text_sm().child(format!("• {}", q.text))))
             })
@@ -416,6 +486,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.read_with(cx, |v, _| {
+            assert_eq!(v.latest_score.as_deref(), Some("r1"), "the question cards go under this card");
             assert_eq!(v.items.len(), 2);
             assert!(matches!(&v.items[1], ThreadItem::Run(r) if r.structured.is_some()));
             assert!(

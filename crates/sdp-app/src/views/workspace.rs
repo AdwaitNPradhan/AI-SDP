@@ -12,6 +12,7 @@ use sdp_core::{StageKind, ThreadEntry};
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
+use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::thread::ThreadView;
@@ -63,6 +64,13 @@ impl Workspace {
             this.notice = Some(text.clone());
             cx.notify();
         });
+        let cards = thread.read(cx).cards();
+        let cards_sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
+            if let QuestionCardsEvent::Notice(text) = ev {
+                this.notice = Some(text.clone());
+                cx.notify();
+            }
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut ws = Workspace {
@@ -81,7 +89,7 @@ impl Workspace {
             }),
             push_status: None,
             focus,
-            _subs: vec![sub],
+            _subs: vec![sub, cards_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -99,14 +107,17 @@ impl Workspace {
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
                 let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
                 let items = with_thread.then(|| view.thread.clone());
+                let enabled = header_actions(&view.state, view.next_state.as_ref(), 0).composer;
+                let open = view.review.iter().flat_map(|r| &r.questions).filter(|q| !view.answered.contains(&q.id));
+                let (questions, web) = (open.cloned().collect(), view.web_answers.clone());
                 self.thread.update(cx, |th, cx| {
                     th.set_place(slug.clone(), stage);
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
                     th.set_context(bar, (researched.min(features), features), cx);
+                    th.set_questions(questions, web, enabled, cx);
                 });
-                let enabled = header_actions(&view.state, view.next_state.as_ref(), 0).composer;
                 self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
                 self.view = Some(view);
             }
@@ -386,6 +397,42 @@ mod tests {
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
         cx.dispatch_action(super::ToggleRightPanel);
         ws.read_with(cx, |ws, _| assert!(ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn question_cards_show_only_open_questions(cx: &mut TestAppContext) {
+        use sdp_core::{CriterionScore, FeatureBrief, PlanReview, Question, RUBRIC};
+        let (te, ws, cx) = with_project(cx);
+        let question = |id: &str| Question {
+            id: id.into(),
+            text: format!("Question {id}?"),
+            criterion: "goal".into(),
+            gain: 3,
+            options: vec!["Yes".into(), "No".into()],
+            web: false,
+        };
+        let review = PlanReview {
+            summary: "A CRM.".into(),
+            criteria: RUBRIC
+                .iter()
+                .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 60, reason: "thin".into() })
+                .collect(),
+            questions: vec![question("r1-q1"), question("r1-q2")],
+            features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
+        };
+        let stage = te.dir.path().join("studio/projects/acme-crm/stages").join(StageKind::Discuss.dir_name());
+        std::fs::create_dir_all(stage.join("artifacts")).unwrap();
+        std::fs::create_dir_all(stage.join("inputs")).unwrap();
+        std::fs::write(stage.join("artifacts/plan-review.json"), serde_json::to_vec(&review).unwrap()).unwrap();
+        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n").unwrap();
+        let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
+        let update = sdp_agents::EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| assert_eq!(ws.thread.read(cx).cards().read(cx).open_ids(), ["r1-q2"]));
+        // Another stage has no question cards.
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
     }
 
     #[gpui_kit::test]
