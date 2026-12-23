@@ -59,20 +59,20 @@ impl Render for SetupView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Tokens::get(cx);
         let shown = self.studio.as_ref().map_or("No folder chosen".to_string(), |p| p.display().to_string());
-        v_flex().size_full().items_center().justify_center().bg(t.bg).text_color(t.text).child(
+        v_flex().size_full().items_center().justify_center().bg(t.bg).text_color(t.ink).child(
             v_flex()
                 .w(px(520.))
                 .gap_4()
                 .p_6()
                 .rounded_lg()
                 .border_1()
-                .border_color(t.border)
-                .bg(t.panel)
+                .border_color(t.line)
+                .bg(t.side)
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Welcome to AI-SDP"))
                 .child(
                     div()
                         .text_sm()
-                        .text_color(t.muted)
+                        .text_color(t.mute)
                         .child("Choose a folder for your projects. AI-SDP keeps plans and chats there, in git."),
                 )
                 .child(div().id("studio-path").text_sm().child(shown))

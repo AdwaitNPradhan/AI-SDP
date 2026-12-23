@@ -10,6 +10,8 @@ use serde_json::Value;
 pub enum RunPurpose {
     Score,
     Research { feature: String },
+    /// Web research for one question of the critic.
+    QuestionResearch { question_id: String },
     Chat,
 }
 

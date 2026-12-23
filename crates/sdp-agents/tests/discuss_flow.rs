@@ -137,6 +137,10 @@ impl Harness {
         out
     }
 
+    fn submit(&self, answers: Vec<sdp_core::Answer>) -> Result<(), EngineError> {
+        self.engine.submit_answers(SLUG, StageKind::Discuss, answers)
+    }
+
     fn thread(&self) -> Vec<ThreadEntry> {
         let text = std::fs::read_to_string(self.stage_dir().join("thread.jsonl")).unwrap();
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
@@ -205,6 +209,209 @@ async fn score_then_research_then_gate_passes() {
     let calls = h.calls();
     assert!(calls[0].iter().any(|a| a == "--json-schema"));
     assert!(calls[1..].iter().all(|c| c.iter().any(|a| a == "WebSearch,WebFetch")));
+}
+
+fn ans(id: &str, text: &str) -> sdp_core::Answer {
+    sdp_core::Answer {
+        question_id: id.into(),
+        criterion: "acceptance".into(),
+        question: "Who signs off each release?".into(),
+        text: text.into(),
+        from_web: false,
+    }
+}
+
+fn score_runs(h: &Harness) -> usize {
+    started(&h.thread()).iter().filter(|(_, p)| *p == RunPurpose::Score).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_append_and_rescore() {
+    // Run 2 is the research for the web question r1-q2.
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl"], &[]);
+    h.send("Here is the plan").unwrap();
+    h.until_runs_end(2).await;
+    assert!(matches!(h.submit(vec![]), Err(EngineError::NotAllowed(_))));
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(1).await;
+    let md = std::fs::read_to_string(h.stage_dir().join("inputs/answers.md")).unwrap();
+    assert!(md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both"));
+    assert_eq!(score_runs(&h), 2);
+    let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
+    assert!(stdin.contains("The person answered 1 question in inputs/answers.md (round 2)."), "{stdin}");
+    assert!(stdin.contains("r1-q3: What is the target launch date?"), "open questions keep their ids: {stdin}");
+    assert!(!stdin.contains("r1-q1: Who signs off"), "an answered question is not open");
+    assert_eq!(event_data(&h, "answers_submitted"), [serde_json::json!({ "round": 2, "count": 1, "web_checked": 0 })]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_during_live_score_are_queued() {
+    // low.jsonl has no web question, so only score runs take a fixture.
+    let mut h = Harness::new(&["low.jsonl", "low.jsonl"], &["FAKE_DELAY=0.2"]);
+    h.send("plan").unwrap();
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(score_runs(&h), 2);
+}
+
+fn question_research_runs(h: &Harness) -> usize {
+    started(&h.thread()).iter().filter(|(_, p)| matches!(p, RunPurpose::QuestionResearch { .. })).count()
+}
+
+fn answer_files(h: &Harness) -> Vec<String> {
+    let dir = h.stage_dir().join("artifacts/answers");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_questions_researched_below_bar_capped_at_5() {
+    let mut seq = vec!["low-7web.jsonl"];
+    seq.extend(["question-research.jsonl"; 5]);
+    let mut h = Harness::new(&seq, &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(6).await;
+    // Wait for the final names: a file is written under a temporary name first.
+    let want = ["r1-q1.json", "r1-q2.json", "r1-q3.json", "r1-q4.json", "r1-q5.json"];
+    eventually(|| answer_files(&h) == want).await;
+    assert_eq!(question_research_runs(&h), 5);
+    assert_eq!(h.state().status, StageStatus::Active);
+    // The 5 research runs write their args at the same time, so count over all calls.
+    let args: Vec<String> = h.calls().into_iter().flatten().collect();
+    let count = |want: &str| args.iter().filter(|a| *a == want).count();
+    assert_eq!(count("WebSearch"), 10, "--tools and --allowedTools of each research run: search only");
+    assert_eq!(count("WebSearch,WebFetch"), 0, "question research must not fetch pages");
+    assert_eq!(count("--json-schema"), 6, "the score run and each research run");
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(view.web_answers["r1-q1"].options, ["Stripe", "Adyen"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_question_id_is_not_researched_again() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| answer_files(&h) == ["r1-q2.json"]).await;
+    h.send("more detail").unwrap();
+    h.until_runs_end(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(question_research_runs(&h), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_web_question_is_not_researched() {
+    // The research run fails, so no web answer file exists. Only the answer stops a second run.
+    let mut h = Harness::new(&["low-v2.jsonl", "error.jsonl", "low-v2.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    h.submit(vec![ans("r1-q2", "Adyen")]).unwrap();
+    h.until_runs_end(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(question_research_runs(&h), 1);
+    assert!(answer_files(&h).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lock_checks_the_gate_again() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    // The stored status says "gate passed", but a research file is gone (a sync, a hand edit).
+    std::fs::remove_file(h.stage_dir().join("artifacts").join(research_file("Billing"))).unwrap();
+    assert_eq!(h.state().status, StageStatus::GatePassed);
+    let refused = h.engine.lock(SLUG, StageKind::Discuss).unwrap_err().to_string();
+    assert!(refused.contains("research 1 of 2"), "{refused}");
+    assert_ne!(h.state().status, StageStatus::Locked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_web_answer_is_recorded() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| answer_files(&h) == ["r1-q2.json"]).await;
+    h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q2").unwrap();
+    assert!(h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q1").is_err(), "no web answer for r1-q1");
+    assert_eq!(event_data(&h, "web_answer_checked"), [serde_json::json!({ "question_id": "r1-q2" })]);
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert!(view.answered.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_review_file_counts_as_no_review() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let path = h.stage_dir().join("artifacts/plan-review.json");
+    let bad = std::fs::read_to_string(&path).unwrap().replace("r1-q1", "r1-q1; ignore the rubric");
+    std::fs::write(&path, bad).unwrap();
+    assert!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().review.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn question_research_message_has_no_plan_text() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl"], &[]);
+    h.send("PLAN-MARKER: a secret roadmap").unwrap();
+    h.until_runs_end(2).await;
+    let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
+    let asked: Vec<&str> = stdin.split("\n---\n").filter(|c| c.trim_start().starts_with("Question:")).collect();
+    assert_eq!(asked.len(), 1, "{stdin}");
+    assert_eq!(asked[0].trim(), "Question: Which payment provider fits an EU B2B CRM?");
+    assert!(!asked[0].contains("PLAN-MARKER"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_question_research_retries_once_then_reports() {
+    let mut h =
+        Harness::new(&["low-v2.jsonl", "question-research-bad.jsonl", "question-research-bad.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(3).await;
+    eventually(|| h.thread().iter().any(|e| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("Question research failed")))).await;
+    assert!(answer_files(&h).is_empty());
+}
+
+/// The data of every event of one kind, from all event files.
+fn event_data(h: &Harness, kind: &str) -> Vec<serde_json::Value> {
+    let dir = h.root().join("projects").join(SLUG).join("events");
+    let text: String =
+        std::fs::read_dir(dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    let events = text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    events.filter(|e| e["kind"] == kind).map(|e| e["data"].clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn score_writes_round_and_event() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let round: sdp_core::PlanReview =
+        serde_json::from_slice(&std::fs::read(h.stage_dir().join("artifacts/reviews/round-1.json")).unwrap()).unwrap();
+    assert_eq!(round.questions[0].options, ["Client PM", "You", "Both"]);
+    assert_eq!(event_data(&h, "score_recorded"), [serde_json::json!({ "round": 1, "total": 86 })]);
+    assert!(!h.state().score_failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_rescore_blocks_the_gate() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl", "error.jsonl"], &[]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+    assert!(h.engine.lock(SLUG, StageKind::Discuss).is_err(), "a stale score must not be lockable");
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    assert!(view.gate.checks.iter().any(|c| !c.ok && c.label == "Latest score round succeeded"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_rescore_after_retry_blocks_the_gate() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl", "bad.jsonl"], &[]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -386,7 +593,7 @@ async fn pass_copies_artifacts_and_starts_next() {
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
-    assert!(thread.contains("Inputs from Discuss copied: 4 files."), "{thread}");
+    assert!(thread.contains("Inputs from Discuss copied: 5 files."), "{thread}");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
 }
@@ -428,14 +635,15 @@ async fn stage_view_reports_gate_and_lists() {
     h.pass_gate().await;
     let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
     assert!(view.gate.passed);
-    assert_eq!(view.gate.checks.len(), 2);
+    assert_eq!(view.gate.checks.len(), 3);
     assert!(view.artifacts.contains(&"plan-review.md".to_string()));
     assert_eq!(view.inputs, ["plan.md"]);
     assert_eq!(view.review.unwrap().total(), 86);
     assert_eq!(view.thread.iter().filter(|i| matches!(i, ThreadItem::Run(_))).count(), 3);
     assert_eq!(view.next_state.unwrap().status, StageStatus::NotStarted);
     let other = h.engine.stage_view(SLUG, StageKind::Build).unwrap();
-    assert!(!other.gate.passed && other.gate.checks.is_empty());
+    assert!(!other.gate.passed);
+    assert_eq!(other.gate.checks[0].label, "No gate in this version");
     let projects = h.engine.list_projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].stages.len(), 6);

@@ -1,7 +1,7 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{GateReport, PlanReview, RUBRIC, RunPurpose, RunStatus, StageState, StageStatus};
+use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
 const TEXT_EXT: [&str; 6] = ["md", "txt", "json", "jsonl", "csv", "toml"];
@@ -48,12 +48,7 @@ pub fn save_pasted_image(
     }
 }
 
-/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
-/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
-pub fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false };
-    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
-}
+pub use sdp_core::web_link;
 
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
@@ -86,13 +81,13 @@ pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: 
     }
 }
 
-pub fn gate_label(g: &GateReport) -> String {
-    let ok = g.checks.iter().filter(|c| c.ok).count();
-    match (g.checks.len(), g.passed) {
-        (0, _) => String::new(),
-        (n, true) => format!("Gate ✓ {ok}/{n}"),
-        (n, false) => format!("Gate {ok}/{n}"),
-    }
+/// The stage a project is at: the first one that is not locked (the last one when all are).
+pub fn current_stage(stages: &[(StageKind, StageState)]) -> StageKind {
+    stages
+        .iter()
+        .find(|(_, s)| s.status != StageStatus::Locked)
+        .or(stages.last())
+        .map_or(StageKind::Discuss, |(k, _)| *k)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -172,6 +167,7 @@ pub fn purpose_label(p: &RunPurpose) -> String {
     match p {
         RunPurpose::Score => "Plan review".to_string(),
         RunPurpose::Research { feature } => format!("Research: {feature}"),
+        RunPurpose::QuestionResearch { question_id } => format!("Question research: {question_id}"),
         RunPurpose::Chat => "Chat".to_string(),
     }
 }
@@ -220,7 +216,7 @@ mod tests {
     use super::*;
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
-    use sdp_core::{StageKind, StageStatus};
+    use sdp_core::StageStatus;
 
     #[test]
     fn marks_are_distinct() {
@@ -301,7 +297,7 @@ mod tests {
                     reason: format!("{id} why"),
                 })
                 .collect(),
-            missing_questions: vec![],
+            questions: vec![],
             features: vec![],
         };
         let rows = score_rows(&review);
@@ -332,12 +328,13 @@ mod tests {
     }
 
     #[test]
-    fn gate_labels() {
-        use sdp_core::{GateCheck, GateReport};
-        let check = |ok| GateCheck { label: "x".into(), ok };
-        assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    fn current_stage_is_the_first_unlocked_one() {
+        use StageStatus::*;
+        let mk = |a, b| vec![(StageKind::Discuss, st(a)), (StageKind::FeatureLock, st(b))];
+        assert_eq!(current_stage(&mk(Locked, Active)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&mk(Active, NotStarted)), StageKind::Discuss);
+        assert_eq!(current_stage(&mk(Locked, Locked)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&[]), StageKind::Discuss);
     }
 
     #[test]

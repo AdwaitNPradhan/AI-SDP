@@ -71,8 +71,67 @@ pub fn seed(engine: &Engine) {
         }
         i += if i % 4 == 1 { 2 } else { 1 };
     }
-    let path = engine.stage_dir(&slug, StageKind::Discuss).join("thread.jsonl");
+    let stage = engine.stage_dir(&slug, StageKind::Discuss);
+    if std::env::var_os("SDP_SEED_REVIEW").is_some() {
+        lines.push_str(&seed_review(&stage));
+    }
+    let path = stage.join("thread.jsonl");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("thread file");
     std::io::Write::write_all(&mut f, lines.as_bytes()).expect("write seed");
     eprintln!("dev-seed: {slug} has {n} thread entries");
+}
+
+/// `SDP_SEED_REVIEW=1`: the thread ends with a plan review that has 3 open questions, 1 of them
+/// with a web answer, so the question cards can be looked at without a real run.
+fn seed_review(stage: &std::path::Path) -> String {
+    use sdp_core::{CriterionScore, FeatureBrief, PlanReview, Question, RUBRIC, Source, WebAnswer};
+    let q = |n: u8, text: &str, criterion: &str, gain: u8, options: &[&str], web: bool| Question {
+        id: format!("r1-q{n}"),
+        text: text.into(),
+        criterion: criterion.into(),
+        gain,
+        options: options.iter().map(|o| o.to_string()).collect(),
+        web,
+    };
+    let review = PlanReview {
+        summary: "A CRM for a small B2B sales team. The scope is clear; sign-off and dates are open.".into(),
+        criteria: RUBRIC
+            .iter()
+            .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 72, reason: "Mostly covered.".into() })
+            .collect(),
+        questions: vec![
+            q(1, "Who signs off each release?", "acceptance", 5, &["Client PM", "You", "Both"], false),
+            q(2, "Which payment provider fits an EU B2B CRM?", "integrations", 3, &["Stripe", "Adyen"], true),
+            q(3, "What is the target launch date?", "constraints", 4, &[], false),
+        ],
+        features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
+    };
+    let web = WebAnswer {
+        answer: "Stripe covers cards, SEPA Direct Debit and invoices in 1 account.".into(),
+        options: vec!["Stripe".into(), "Adyen".into()],
+        sources: vec![Source { title: "SEPA Direct Debit".into(), url: "https://stripe.com/payments/sepa-debit".into() }],
+    };
+    let artifacts = stage.join("artifacts");
+    std::fs::create_dir_all(artifacts.join("answers")).expect("artifacts folder");
+    std::fs::write(artifacts.join("plan-review.json"), serde_json::to_vec_pretty(&review).expect("review"))
+        .expect("write review");
+    std::fs::write(artifacts.join("answers/r1-q2.json"), serde_json::to_vec_pretty(&web).expect("answer"))
+        .expect("write web answer");
+    let ts = Utc::now();
+    let entries = [
+        ThreadEntry::RunStarted {
+            ts,
+            run_id: "seed-score".into(),
+            agent: "specialized-master-plan-architect".into(),
+            purpose: RunPurpose::Score,
+        },
+        ThreadEntry::RunEnded {
+            ts,
+            run_id: "seed-score".into(),
+            status: RunStatus::Done,
+            text: String::new(),
+            structured: Some(serde_json::to_value(&review).expect("review")),
+        },
+    ];
+    entries.iter().map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()
 }

@@ -206,7 +206,16 @@ impl Studio {
     }
 
     pub fn read_artifact(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let path = self.stage_dir(slug, stage).join("artifacts").join(safe_rel(rel)?);
+        self.read_under(slug, stage, "artifacts", rel)
+    }
+
+    /// A file under `inputs/` at a relative path; None when it does not exist.
+    pub fn read_input(&self, slug: &str, stage: StageKind, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        self.read_under(slug, stage, "inputs", rel)
+    }
+
+    fn read_under(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let path = self.stage_dir(slug, stage).join(sub).join(safe_rel(rel)?);
         self.checked(slug, &path)?;
         match fs::read(path) {
             Ok(b) => Ok(Some(b)),

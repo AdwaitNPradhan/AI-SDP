@@ -3,7 +3,7 @@
 
 mod discuss;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -79,9 +79,42 @@ pub struct StageView {
     pub gate: GateReport,
     pub thread: Vec<ThreadItem>,
     pub review: Option<PlanReview>,
+    /// Suggested answers from question research, by question id (Discuss only).
+    pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
+    /// The question ids that `inputs/answers.md` answers (Discuss only).
+    pub answered: BTreeSet<String>,
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
+}
+
+/// Owned copies of what `sdp_core::FlowInput` borrows.
+pub(crate) struct FlowData {
+    pub cfg: ProjectConfig,
+    pub stages: BTreeMap<StageKind, StageState>,
+    pub review: Option<PlanReview>,
+    pub researched: usize,
+    pub estimate: Option<sdp_core::Estimate>,
+    pub answered: BTreeSet<String>,
+    pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
+    pub runs: Vec<sdp_core::RunBrief>,
+    pub limit: Option<sdp_core::LimitStatus>,
+}
+
+impl FlowData {
+    pub fn input(&self) -> sdp_core::FlowInput<'_> {
+        sdp_core::FlowInput {
+            cfg: &self.cfg,
+            stages: &self.stages,
+            review: self.review.as_ref(),
+            researched: self.researched,
+            estimate: self.estimate.as_ref(),
+            answered: &self.answered,
+            web_answers: &self.web_answers,
+            runs: &self.runs,
+            limit: self.limit.as_ref(),
+        }
+    }
 }
 
 const NO_CTX: MachineCtx = MachineCtx { feature_lock_locked: false };
@@ -217,6 +250,39 @@ impl Engine {
         Ok(())
     }
 
+    /// The person accepted a suggested answer from question research. Only a question that has a
+    /// web answer counts.
+    pub fn mark_web_checked(&self, project: &str, stage: StageKind, question_id: &str) -> Result<(), EngineError> {
+        if !discuss::web_answers(self, project, stage)?.contains_key(question_id) {
+            return Err(EngineError::NotAllowed(format!("No web answer for question {question_id}.")));
+        }
+        self.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": question_id }));
+        Ok(())
+    }
+
+    /// Saves the answers to `inputs/answers.md`, then asks the critic to score the plan again.
+    /// The re-score goes the normal message way, so it waits when the critic is busy.
+    pub fn submit_answers(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        answers: Vec<sdp_core::Answer>,
+    ) -> Result<(), EngineError> {
+        let answers: Vec<_> = answers.into_iter().filter(|a| !a.text.trim().is_empty()).collect();
+        if answers.is_empty() {
+            return Err(EngineError::NotAllowed("Answer at least 1 question.".to_string()));
+        }
+        let message = {
+            let _io = lock(&self.io);
+            if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
+                let text = format!("{} is locked. Reopen it to send answers.", stage.label());
+                return Err(EngineError::NotAllowed(text));
+            }
+            discuss::save_answers(self, project, stage, &answers)?
+        };
+        self.send_message(project, stage, PersonMessage { text: message, attachments: vec![], model: None })
+    }
+
     pub fn send_message(
         self: &Arc<Self>,
         project: &str,
@@ -314,22 +380,44 @@ impl Engine {
         Ok(out)
     }
 
-    pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
+    /// Reads what the app rules (`sdp_core::flow`) need for one project.
+    pub(crate) fn flow_data(&self, project: &str) -> Result<FlowData, EngineError> {
         let cfg = self.studio.read_project(project)?;
+        let mut stages = BTreeMap::new();
+        for stage in StageKind::ALL {
+            stages.insert(stage, self.studio.read_stage(project, stage)?);
+        }
+        let review = discuss::read_review(self, project, StageKind::Discuss)?;
+        let researched = discuss::researched(self, project, StageKind::Discuss, review.as_ref())?;
+        Ok(FlowData {
+            cfg,
+            stages,
+            review,
+            researched,
+            estimate: None,
+            answered: discuss::answered(self, project, StageKind::Discuss)?,
+            web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
+            runs: vec![],
+            limit: None,
+        })
+    }
+
+    pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
         let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
-        let (review, gate) = if stage == StageKind::Discuss {
-            let review = discuss::read_review(self, project, stage)?;
-            let researched = discuss::researched(self, project, stage, review.as_ref())?;
-            let gate = sdp_core::discuss_gate(review.as_ref(), researched, cfg.score_bar);
-            (review, gate)
+        let flow = self.flow_data(project)?;
+        let gate = sdp_core::gate(stage, &flow.input());
+        let (review, web_answers, answered) = if stage == StageKind::Discuss {
+            (flow.review, flow.web_answers, flow.answered)
         } else {
-            (None, GateReport { passed: false, checks: vec![] })
+            (None, BTreeMap::new(), BTreeSet::new())
         };
         Ok(StageView {
             state: self.studio.read_stage(project, stage)?,
             gate,
             thread,
             review,
+            web_answers,
+            answered,
             inputs: self.studio.list_files(project, stage, "inputs")?,
             artifacts: self.studio.list_files(project, stage, "artifacts")?,
             next_state: stage.next().map(|n| self.studio.read_stage(project, n)).transpose()?,
@@ -350,6 +438,24 @@ impl Engine {
             }
         }
         let before = self.studio.read_stage(project, stage)?;
+        // The stored status can be older than the files (a sync, a hand edit): check the gate again.
+        if before.status == StageStatus::GatePassed {
+            let report = sdp_core::gate(stage, &self.flow_data(project)?.input());
+            if !report.passed {
+                let dropped = StageAction::GateResult { passed: false, score: before.score };
+                if let Ok(state) = apply(&before, dropped, &NO_CTX) {
+                    self.set_stage(project, stage, &state)?;
+                }
+                let missing: Vec<&str> = report
+                    .checks
+                    .iter()
+                    .filter(|c| !c.ok)
+                    .map(|c| if c.needs.is_empty() { c.label.as_str() } else { c.needs.as_str() })
+                    .collect();
+                let text = format!("The gate does not pass now. Needs: {}.", missing.join(", "));
+                return Err(EngineError::NotAllowed(text));
+            }
+        }
         let action = StageAction::Lock { by: self.author.clone(), at: Utc::now(), input_hashes };
         let after = apply(&before, action, &NO_CTX)?;
         self.set_stage(project, stage, &after)?;
@@ -460,7 +566,11 @@ impl Engine {
         } else {
             RunPurpose::Chat
         };
-        let message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        let mut message = format!("{text}{}", self.inputs_listing(project, stage)?);
+        if purpose == RunPurpose::Score {
+            let round = discuss::score_round(self, project, stage)?;
+            message.push_str(&format!("\n\nThis is score round {round}. New question ids start with r{round}-q."));
+        }
         let model_choice = model.clone();
         let info = RunInfo {
             run_id: new_run_id(),
@@ -488,6 +598,7 @@ impl Engine {
         let instructions = match info.purpose {
             RunPurpose::Score => discuss::score_instructions(),
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
+            RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
             RunPurpose::Chat => include_str!("../prompts/chat.md").to_string(),
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
@@ -499,7 +610,11 @@ impl Engine {
             cwd: cwd.unwrap_or_else(|| run_dir.clone()),
             policy,
             timeout: self.cfg.run_timeout,
-            json_schema: (info.purpose == RunPurpose::Score).then(sdp_core::plan_review_schema),
+            json_schema: match info.purpose {
+                RunPurpose::Score => Some(sdp_core::plan_review_schema()),
+                RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
+                RunPurpose::Research { .. } | RunPurpose::Chat => None,
+            },
             session: info.session.clone(),
             run_dir,
         };
@@ -638,6 +753,9 @@ impl Engine {
         match &info.purpose {
             RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref()),
             RunPurpose::Research { feature } => discuss::after_research(self, info, feature, status, text),
+            RunPurpose::QuestionResearch { question_id } => {
+                discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
+            }
             RunPurpose::Chat => Ok(()),
         }
     }

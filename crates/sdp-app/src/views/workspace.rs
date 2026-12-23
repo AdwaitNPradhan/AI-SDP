@@ -12,6 +12,7 @@ use sdp_core::{StageKind, ThreadEntry};
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
+use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::thread::ThreadView;
@@ -63,6 +64,13 @@ impl Workspace {
             this.notice = Some(text.clone());
             cx.notify();
         });
+        let cards = thread.read(cx).cards();
+        let cards_sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
+            if let QuestionCardsEvent::Notice(text) = ev {
+                this.notice = Some(text.clone());
+                cx.notify();
+            }
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut ws = Workspace {
@@ -74,14 +82,14 @@ impl Workspace {
             view: None,
             thread,
             composer,
-            show_right: true,
+            show_right: false,
             confirm: None,
             unlock_reason: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
             }),
             push_status: None,
             focus,
-            _subs: vec![sub],
+            _subs: vec![sub, cards_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -99,19 +107,36 @@ impl Workspace {
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
                 let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
                 let items = with_thread.then(|| view.thread.clone());
+                let enabled = header_actions(&view.state, view.next_state.as_ref(), 0).composer;
+                let open = view.review.iter().flat_map(|r| &r.questions).filter(|q| !view.answered.contains(&q.id));
+                let (questions, web) = (open.cloned().collect(), view.web_answers.clone());
                 self.thread.update(cx, |th, cx| {
                     th.set_place(slug.clone(), stage);
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
                     th.set_context(bar, (researched.min(features), features), cx);
+                    th.set_questions(questions, web, enabled, cx);
                 });
-                let enabled = header_actions(&view.state, view.next_state.as_ref(), 0).composer;
                 self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
                 self.view = Some(view);
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
+    }
+
+    pub fn right_panel_open(&self) -> bool {
+        self.show_right
+    }
+
+    pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
+        self.show_right = !self.show_right;
+        cx.notify();
+    }
+
+    /// What the header says about the gate of the shown stage.
+    pub fn gate_text(&self) -> Option<String> {
+        self.view.as_ref().filter(|v| !v.gate.checks.is_empty()).map(|v| super::parts::gate_text(&v.gate))
     }
 
     /// "Project · Stage" for the top bar.
@@ -269,7 +294,7 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .text_color(t.muted)
+                .text_color(t.mute)
                 .child("Click + Project to start.")
                 .into_any_element();
         };
@@ -302,12 +327,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
-                this.show_right = !this.show_right;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
             .bg(t.bg)
-            .text_color(t.text)
+            .text_color(t.ink)
             .child(
                 div()
                     .flex()
@@ -317,7 +339,7 @@ impl Render for Workspace {
                     .child(div().flex_1().min_w_0().child(main)),
             )
             .children(self.notice.clone().map(|n| {
-                div().px_3().py_1().border_t_1().border_color(t.border).text_xs().text_color(t.muted).child(n)
+                div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)
             }))
     }
 }
@@ -343,7 +365,7 @@ mod tests {
             assert_eq!(ws.selected, Some(("acme-crm".to_string(), StageKind::Discuss)));
             assert_eq!(ws.projects.len(), 1);
             assert_eq!(ws.projects[0].stages[0].1.status, StageStatus::Active);
-            assert_eq!(ws.view.as_ref().unwrap().gate.checks.len(), 2);
+            assert_eq!(ws.view.as_ref().unwrap().gate.checks.len(), 3);
         });
         let studio = te.dir.path().join("studio");
         let log =
@@ -374,7 +396,55 @@ mod tests {
         cx.dispatch_action(super::PrevStage);
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
         cx.dispatch_action(super::ToggleRightPanel);
-        ws.read_with(cx, |ws, _| assert!(!ws.show_right));
+        ws.read_with(cx, |ws, _| assert!(ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn question_cards_show_only_open_questions(cx: &mut TestAppContext) {
+        use sdp_core::{CriterionScore, FeatureBrief, PlanReview, Question, RUBRIC};
+        let (te, ws, cx) = with_project(cx);
+        let question = |id: &str| Question {
+            id: id.into(),
+            text: format!("Question {id}?"),
+            criterion: "goal".into(),
+            gain: 3,
+            options: vec!["Yes".into(), "No".into()],
+            web: false,
+        };
+        let review = PlanReview {
+            summary: "A CRM.".into(),
+            criteria: RUBRIC
+                .iter()
+                .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 60, reason: "thin".into() })
+                .collect(),
+            questions: vec![question("r1-q1"), question("r1-q2")],
+            features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
+        };
+        let stage = te.dir.path().join("studio/projects/acme-crm/stages").join(StageKind::Discuss.dir_name());
+        std::fs::create_dir_all(stage.join("artifacts")).unwrap();
+        std::fs::create_dir_all(stage.join("inputs")).unwrap();
+        std::fs::write(stage.join("artifacts/plan-review.json"), serde_json::to_vec(&review).unwrap()).unwrap();
+        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n").unwrap();
+        let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
+        let update = sdp_agents::EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| assert_eq!(ws.thread.read(cx).cards().read(cx).open_ids(), ["r1-q2"]));
+        // Another stage has no question cards.
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn right_panel_starts_closed(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.read_with(cx, |ws, _| assert!(!ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn header_shows_needs_line(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.read_with(cx, |ws, _| assert!(ws.gate_text().unwrap().starts_with("Needs: score 80")));
     }
 
     #[gpui_kit::test]
