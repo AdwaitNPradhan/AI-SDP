@@ -30,7 +30,11 @@ impl Backend for ClaudeBackend {
                 return Err(BackendError::UnsafePath(dir.to_path_buf()));
             }
         }
-        std::fs::create_dir_all(&spec.run_dir)?;
+        // Each run gets a new folder: create_dir fails if anything is already there.
+        if let Some(parent) = spec.run_dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::create_dir(&spec.run_dir)?;
         let prompt_file = spec.run_dir.join("system.md");
         std::fs::OpenOptions::new()
             .write(true)
@@ -42,10 +46,10 @@ impl Backend for ClaudeBackend {
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
             .arg("--system-prompt-file")
             .arg(&prompt_file)
-            // Project settings come from the shared studio repo and could carry hooks, so load
-            // only the person's own settings, and turn every hook off. MCP servers and skills stay off.
+            // Load no settings files: project settings come from the shared studio repo, and user
+            // settings can hold broad permission rules. Login still works. Hooks, MCP and skills stay off.
             // Never --bare: it turns off OAuth, and so subscription login.
-            .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
+            .args(["--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#])
             .args(["--strict-mcp-config", "--disable-slash-commands"]);
         if let Some(model) = &spec.model {
             cmd.args(["--model", model]);
@@ -269,7 +273,7 @@ mod tests {
     fn project_settings_hooks_and_mcp_are_off() {
         let d = tempfile::tempdir().unwrap();
         let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
-        assert!(pair(&a, "--setting-sources", "user"));
+        assert!(pair(&a, "--setting-sources", ""));
         assert!(pair(&a, "--settings", r#"{"disableAllHooks":true}"#));
         for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
             assert!(a.iter().any(|x| x == flag), "{flag}");
@@ -322,6 +326,14 @@ mod tests {
         let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(d.path().join("runs/r1/system.md")).unwrap(), "old");
+    }
+
+    #[test]
+    fn existing_run_dir_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("runs/r1")).unwrap();
+        let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
+        assert!(r.is_err());
     }
 
     #[cfg(unix)]

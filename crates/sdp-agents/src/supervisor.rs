@@ -106,7 +106,8 @@ async fn run(
             }
         });
     }
-    let mut raw = match tokio::fs::File::create(spec.run_dir.join("raw.log")).await {
+    let raw_path = spec.run_dir.join("raw.log");
+    let mut raw = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&raw_path).await {
         Ok(f) => Some(f),
         Err(_) => None, // raw output is a debugging aid; the run goes on without it
     };
