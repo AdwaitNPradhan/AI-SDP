@@ -12,6 +12,12 @@
 
 **Base:** Phase A needs only `main`. Phases B to D build on branch `office-view` (`main` + milestone 2 commit `ab6e0ca`: Quiet tokens, `views/parts/`, `flow.rs`) and show a fixed demo input. Phase E connects the real data. It starts when milestone 2 tasks A10 to A12 and B2 are on the branch, because it needs `flow::summary`, `flow::next_steps` and the run facts in the thread entries. The spec has this work in phase B.
 
+> **Revised on 2026-12-24 at 14:00.** The owner rejected the flat map. Read section 12 of the spec first.
+> - Complete on branch `office-view`: A1 to A4, B1, and in a new form B2, B4 and B5 (commit `6e80724`). The code of these tasks in this plan is old. The code on the branch is right.
+> - New file map of the page: `art.rs` (pictures and frames), `walk.rs` (positions and walks), `paint.rs`, `camera.rs`, `demo.rs`. `motion.rs` and `hues.rs` do not exist.
+> - Still to build: B3 (pointer), C1 to C3, D1 and D2, E1 to E4. Their rules stay. Their code must use map pixels (`f32`) and `Walkers`, not tiles.
+> - The entry (E4) is the slot of the app shell: `Page::Office`, Cmd-2.
+
 ## Global Constraints
 
 - No new dependency. No image files: the code draws every shape.
