@@ -1,13 +1,82 @@
 # AI-SDP
 
-A library of 225 compact subagent definitions in `.claude/agents/`.
+A macOS desktop app that takes a software project through 6 stages with AI agents: Discuss, Feature Lock, Prototype, Prototype Lock, Build, and Ship & Care. Agents score the work. People lock the stages. The runs use your own login of the Claude CLI.
 
-Each file has a one-line routing `description` and a short body: identity, mission, rules, workflow, deliverables, success metrics, and style. The bodies are compressed so that each call loads fewer tokens. The role, rules, and output formats of each agent stay the same.
+The app is in development. [docs/STATUS.md](docs/STATUS.md) says which parts work today.
 
-## Use
+## What you need
 
-Copy `.claude/agents/` into a project, or into `~/.claude/agents/` to use the agents in all projects.
+- macOS, and the Xcode Command Line Tools (`xcode-select --install`)
+- [Rust](https://rustup.rs). `rust-toolchain.toml` picks the version.
+- git, with your name and email set
+- the Claude CLI, signed in (`claude auth login`)
+- `jq`, only for the app bundle (`brew install jq`)
+- `librsvg`, only to make the icon again (`brew install librsvg`)
+
+## Run
+
+```bash
+cargo run -p sdp-app
+```
+
+The app saves its settings in `~/Library/Application Support/AI-SDP`. To try the app without a change to your own settings, start it with an empty home folder:
+
+```bash
+CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$(mktemp -d)" cargo run -p sdp-app
+```
+
+`cargo run` shows no macOS notifications and no app icon. Make the app bundle for those.
+
+## Test
+
+```bash
+cargo fmt --check
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+```bash
+cargo test --workspace
+```
+
+The tests use temp folders and a fake CLI. 4 tests call the real Claude CLI and use your allowance. They run only when you ask for them:
+
+```bash
+SDP_LIVE=1 cargo test -p sdp-agents --test live -- --ignored --nocapture
+```
+
+## Make the app
+
+```bash
+scripts/bundle-macos.sh
+```
+
+The app is then in `target/release/bundle/AI-SDP.app`, with an ad-hoc signature for this Mac. The script prints how to open, install and sign it. For a faster debug build, add `--debug`.
+
+To give the app to other people, sign it with an Apple Developer ID and notarize it:
+
+```bash
+SDP_SIGN_ID="Developer ID Application: <name>" scripts/bundle-macos.sh
+```
+
+To make the icon again from its SVG layers, run `scripts/make-icon.sh`.
+
+## The code
+
+| Folder | Content |
+|---|---|
+| `crates/sdp-core` | The stages, the gates, the rules and the files of the studio repo. No processes, no UI. |
+| `crates/sdp-agents` | Starts the CLI, reads its output, and runs git. |
+| `crates/sdp-app` | The app window (GPUI). |
+| `.claude/agents` | The 225 agents that come with the app |
+| `docs/superpowers/specs` | The design of each part |
+
+## Agent library
+
+You can also use the 225 agents without the app. Each file in `.claude/agents/` has a 1-line `description` and a short body: identity, mission, rules, workflow, deliverables, success metrics and style. Copy the folder into a project, or into `~/.claude/agents/` for all projects.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Adapted from [agency-agents](https://github.com/msitarzewski/agency-agents).
+MIT. See [LICENSE](LICENSE). The agents are adapted from [agency-agents](https://github.com/msitarzewski/agency-agents).

@@ -39,6 +39,11 @@ impl AgentLibrary {
         self.agents.get(id)
     }
 
+    /// All agents, by id.
+    pub fn iter(&self) -> impl Iterator<Item = &AgentDef> {
+        self.agents.values()
+    }
+
     pub fn len(&self) -> usize {
         self.agents.len()
     }
@@ -49,7 +54,7 @@ impl AgentLibrary {
 }
 
 /// Front matter is simple `key: value` lines between two `---` lines.
-fn parse_agent(id: &str, text: &str) -> Option<AgentDef> {
+pub(crate) fn parse_agent(id: &str, text: &str) -> Option<AgentDef> {
     let rest = text.strip_prefix("---\n")?;
     let end = rest.find("\n---\n")?;
     let (front, body) = (&rest[..end], &rest[end + 5..]);

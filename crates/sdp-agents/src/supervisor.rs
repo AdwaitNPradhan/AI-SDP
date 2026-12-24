@@ -1,10 +1,13 @@
+use std::future::Future as _;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
+use crate::remote::redact;
 use crate::{AgentEvent, Backend, RunSpec};
 
 const STDERR_TAIL: usize = 2048;
@@ -14,6 +17,33 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Supervisor {
     slots: Arc<Semaphore>,
+    places: Arc<Mutex<Places>>,
+}
+
+struct Places {
+    max: usize,
+    /// Places that are gone, but a live run still sits on them. The next runs that end give them back.
+    owed: usize,
+}
+
+/// The place of a live run.
+struct Slot {
+    permit: Option<OwnedSemaphorePermit>,
+    places: Arc<Mutex<Places>>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut places = self.places.lock().unwrap_or_else(|e| e.into_inner());
+        if places.owed > 0
+            && let Some(permit) = self.permit.take()
+        {
+            places.owed -= 1;
+            permit.forget();
+        }
+        // Still under the lock: `set_max_parallel` must not run between the look at `owed` and this.
+        self.permit = None;
+    }
 }
 
 /// A started run. `events` ends with exactly one `Done` or `Error`, then closes.
@@ -40,16 +70,37 @@ impl RunCanceller {
 
 impl Supervisor {
     pub fn new(max_parallel: usize) -> Supervisor {
-        Supervisor { slots: Arc::new(Semaphore::new(max_parallel.max(1))) }
+        let max = max_parallel.max(1);
+        Supervisor { slots: Arc::new(Semaphore::new(max)), places: Arc::new(Mutex::new(Places { max, owed: 0 })) }
+    }
+
+    /// More places start waiting runs now. Fewer places stop no live run: the places go away as runs end.
+    pub fn set_max_parallel(&self, max_parallel: usize) {
+        let max = max_parallel.max(1);
+        let mut places = self.places.lock().unwrap_or_else(|e| e.into_inner());
+        if max >= places.max {
+            let more = max - places.max;
+            let kept = more.min(places.owed);
+            places.owed -= kept;
+            self.slots.add_permits(more - kept);
+        } else {
+            let fewer = places.max - max;
+            places.owed += fewer - self.slots.forget_permits(fewer);
+        }
+        places.max = max;
     }
 
     /// Queues the run. Must be called inside a tokio runtime.
     pub fn start(&self, backend: Arc<dyn Backend>, spec: RunSpec) -> RunHandle {
         let (tx, events) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let (slots, token, run_id) = (self.slots.clone(), cancel.clone(), spec.run_id.clone());
+        let (pool, token, run_id) = (self.clone(), cancel.clone(), spec.run_id.clone());
         tokio::spawn(async move {
-            let last = run(backend, spec, slots, &tx, token).await;
+            let last = match run(backend, spec, pool, &tx, token).await {
+                // The one way out for an error text: from here it goes to the screen, to the files and to the team.
+                AgentEvent::Error(text) => AgentEvent::Error(redact(&text)),
+                last => last,
+            };
             let _ = tx.send(last);
         });
         RunHandle { run_id, events, cancel }
@@ -60,14 +111,26 @@ impl Supervisor {
 async fn run(
     backend: Arc<dyn Backend>,
     spec: RunSpec,
-    slots: Arc<Semaphore>,
+    pool: Supervisor,
     tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: CancellationToken,
 ) -> AgentEvent {
-    let _slot = tokio::select! {
-        s = slots.acquire_owned() => s.expect("semaphore never closes"),
-        _ = cancel.cancelled() => return AgentEvent::Error("cancelled".into()),
+    let mut turn = Box::pin(pool.slots.acquire_owned());
+    let place = tokio::select! {
+        s = &mut turn => Some(s.expect("semaphore never closes")),
+        _ = cancel.cancelled() => None,
     };
+    let Some(place) = place else {
+        // A place can come at this moment. Places move only under this lock, so the last look at `turn` is sure,
+        // and `Slot` pays what is owed before the next run can take the place.
+        let lock = pool.places.lock().unwrap_or_else(|e| e.into_inner());
+        let late = turn.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        drop(turn);
+        drop(lock);
+        drop(Slot { permit: if let Poll::Ready(s) = late { s.ok() } else { None }, places: pool.places });
+        return AgentEvent::Error("cancelled".into());
+    };
+    let _slot = Slot { permit: Some(place), places: pool.places };
     let mut cmd = match backend.command(&spec) {
         Ok(c) => c,
         Err(e) => return AgentEvent::Error(format!("could not prepare the run: {e}")),
@@ -135,16 +198,19 @@ async fn run(
                 _ => break,
             },
             _ = &mut deadline => {
+                flush(&mut raw).await;
                 kill_group(&mut child, pid).await;
                 return AgentEvent::Error(format!("timed out after {:?}", spec.timeout));
             }
             _ = cancel.cancelled() => {
+                flush(&mut raw).await;
                 kill_group(&mut child, pid).await;
                 return AgentEvent::Error("cancelled".into());
             }
         }
     }
 
+    flush(&mut raw).await;
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = &mut deadline => {
@@ -163,7 +229,11 @@ async fn run(
     if let Some(task) = stderr_task {
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
     }
-    let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("tail lock")).trim().to_string();
+    let tail = stderr_tail.lock().expect("tail lock").clone();
+    // A full tail can start inside a URL, and then `redact` does not see its login: drop the first word.
+    let cut =
+        if tail.len() < STDERR_TAIL { 0 } else { tail.iter().position(u8::is_ascii_whitespace).unwrap_or(tail.len()) };
+    let tail = String::from_utf8_lossy(&tail[cut..]).trim().to_string();
     match last {
         // The result line names the kind of error; stderr says why ("No conversation found …").
         Some(AgentEvent::Error(e)) if !tail.is_empty() => AgentEvent::Error(format!("{e}: {tail}")),
@@ -172,6 +242,13 @@ async fn run(
             let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
             AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
         }
+    }
+}
+
+/// The file writes in the background: without this the last line can come after the end of the run.
+async fn flush(raw: &mut Option<tokio::fs::File>) {
+    if let Some(f) = raw {
+        let _ = f.flush().await;
     }
 }
 
@@ -187,5 +264,61 @@ async fn kill_group(child: &mut tokio::process::Child, pid: u32) {
             libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
         let _ = child.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BackendError, LineParser, SessionMode, ToolPolicy};
+
+    /// A run that gets a place ends at once, with an error.
+    struct NoStart;
+
+    impl Backend for NoStart {
+        fn command(&self, _: &RunSpec) -> Result<tokio::process::Command, BackendError> {
+            Err(std::io::Error::other("no start").into())
+        }
+        fn new_parser(&self) -> Box<dyn LineParser> {
+            unreachable!("no run starts")
+        }
+    }
+
+    /// A waiting run gets a place, then the limit goes down, and then the run is cancelled before it looks.
+    /// The place must not go to the next run. The order of the looks is random, so the test does it many times.
+    #[tokio::test]
+    async fn a_cancelled_wait_gives_no_place_over_a_lower_limit() {
+        let spec = || RunSpec {
+            run_id: "r".into(),
+            model: None,
+            system_prompt: String::new(),
+            message: String::new(),
+            cwd: "/".into(),
+            policy: ToolPolicy::ReadOnly,
+            timeout: Duration::from_secs(1),
+            json_schema: None,
+            session: SessionMode::New("s".into()),
+            run_dir: "/".into(),
+            effort: None,
+            max_usd: None,
+            fallback_model: None,
+        };
+        for _ in 0..50 {
+            let pool = Supervisor::new(2);
+            let live = |permit| Slot { permit: Some(permit), places: pool.places.clone() };
+            let _long = live(pool.slots.clone().try_acquire_owned().unwrap());
+            let short = live(pool.slots.clone().try_acquire_owned().unwrap());
+            let first = pool.start(Arc::new(NoStart), spec());
+            let mut next = pool.start(Arc::new(NoStart), spec());
+            tokio::task::yield_now().await; // both wait now
+            drop(short);
+            pool.set_max_parallel(1);
+            first.canceller().cancel();
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            assert!(next.events.try_recv().is_err(), "1 run is live, and 1 is the limit");
+            assert_eq!((pool.slots.available_permits(), pool.places.lock().unwrap().owed), (0, 0));
+        }
     }
 }

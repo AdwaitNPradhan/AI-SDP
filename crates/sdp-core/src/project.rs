@@ -37,6 +37,9 @@ pub struct ProjectConfig {
     pub client: String,
     pub track: Track,
     pub score_bar: u8,
+    /// Home and the sidebar do not show an archived project.
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default)]
     pub stack_brief: String,
     /// Stage dir name -> agents; the first agent of each list is the stage lead.
@@ -74,6 +77,11 @@ const DEFAULT_AGENTS: [(StageKind, &[&str]); 6] = [
     (StageKind::Ship, &["engineering-devops-automator", "testing-reality-checker", "security-senior-secops"]),
 ];
 
+/// The agents of a stage for a new project when studio.toml names none. The first is the lead.
+pub fn default_agents(stage: StageKind) -> &'static [&'static str] {
+    DEFAULT_AGENTS.iter().find(|(s, _)| *s == stage).expect("every stage is listed").1
+}
+
 impl ProjectConfig {
     pub fn new(name: &str, client: &str, track: Track) -> ProjectConfig {
         let agents = DEFAULT_AGENTS
@@ -92,6 +100,7 @@ impl ProjectConfig {
             client: client.to_string(),
             track,
             score_bar: 80,
+            archived: false,
             stack_brief: String::new(),
             agents,
             check_commands: Vec::new(),

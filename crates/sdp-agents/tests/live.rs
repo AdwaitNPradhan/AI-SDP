@@ -36,6 +36,9 @@ fn spec(dir: &Path, message: &str, policy: ToolPolicy, schema: Option<serde_json
         json_schema: schema,
         session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
         run_dir: dir.join("runs/live"),
+        effort: None,
+        max_usd: None,
+        fallback_model: None,
     }
 }
 
@@ -195,7 +198,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_discuss_flow() {
-    use sdp_agents::{Engine, EngineConfig, PersonMessage};
+    use sdp_agents::{Engine, EngineConfig, PersonMessage, RunLimits};
     use sdp_core::{ProjectConfig, RunState, RunStatus, RunView, StageKind, StageStatus, ThreadItem, Track};
     if !live() {
         return;
@@ -212,11 +215,12 @@ async fn live_discuss_flow() {
         EngineConfig {
             studio_root: studio.clone(),
             agents_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/agents"),
-            max_parallel: 4,
-            default_model: sdp_core::ModelChoice::parse(MODEL),
-            purpose_levels: Default::default(),
             claude_program: "claude".into(),
-            run_timeout: Duration::from_secs(600),
+            limits: RunLimits {
+                default_model: sdp_core::ModelChoice::parse(MODEL),
+                run_minutes: 10,
+                ..Default::default()
+            },
             rt: tokio::runtime::Handle::current(),
         },
         tx,
@@ -234,7 +238,7 @@ async fn live_discuss_flow() {
          Not in scope: payments, recipes.\nConstraints: 2 weeks, web app.\n",
     )
     .unwrap();
-    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], model: None };
+    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(900);
@@ -253,11 +257,8 @@ async fn live_discuss_flow() {
     let lead = "specialized-master-plan-architect";
     let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
     let session = view.state.sessions.get(lead).cloned().expect("critic session");
-    let msg = PersonMessage {
-        text: "One change: the budget is fixed. Score the plan again.".into(),
-        attachments: vec![],
-        model: None,
-    };
+    let msg =
+        PersonMessage { text: "One change: the budget is fixed. Score the plan again.".into(), ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
     let scores = |v: &sdp_agents::StageView| -> Vec<RunView> {
         v.thread

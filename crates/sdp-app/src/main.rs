@@ -4,24 +4,32 @@ mod agents;
 mod bridge;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
+mod pages;
 mod settings;
+mod shell;
 mod state;
 #[cfg(test)]
 mod test_util;
 mod theme;
 mod views;
 
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui_kit::component::{TitleBar, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_agents::{Engine, EngineConfig};
+use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 
-use settings::Settings;
+use pages::about::Runner;
+use settings::{Settings, run_limits};
+use shell::pages::Page;
+use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
+use shell::{checks, programs};
 use views::setup::{SetupDone, SetupView};
 use views::workspace::Workspace;
-
-const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 enum Screen {
     Setup(Entity<SetupView>),
@@ -29,16 +37,39 @@ enum Screen {
     /// The office page with fixed data, for look checks.
     #[cfg(feature = "dev-seed")]
     Office(Entity<views::office::OfficePage>),
+    /// The engine opens off the UI thread.
+    Opening,
 }
 
 struct AppRoot {
     rt: tokio::runtime::Handle,
     screen: Screen,
+    /// For the setup checks.
+    runner: Runner,
     _subs: Vec<Subscription>,
 }
 
 impl AppRoot {
-    fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
+    fn new(
+        rt: tokio::runtime::Handle,
+        runner: Runner,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AppRoot {
+        window.on_window_should_close(cx, |window, cx| {
+            keep_window(window, cx);
+            true
+        });
+        let handle = window.window_handle();
+        let quit = cx.on_app_quit(move |_, cx| {
+            // An error means that the window is closed, and the close saved its place.
+            let _ = handle.update(cx, |_, window, cx| keep_window(window, cx));
+            async {}
+        });
+        let look =
+            cx.observe_window_appearance(window, |_, _, cx| theme::choose(SettingsStore::settings(cx).prefs.theme, cx));
+        let mut root = AppRoot { rt, screen: Screen::Opening, runner, _subs: vec![quit, look] };
         // Look checks: SDP_OFFICE=1 shows the office page with demo data. `OfficePage::look` reads other values.
         #[cfg(feature = "dev-seed")]
         if let Ok(id) = std::env::var("SDP_OFFICE") {
@@ -48,20 +79,35 @@ impl AppRoot {
                 page.look(&id);
                 page
             });
-            return AppRoot { rt, screen: Screen::Office(page), _subs: vec![] };
+            root.screen = Screen::Office(page);
+            return root;
         }
-        let mut root = AppRoot { rt, screen: Screen::Setup(cx.new(|_| SetupView::new(None))), _subs: vec![] };
-        match Settings::load() {
-            Some(settings) => root.start(settings, window, cx),
-            None => root.show_setup(None, window, cx),
+        match loaded {
+            Loaded::Missing => root.show_setup(None, None, window, cx),
+            Loaded::NoStudio { .. } => {
+                let text = if cx.global::<SettingsStore>().only_lacks_studio() {
+                    "The settings file names no studio folder. Choose it."
+                } else {
+                    "The settings file could not be read. Choose the studio folder again."
+                };
+                root.show_setup(Some(text.into()), None, window, cx);
+            }
+            Loaded::Read { settings, .. } => root.start(settings, window, cx),
         }
         root
     }
 
-    fn show_setup(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|_| SetupView::new(error));
-        let sub = cx.subscribe_in(&setup, window, |this, _, done: &SetupDone, window, cx| {
-            this.start(done.0.clone(), window, cx);
+    fn show_setup(
+        &mut self,
+        error: Option<String>,
+        studio: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let runner = self.runner.clone();
+        let setup = cx.new(|cx| SetupView::new(error, studio, runner, cx));
+        let sub = cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
+            this.start(SettingsStore::settings(cx).clone(), window, cx);
             cx.notify();
         });
         self._subs.push(sub);
@@ -69,69 +115,204 @@ impl AppRoot {
     }
 
     fn start(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
-        let agents_dir = match s.agents() {
-            Ok(dir) => dir,
-            Err(e) => return self.show_setup(Some(format!("Could not set up the agents: {e}")), window, cx),
-        };
+        // The card says that the folder is not there. The engine would make it again.
+        if !s.studio_repo.is_dir() {
+            return self.show_setup(None, Some(s.studio_repo), window, cx);
+        }
+        self.screen = Screen::Opening;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let cfg = EngineConfig {
-            studio_root: s.studio_repo.clone(),
-            agents_dir,
-            max_parallel: s.max_parallel,
-            default_model: s.default_model.clone(),
-            purpose_levels: s.purpose_levels.clone(),
-            claude_program: "claude".into(),
-            run_timeout: RUN_TIMEOUT,
-            rt: self.rt.clone(),
-        };
-        match Engine::new(cfg, tx) {
+        let (claude_program, rt, studio) = (checks::claude_program(cx), self.rt.clone(), s.studio_repo.clone());
+        let work = cx.background_spawn(async move {
+            let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
+            let error = format!("Could not open the studio repo {}", s.studio_repo.display());
+            let limits = run_limits(&s);
+            let cfg = EngineConfig { studio_root: s.studio_repo, agents_dir, claude_program, limits, rt };
+            Engine::new(cfg, tx).map_err(|e| format!("{error}: {e}"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opened(opened, rx, studio, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn opened(
+        &mut self,
+        opened: Result<Arc<Engine>, String>,
+        rx: tokio::sync::mpsc::UnboundedReceiver<EngineUpdate>,
+        studio: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match opened {
             Ok(engine) => {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
+                let live = engine.clone();
+                // Blocks for up to 3 seconds: a run must not go on after the window is gone.
+                cx.on_app_quit(move |_, _| {
+                    live.cancel_all();
+                    async {}
+                })
+                .detach();
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                // Look checks show a stage; SDP_SEED_PAGE picks another page at the end.
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_stage);
+                ws.update(cx, |ws, cx| ws.watch_badges(cx));
+                // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_PANEL").is_some() {
+                    ws.update(cx, dev_seed::show_live_runs);
+                }
+                // Look checks: SDP_SEED_SUMMARY=1 starts with the Summary open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_SUMMARY").is_some() {
+                    ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+                }
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_chat);
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_features);
+                // Look checks: SDP_SEED_TYPE=@pro puts this text in the box as if the person typed it.
+                #[cfg(feature = "dev-seed")]
+                if let Ok(text) = std::env::var("SDP_SEED_TYPE") {
+                    let composer = ws.read(cx).composer.clone();
+                    composer.update(cx, |c, cx| c.type_for_look(&text, window, cx));
+                }
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_page);
+                let runner = self.runner.clone();
+                ws.update(cx, |ws, cx| ws.watch_settings(runner, cx));
                 self.screen = Screen::Work(ws);
             }
-            Err(e) => {
-                let error = format!("Could not open the studio repo {}: {e}", s.studio_repo.display());
-                self.show_setup(Some(error), window, cx);
-            }
+            Err(error) => self.show_setup(Some(error), Some(studio), window, cx),
         }
     }
 }
 
+impl AppRoot {
+    /// The mark in the top bar; it opens Home.
+    fn mark(&self, t: theme::Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("mark")
+            .role(Role::Button)
+            .aria_label("AI-SDP, open Home")
+            .tab_index(0)
+            .debug_selector(|| "mark".to_string())
+            .px_1()
+            .rounded(t.radius_btn)
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .focus_visible(move |s| s.bg(t.wash))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Screen::Work(ws) = &this.screen {
+                    ws.update(cx, |ws, cx| ws.open_page(Page::Home, cx));
+                }
+            }))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(pages::about::mark(16., t))
+            .child("AI-SDP")
+    }
+}
+
+impl AppRoot {
+    /// The 1 Back button of all pages. It says where it goes.
+    fn back(&self, t: theme::Tokens, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Screen::Work(ws) = &self.screen else { return None };
+        let label = ws.read(cx).back_label()?;
+        let (ws, tip) = (ws.clone(), SharedString::from(&label));
+        let button = div()
+            .id("back")
+            .debug_selector(|| "back".to_string())
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded(t.radius_btn)
+            .cursor_pointer()
+            .text_sm()
+            .text_color(t.mute)
+            .hover(move |s| s.bg(t.wash))
+            .focus_visible(move |s| s.bg(t.wash))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_, _, cx| ws.update(cx, |ws, cx| ws.go_back(cx)))
+            .child("‹ Back");
+        Some(button)
+    }
+}
+
 impl Render for AppRoot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "dev-seed")]
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
         let (title, usage, body) = match &self.screen {
+            Screen::Opening => {
+                let text = div().text_sm().text_color(t.mute).child("Opening the studio…");
+                (None, None, div().flex().size_full().items_center().justify_center().child(text).into_any_element())
+            }
             Screen::Setup(v) => (None, None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
             #[cfg(feature = "dev-seed")]
             Screen::Office(v) => (Some("Office · demo data".to_string()), None, v.clone().into_any_element()),
         };
+        let no_note = usage.is_none();
         let usage = usage.map(|(text, warn)| {
             let color = if warn { t.warn } else { t.mute };
             div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
         });
-        let bar = TitleBar::new().h(px(48.)).child(
+        let summary = match &self.screen {
+            Screen::Work(ws) if ws.read(cx).page == Page::Stage && ws.read(cx).selected.is_some() => {
+                let ws = ws.clone();
+                Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
+                    ws.update(cx, |ws, cx| {
+                        ws.refocus = true; // the keys of the page do not work from the top bar
+                        ws.set_summary_open(ws.summary.is_none(), cx)
+                    })
+                }))
+            }
+            _ => None,
+        };
+        // Clear space after the window buttons. In full screen they are gone, and the library's padding stays.
+        let bar = TitleBar::new().h(px(48.)).when(!window.is_fullscreen(), |bar| bar.pl(px(88.))).child(
             h_flex()
                 .flex_1()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
+                .child(self.mark(t, cx))
+                .children(self.back(t, cx))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
                 .child(div().flex_1())
+                .children(summary.map(|button| div().when(no_note, |d| d.pr_4()).child(button)))
                 .children(usage),
         );
-        v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
+        let root = v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body));
+        match &self.screen {
+            // Also when the focus is in the top bar, which is not a part of the workspace.
+            Screen::Work(ws) => ws.update(cx, |_, cx| shell::actions::on_page_actions(root, cx)),
+            _ => root,
+        }
     }
 }
 
 fn main() {
+    let extra = programs::extra_dirs(&dirs::home_dir().unwrap_or_default());
+    let path = programs::run_path(std::env::var_os("PATH").as_deref(), &extra);
+    // SAFETY: this is the start of `main`, so no other thread runs that could read the environment.
+    unsafe { std::env::set_var("PATH", path) };
     #[cfg(feature = "dev-seed")]
     dev_seed::mark_start();
     // Agent runs live on tokio; the UI stays on GPUI's own executor.
@@ -143,6 +324,11 @@ fn main() {
         gpui_kit::init(cx);
         theme::register_fonts(cx);
         theme::apply(cx);
+        let (store, loaded) = SettingsStore::open(Settings::path());
+        theme::choose(store.settings.prefs.theme, cx);
+        let screen = cx.primary_display();
+        let place = screen.as_ref().and_then(|s| usable_place(store.settings.prefs.window, s.visible_bounds()));
+        cx.set_global(store);
         // Look checks: SDP_THEME=dark shows the dark look whatever the system uses.
         #[cfg(feature = "dev-seed")]
         if std::env::var("SDP_THEME").is_ok_and(|v| v == "dark") {
@@ -150,6 +336,7 @@ fn main() {
         }
         views::workspace::bind_keys(cx);
         views::office::bind_keys(cx);
+        shell::actions::set_up_menu_bar(cx);
         #[cfg_attr(not(feature = "dev-seed"), allow(unused_mut))]
         let mut options = WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -158,6 +345,9 @@ fn main() {
                 traffic_light_position: Some(point(px(16.), px(16.))),
                 ..TitleBar::title_bar_options()
             }),
+            window_bounds: place.map(WindowBounds::Windowed),
+            // The place was checked against this screen.
+            display_id: place.and(screen).map(|s| s.id()),
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
@@ -170,7 +360,95 @@ fn main() {
             options.window_min_size = Some(wanted);
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx)));
         }
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, window, cx)))
-            .detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let runner = Arc::new(checks::SystemRunner::default());
+            cx.new(|cx| AppRoot::new(handle, runner, loaded, window, cx))
+        })
+        .detach_and_log_err(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext, px};
+    use sdp_core::{ProjectConfig, StageKind, Track};
+
+    use super::{AppRoot, Screen, checks, shell, shell::pages::Page, views};
+
+    #[gpui_kit::test]
+    fn the_top_bar_has_back_on_every_page_but_a_first_home(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            views::workspace::bind_keys(cx);
+        });
+        let te = crate::test_util::test_engine();
+        // The About page reads the settings. They come from the temp folder.
+        cx.update(|cx| cx.set_global(shell::store::SettingsStore::open(te.dir.path().join("settings.toml")).0));
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let engine = te.engine.clone();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut ws = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let made = cx.new(|cx| views::workspace::Workspace::new(engine, window, cx));
+            cx.observe(&made, |_, _, cx| cx.notify()).detach();
+            ws = Some(made.clone());
+            let runner = Arc::new(checks::SystemRunner::default());
+            AppRoot { rt: rt.handle().clone(), screen: Screen::Work(made), runner, _subs: vec![] }
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("back").is_none(), "Home with no step");
+        // The third window button ends near 71 px. 16 px of clear space come after it.
+        let mark = cx.debug_bounds("mark").unwrap();
+        assert!(mark.left() >= px(87.), "{mark:?}");
+        let pages = [
+            Page::Office,
+            Page::Stage,
+            Page::Agents,
+            Page::Settings(shell::pages::SettingsSection::General),
+            Page::Settings(shell::pages::SettingsSection::About),
+            Page::Achievements,
+            Page::ProjectSettings("acme-crm".into()),
+        ];
+        for page in pages {
+            ws.update(cx, |ws, cx| ws.open_page(page.clone(), cx));
+            cx.run_until_parked();
+            let button = cx.debug_bounds("back").unwrap_or_else(|| panic!("no Back on {page:?}"));
+            assert!(button.size.height >= px(24.), "{button:?}");
+        }
+        cx.simulate_keystrokes("cmd-n");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("back").is_some(), "the form");
+        // A click, then Enter and Space on the button.
+        ws.update(cx, |ws, cx| {
+            ws.open_page(Page::Home, cx);
+            ws.history = Default::default();
+            ws.open_page(Page::Office, cx);
+            ws.open_page(Page::Agents, cx);
+            ws.select("acme-crm".into(), StageKind::Discuss, cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("back").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Agents));
+        for (key, expected) in [("enter", Page::Office), ("space", Page::Home)] {
+            // Tab order: the mark, then Back.
+            cx.update(|window, cx| {
+                window.blur(cx);
+                window.focus_next(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            // A button takes the press when the key comes up.
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: gpui_kit::Keystroke::parse(key).unwrap() });
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| assert_eq!(ws.page, expected, "{key}"));
+        }
+        assert!(cx.debug_bounds("back").is_none());
+    }
 }

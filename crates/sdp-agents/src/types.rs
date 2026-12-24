@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sdp_core::LimitStatus;
+use sdp_core::{Effort, LimitStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -10,11 +10,12 @@ use serde_json::Value;
 pub enum ToolPolicy {
     /// Plan Critic, estimator, sync delta, chat: read files only. No web, shell or writes.
     ReadOnly,
-    /// Research: web only. Never sees the raw pasted documents.
+    /// Web search and page fetch. No run uses it: a run that can fetch a page can send text
+    /// to a server that the text names.
     Research,
-    /// Question research: web search only. It starts with no person in the loop, on text that the
-    /// critic wrote from untrusted inputs. With no page fetch, no text can go to a server that the
-    /// text names.
+    /// Feature research and question research: web search only. These runs start with no person in
+    /// the loop, on text that the critic wrote from untrusted inputs. With no page fetch, no text
+    /// can go to a server that the text names. They never see the raw pasted documents.
     WebSearch,
 }
 
@@ -22,12 +23,18 @@ pub enum ToolPolicy {
 pub enum SessionMode {
     New(String),
     Resume(String),
+    /// A copy of a conversation, up to its end. CLI 2.1.357 (`--help`): `--fork-session` works with
+    /// `--resume` and makes a new session id, which the init line gives. No flag resumes at an
+    /// earlier message, so a fork at such a point opens with a brief instead (`Engine::fork_chat`).
+    Fork {
+        from: String,
+    },
 }
 
 impl SessionMode {
     pub fn id(&self) -> &str {
         match self {
-            SessionMode::New(id) | SessionMode::Resume(id) => id,
+            SessionMode::New(id) | SessionMode::Resume(id) | SessionMode::Fork { from: id } => id,
         }
     }
 }
@@ -45,6 +52,12 @@ pub struct RunSpec {
     pub session: SessionMode,
     /// `<project>/runs/<run_id>/`: holds system.md and raw.log. Git-ignored.
     pub run_dir: PathBuf,
+    /// How hard the model thinks. None: the CLI decides.
+    pub effort: Option<Effort>,
+    /// The CLI stops the run at about this cost.
+    pub max_usd: Option<f64>,
+    /// The model that takes over when `model` is busy.
+    pub fallback_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -63,9 +76,10 @@ pub enum AgentEvent {
     Spawned {
         pid: u32,
     },
-    /// The CLI named the model that serves the run.
+    /// The CLI named the model that serves the run, and the conversation it is in.
     Init {
         model: String,
+        session: Option<String>,
     },
     /// The CLI reported where the subscription stands against its usage limit.
     Limit(LimitStatus),

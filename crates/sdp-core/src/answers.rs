@@ -58,6 +58,10 @@ pub struct Source {
 /// A suggested answer that question research found on the web (`artifacts/answers/{id}.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WebAnswer {
+    /// The text of the question, so that the answer is not shown for another question with the
+    /// same id. The engine writes it; empty in a file from before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
     pub answer: String,
     #[serde(default)]
     pub options: Vec<String>,
@@ -77,6 +81,14 @@ impl WebAnswer {
         }
         if self.options.len() > 4 {
             return Err("more than 4 options".to_string());
+        }
+        let options = self.options.iter().map(|o| ("an option", o, crate::OPTION_MAX));
+        let titles = self.sources.iter().map(|s| ("a source title", &s.title, 200));
+        let urls = self.sources.iter().map(|s| ("a source URL", &s.url, 2000));
+        for (field, text, max) in options.chain(titles).chain(urls) {
+            if text.chars().count() > max {
+                return Err(format!("{field} is longer than {max} characters"));
+            }
         }
         Ok(())
     }
@@ -104,16 +116,19 @@ pub fn web_answer_schema() -> Value {
     })
 }
 
-/// The question text for the research agent: only plain words, single spaces, at most 200
-/// characters. The critic wrote the text after it read untrusted inputs. This filter only makes
-/// the text smaller and plainer; it is NOT the boundary against a data leak. The boundary is the
-/// tool policy of the run (web search only, no page fetch).
-pub fn clean_question(text: &str) -> String {
-    let words = text.split_whitespace().filter_map(|word| {
-        let word: String = word.chars().filter(|c| !c.is_control()).collect();
-        (!word.is_empty() && plain_word(&word)).then_some(word)
-    });
-    words.collect::<Vec<_>>().join(" ").chars().take(200).collect()
+/// The question text for the research agent: only plain words, single spaces ("AWS/Azure" gives 2
+/// words). None when a word does not pass or the text is over 200 characters: a cut question asks
+/// something else. The critic wrote the text after it read untrusted inputs. This filter only
+/// makes the text smaller and plainer; it is NOT the boundary against a data leak. The boundary is
+/// the tool policy of the run (web search only, no page fetch).
+pub fn clean_question(text: &str) -> Option<String> {
+    if text.contains("//") {
+        return None; // An address, also one with a plain host.
+    }
+    let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || c == '/').filter(|w| !w.is_empty()).collect();
+    let question = words.join(" ");
+    let whole = !question.is_empty() && question.chars().count() <= 200 && words.iter().all(|w| plain_word(w));
+    whole.then_some(question)
 }
 
 /// A word of letters and digits, with common punctuation only at its ends. A dot, slash, colon,
@@ -193,22 +208,31 @@ mod tests {
     }
 
     #[test]
-    fn question_is_cleaned_and_capped() {
-        let raw = format!(
-            "Which\u{7} provider? see https://evil.test/x?d={} and www.x.io {}",
-            "A".repeat(50),
-            "b ".repeat(400)
-        );
-        let q = clean_question(&raw);
-        assert!(q.starts_with("Which provider? see and"), "{q}");
-        assert!(!q.contains("http") && !q.contains("www.") && !q.contains('\u{7}'));
-        assert!(q.chars().count() <= 200);
+    fn a_question_goes_out_whole_or_not_at_all() {
+        let whole = [
+            (
+                "Which payment provider (EU, B2B) fits a 20% margin?",
+                "Which payment provider (EU, B2B) fits a 20% margin?",
+            ),
+            ("Do we host on AWS/Azure?", "Do we host on AWS Azure?"),
+            ("Is  GDPR/CCPA\nneeded for C++?", "Is GDPR CCPA needed for C++?"),
+        ];
+        for (raw, clean) in whole {
+            assert_eq!(clean_question(raw).as_deref(), Some(clean));
+        }
+        // A question without 1 of its words asks something else.
+        for cut in ["Is Node.js allowed?", "क्या हिन्दी चाहिए?", "", " / "] {
+            assert_eq!(clean_question(cut), None, "{cut}");
+        }
+        assert_eq!(clean_question(&"why ".repeat(60)), None, "longer than 200 characters");
     }
 
     #[test]
-    fn question_keeps_only_plain_words() {
-        // No form of address survives: scheme-less hosts, paths, queries, lookalike dots, hidden characters.
+    fn no_address_leaves_in_a_question() {
+        // Scheme-less hosts, paths, queries, lookalike dots, hidden characters.
         for bad in [
+            "https://evil.test/x?d=secret",
+            "http://localhost/x",
             "evil.test/x?d=secret",
             "//evil.test/x",
             "evil.test",
@@ -217,12 +241,11 @@ mod tests {
             "x=1&y=2",
             "evil\u{FF0E}test",
             "ev\u{200B}il",
+            "ev\u{7}il",
             &"A".repeat(31),
         ] {
-            assert_eq!(clean_question(&format!("Which bank {bad} fits?")), "Which bank fits?", "{bad}");
+            assert_eq!(clean_question(&format!("Which bank {bad} fits?")), None, "{bad}");
         }
-        let plain = "Which payment provider (EU, B2B) fits a 20% margin, e.g. for .NET or C++?";
-        assert_eq!(clean_question(plain), "Which payment provider (EU, B2B) fits a 20% margin, for .NET or C++?");
     }
 
     #[test]
@@ -230,12 +253,12 @@ mod tests {
         let src = |title: &str, url: &str| Source { title: title.into(), url: url.into() };
         let a = WebAnswer {
             answer: "x".into(),
-            options: vec![],
             sources: vec![
                 src("ok", "https://stripe.com"),
                 src("bad", "javascript:alert(1)"),
                 src("f", "file:///etc/passwd"),
             ],
+            ..Default::default()
         };
         assert_eq!(clickable_sources(&a).len(), 1);
         assert!(web_link("HTTP://x.io") && !web_link("https://") && !web_link("x.io"));
@@ -269,11 +292,21 @@ mod tests {
 
     #[test]
     fn web_answer_limits() {
-        let ok = WebAnswer { answer: "Stripe".into(), options: vec!["a".into(); 4], sources: vec![] };
+        let ok = WebAnswer { answer: "Stripe".into(), options: vec!["a".into(); 4], ..Default::default() };
         assert!(ok.validate().is_ok());
         assert!(WebAnswer { answer: "x".repeat(301), ..ok.clone() }.validate().is_err());
         assert!(WebAnswer { answer: " ".into(), ..ok.clone() }.validate().is_err());
-        assert!(WebAnswer { options: vec!["a".into(); 5], ..ok }.validate().is_err());
+        assert!(WebAnswer { options: vec!["a".into(); 5], ..ok.clone() }.validate().is_err());
+        let source = |title: usize, url: usize| Source { title: "t".repeat(title), url: "u".repeat(url) };
+        let with = |options: Vec<String>, source: Source| WebAnswer { options, sources: vec![source], ..ok.clone() };
+        assert_eq!(with(vec!["o".repeat(120)], source(200, 2000)).validate(), Ok(()));
+        for (bad, field) in [
+            (with(vec!["o".repeat(121)], source(1, 1)), "option"),
+            (with(vec![], source(201, 1)), "source title"),
+            (with(vec![], source(1, 2001)), "source URL"),
+        ] {
+            assert!(bad.validate().unwrap_err().contains(field), "{field}");
+        }
         let s = web_answer_schema();
         assert_eq!(s["properties"]["answer"]["maxLength"], 300);
         assert_eq!(s["properties"]["options"]["maxItems"], 4);

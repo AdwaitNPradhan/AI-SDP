@@ -2,6 +2,8 @@
 
 Date: 2026-12-24 · Status: approved by the governor in the owner's place (the owner is away; see §8) · Builds on: [milestone 1 design](2026-12-23-engine-and-chat-design.md) ("M1 spec"), [milestone 2 design](2026-12-24-milestone-2-design.md) ("M2 spec") and the app shell design (`2026-12-24-app-shell-design.md`, on branch `claude/app-shell-design-8caf6c` until it lands).
 
+> **Revised on 2026-12-24 at 14:00 by the owner.** The first map (flat shapes) was rejected: "this definitely is not what i want as a UI representation". The owner then decided: "redesign to avoid copyrights. even the sprites." So the map is now pixel art, and all of the art is our own. Section 12 has the new look. Where section 12 and an older section differ, section 12 is right.
+
 ## 1. Intent
 
 The owner's first idea for this product had a live office where you see the agents work. Tonight the owner made it a must-have: "make sure to build the interactive agent visualization ui like the UI that gather (virtual office) has. to an extent please."
@@ -23,7 +25,7 @@ The office is a second way to see the same true state. The chats, the Summary an
 7. **The person has a character too** ("You"). Arrow keys or W A S D make it walk. Near an agent, the card of that agent shows, and Enter opens it.
 8. **A list view** of the same data, for keyboard use, small windows and screen readers.
 9. **Calm.** The Quiet look, small motion, reduced motion, and almost no CPU when nothing changes.
-10. **Original art.** The app draws every shape itself. Nothing is copied from Gather or from the reference projects.
+10. **Original art.** Our own script draws every room and every character (§12). Nothing is copied from Gather or from the reference projects.
 
 ## 3. Non-goals
 
@@ -42,15 +44,15 @@ The office is a second way to see the same true state. The chats, the Summary an
 - A count, a time, a cost, a text or a state on the map that differs from its source in the app (§9.7).
 - A character changes its identity, its desk or its work because **another** run ended.
 - The map uses CPU while nothing changes, or the chat stutters because the map is open.
-- The look turns loud: neon, strong shadows, many colours, pixel noise. The office must look like a calm floor plan.
-- Art, maps, characters or the name copied from Gather, or code or art copied from `agents-office` or `botoffice`.
+- The map looks like a diagram: boxes, circles and labels with no life. It must look like a real office with people in it.
+- Art, maps, characters or the name copied from Gather, or code or art copied from `agents-office`, `botoffice` or `pixel-office`. This also holds for art under a free licence (owner, 14:00).
 - Something that only the map can do. Every action must also exist in the normal views.
 - Text from a plan, a question or an answer drawn on the map. A note on the map is one of a few fixed short labels. Longer text shows only in the hover card and in the list.
 
 ## 5. Constraints
 
 - All M1 and M2 constraints stay. GPUI through `gpui-kit = "=1.1.0"`: the map can use only what GPUI draws (fills, borders, rounded corners, paths, text).
-- No new dependency. No image files for the map: every shape is drawn with the Quiet tokens, so the map is sharp at every zoom and follows light and dark.
+- No new dependency in the app. The only image files are the ones that our script `crates/sdp-app/assets/office/make.py` draws. The script reads no other picture.
 - The scene comes from pure rules in `sdp-core`, as in the M2 spec §6. The app draws and animates.
 - **Files of other builders.** Milestone 2 and the app shell are in work in other sessions. The office view adds new files only, in its own worktree (branch `office-view`): `sdp-core/src/office/`, `sdp-agents/src/engine/office.rs`, `sdp-app/src/views/office/`. It needs 4 small edits in shared files: one `mod` line in each of the 3 crates, 1 settings key, and the entry in the navigation. The builder makes these edits last, after milestone 2 is on `main`, and tells the app shell builder first.
 - The scene rules (phase A) use their own plain input types. They need no type of milestone 2, so phase A builds on today's `main`. A thin adapter fills the input from the real app data. It is written after milestone 2 is on `main`.
@@ -173,14 +175,14 @@ pub struct Counts { pub working: u32, pub queued: u32, pub waiting_stages: u32 }
 Rules, each with a unit test:
 1. **Rooms.** The scene has 6 rooms, in stage order.
 2. **Agent characters.** Each agent of a room whose stage has started gives 1 person with the id `<stage>/<agent id>`. Its desk is its position in the list; the lead has desk 0. A room shows at most `cap.desks` agents; the list view shows all.
-3. **Which run belongs to whom.** For each agent of a room, take its runs in that stage in the order of their start. A run belongs to the agent's own character when that character owns no run that is still live at the start of this run. Every other run is a run with a character of its own. A run of an agent that has no desk in the room, a run with no agent, and a run in a stage that has not started are always runs with a character of their own.
+3. **Which run belongs to whom.** For each agent of a room, take its runs in that stage in the order of their start (runs with the same start time: in the order of their run ids, so that the order of the input never matters). A run belongs to the agent's own character when that character owns no run that is still live at the start of this run. Every other run is a run with a character of its own. A run of an agent that has no desk in the room, a run with no agent, and a run in a stage that has not started are always runs with a character of their own.
 4. **Run characters.** Each live run with a character of its own gives 1 person with the id `<stage>/run/<run id>` and the look of its agent. A run with no agent has the name "Helper" and a neutral hue. The person is in the scene as long as the run is live.
 5. **States.** A person whose run is Running is Working. A person whose run is Waiting is Queued. An agent character with no live run is Failed when the newest ended run of that agent in this stage is Failed. If not, it is Idle. A cancelled or interrupted run does not make a character Failed.
 6. **Seats.** An agent character is at its own desk when it is Idle, Failed or Working. Each run with a character of its own reserves the lowest free seat at its start and keeps it until it ends. The seats are the desks that no agent has, and then the extra spots. So a character never changes its seat because another run ended. A Working run character sits at its seat.
 7. **Queue.** A Queued person stands at `Queue(k)`, in the order of the run starts.
 8. **Full rooms.** A Working run with no free seat, and a Queued run past `cap.queue`, give no person. They add 1 to `more_working` or `more_queued` of the room.
 9. **Waits on you.** When a room has a `wait` and its lead has no live run, the lead is at `Front` with the state WaitsOnYou, `note` is the fixed label of the kind (Questions → "Questions", WebAnswers → "Answers to check", Lock → "Ready to lock", Pass → "Ready to pass", Retry → "Retry", Rescore → "Score again", Other → "Needs you"), and `wait_text` is the text of the step. When the lead has a live run, or the room has no agent character, the label goes to `plate_note` of the room.
-10. **Dots.** An agent character has the last 5 of these runs, oldest first: the ended runs of that agent in this stage, and its own live run. A run character has only the dot of its run. So no run is drawn 2 times.
+10. **Dots.** An agent character has at most 5 dots: the ended runs of that agent in this stage, oldest first, and then its own live run as the last dot when it has one. When there are more than 5, the oldest ended runs drop out. A run character has only the dot of its run. So no run is drawn 2 times, and a person at work always shows the dot of its live run.
 11. **Run facts.** `live` is set for a Working or Queued person: the label, the level, the model and the start time of its run. `last` is set for an agent character with no live run: the newest ended run of that agent in this stage, with its state, end time, duration, cost and model.
 12. **Open.** A person with a live run opens that run. Every other person opens its stage.
 13. **Counts.** `working` is the number of Running runs in the input. `queued` is the number of Waiting runs. `waiting_stages` is the number of rooms with a `wait`. They count runs and rooms, never drawn characters.
@@ -311,4 +313,31 @@ Phases A to C are the must-have. Phase D completes the Gather feel.
 - A carry effect at Pass (the lead walks a paper to the next room).
 - An office for all projects (one floor for each project), a small overview map, and a replay of a day from the events.
 - Productivity numbers from the events: cycle time for each stage, estimate against actual, time that agents wait, time that work waits on the person.
-- Pixel art or a 3D studio on the same scene rules.
+- A 3D studio on the same scene rules.
+
+## 12. The look (owner's revision, 14:00)
+
+**Art.** `crates/sdp-app/assets/office/make.py` draws all pictures from code: 6 rooms by day, the same 6 rooms by night, and 6 people. Each person has 10 shirt colours (1 for each hue) and 18 frames: stand, walk in 4 directions, read, sit with the back or the face to the viewer, type. To change the art, change the script and run it. No picture from another project is in the repository.
+
+**Rooms.** The rooms are in 3 rows of 2, in stage order. There is no corridor. Each room has its own furniture that tells what the stage does:
+
+| Stage | Room |
+|---|---|
+| Discuss | A long meeting table, a wall with notes |
+| Feature Lock | Desks, a board with lanes of feature cards, a lock poster, a book shelf |
+| Prototype | A bright studio, colour samples, design screens |
+| Prototype Lock | A screening room with the prototype on a large screen |
+| Build | Server racks, a wall screen with code, 2 screens on each desk |
+| Ship & Care | A control room with a rocket behind the window |
+
+The light look shows the day pictures. The dark look shows the night pictures. A room that has not started is dim, unless somebody works in it.
+
+**Places.** 8 desks, 3 extra spots, 4 queue spots and 1 front spot in each room. Every door is in the middle of the building. People walk along the front of the room and through the aisle, not across the furniture. The way is a short list of straight lines (`map::way`); the tile grid and the path search are gone.
+
+**People.** The name of an agent selects 1 of the 6 people, and its colour selects the shirt. So an agent looks the same in each room. A working person types at the desk, or reads when the person has no desk. An idle person sits still.
+
+**Text.** A name tag is under each person. A speech bubble shows real data only: the label of the live run, the fixed "waits on you" label, or "Failed". The people of a queue share 1 tag with the count. The run dots are not on the map; the hover card and the list show them. The emoji of an agent shows in the hover card and in the list.
+
+**Motion.** As in §8.13 and §8.14: every walk has a real cause, and no person walks when the page opens. A change of place starts at once; the wait of 1 second is not built. While people only type, the map draws a new picture 5 to 6 times each second. During a walk it draws each frame. When nobody works or walks, it draws nothing.
+
+**Character of the owner ("You", §8.10).** Without a corridor, "You" walks inside the rooms and between the doors. This part is not designed in detail yet.

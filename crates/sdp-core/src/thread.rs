@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Level;
+use crate::{Level, PlanReview};
 
 /// Why a run was started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +72,9 @@ pub enum ThreadEntry {
         /// The chat that started the run. None: the main chat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
+        /// The person's message that the run answers, so that a retry can send it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
     },
     RunEnded {
         ts: DateTime<Utc>,
@@ -100,10 +103,19 @@ pub struct RunUsage {
 }
 
 impl ThreadEntry {
+    pub fn ts(&self) -> DateTime<Utc> {
+        match self {
+            ThreadEntry::Person { ts, .. }
+            | ThreadEntry::System { ts, .. }
+            | ThreadEntry::RunStarted { ts, .. }
+            | ThreadEntry::RunEnded { ts, .. } => *ts,
+        }
+    }
+
     /// A run start with no level, model or chat recorded.
     pub fn run_started(ts: DateTime<Utc>, run_id: &str, agent: &str, purpose: RunPurpose) -> ThreadEntry {
         let (run_id, agent) = (run_id.to_string(), agent.to_string());
-        ThreadEntry::RunStarted { ts, run_id, agent, purpose, level: None, model: None, chat: None }
+        ThreadEntry::RunStarted { ts, run_id, agent, purpose, level: None, model: None, chat: None, asked: None }
     }
 
     /// A run end with no model or usage recorded.
@@ -134,10 +146,48 @@ pub struct RunView {
     pub text: String,
     pub structured: Option<Value>,
     pub started: DateTime<Utc>,
+    pub ended: Option<DateTime<Utc>>,
     pub level: Option<Level>,
     /// The model that the CLI reported, or else the one that the app asked for.
     pub model: Option<String>,
     pub usage: Option<RunUsage>,
+}
+
+impl RunView {
+    /// The review of a score run, when it is a valid one.
+    pub fn review(&self) -> Option<PlanReview> {
+        let review: PlanReview = serde_json::from_value(self.structured.clone()?).ok()?;
+        review.validate().ok().map(|_| review)
+    }
+}
+
+/// The name of 1 row of a thread. It stays right when other rows come in between (a git pull).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKey {
+    Run(String),
+    Line { ts: DateTime<Utc>, text: String },
+}
+
+impl ThreadItem {
+    pub fn key(&self) -> RowKey {
+        match self {
+            ThreadItem::Run(r) => RowKey::Run(r.run_id.clone()),
+            ThreadItem::Person { ts, text, .. } | ThreadItem::System { ts, text } => {
+                RowKey::Line { ts: *ts, text: text.clone() }
+            }
+        }
+    }
+
+    pub fn is(&self, key: &RowKey) -> bool {
+        match (self, key) {
+            (ThreadItem::Run(r), RowKey::Run(id)) => r.run_id == *id,
+            (
+                ThreadItem::Person { ts, text, .. } | ThreadItem::System { ts, text },
+                RowKey::Line { ts: t, text: x },
+            ) => ts == t && text == x,
+            _ => false,
+        }
+    }
 }
 
 /// What the thread view draws: entries with each run's start and end merged.
@@ -172,14 +222,16 @@ pub fn fold_thread(entries: &[ThreadEntry], live: &HashSet<String>) -> Vec<Threa
                     text: String::new(),
                     structured: None,
                     started: *ts,
+                    ended: None,
                     level: *level,
                     model: model.clone(),
                     usage: None,
                 }));
             }
-            ThreadEntry::RunEnded { run_id, status, text, structured, model, usage, .. } => {
+            ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 if let Some(ThreadItem::Run(r)) = runs.get(run_id.as_str()).and_then(|i| items.get_mut(*i)) {
                     r.state = RunState::Ended(*status);
+                    r.ended = Some(*ts);
                     r.text = text.clone();
                     r.structured = structured.clone();
                     r.usage = usage.clone();

@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use crate::remote::redact;
+
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("git not found. Install git.")]
@@ -18,10 +20,11 @@ pub enum CommitOutcome {
     NothingToCommit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushOutcome {
-    Pushed,
-    NoRemote,
+impl GitError {
+    /// Git refused a commit because it has no name or no email.
+    pub(crate) fn no_identity(&self) -> bool {
+        matches!(self, GitError::Failed { stderr, .. } if stderr.contains("Please tell me who you are"))
+    }
 }
 
 fn run(root: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -30,6 +33,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Output, GitError> {
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0") // fail instead of waiting for a password nobody sees
+        .env("LC_ALL", "C") // `no_identity` reads the messages
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { GitError::NotFound } else { failed(args, &e.to_string()) }
@@ -37,7 +41,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Output, GitError> {
 }
 
 fn failed(args: &[&str], stderr: &str) -> GitError {
-    GitError::Failed { cmd: format!("git {}", args.join(" ")), stderr: stderr.trim().to_string() }
+    GitError::Failed { cmd: redact(&format!("git {}", args.join(" "))), stderr: redact(stderr.trim()) }
 }
 
 fn ok(root: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -65,15 +69,6 @@ pub fn commit_all(root: &Path, path: &Path, message: &str) -> Result<CommitOutco
     }
     ok(root, &["commit", "-q", "-m", message, "--", &path])?;
     Ok(CommitOutcome::Committed)
-}
-
-/// Plain `git push`: the branch's upstream decides where it goes, not the app.
-pub fn push(root: &Path) -> Result<PushOutcome, GitError> {
-    if ok(root, &["remote"])?.stdout.iter().all(u8::is_ascii_whitespace) {
-        return Ok(PushOutcome::NoRemote);
-    }
-    ok(root, &["push", "-q"])?;
-    Ok(PushOutcome::Pushed)
 }
 
 /// `git config user.name`, or None when it is not set.
@@ -127,30 +122,17 @@ mod tests {
     }
 
     #[test]
-    fn push_without_remote() {
-        let d = studio();
-        assert_eq!(push(d.path()).unwrap(), PushOutcome::NoRemote);
-    }
-
-    #[test]
-    fn push_to_bare_remote() {
-        let d = studio();
-        let remote = tempfile::tempdir().unwrap();
-        git(remote.path(), &["init", "--bare", "-q"]);
-        write(d.path(), "projects/a/x.md", "v1");
-        commit_all(d.path(), Path::new("projects/a"), "v1").unwrap();
-        git(d.path(), &["remote", "add", "origin", &remote.path().to_string_lossy()]);
-        git(d.path(), &["push", "-q", "-u", "origin", "HEAD"]);
-        write(d.path(), "projects/a/x.md", "v2");
-        commit_all(d.path(), Path::new("projects/a"), "v2").unwrap();
-        assert_eq!(push(d.path()).unwrap(), PushOutcome::Pushed);
-        assert_eq!(git(remote.path(), &["log", "-1", "--format=%s"]), "v2");
-    }
-
-    #[test]
     fn failed_command_reports_stderr() {
         let d = studio();
         let err = commit_all(d.path(), Path::new("no/such/path"), "x").unwrap_err();
         assert!(matches!(err, GitError::Failed { ref cmd, .. } if cmd.starts_with("git add")), "{err:?}");
+    }
+
+    #[test]
+    fn an_error_shows_no_credential() {
+        let d = studio();
+        let url = "https://person:MADE-UP@host.test/x.git";
+        let err = ok(d.path(), &["add", "--", url]).unwrap_err().to_string();
+        assert!(err.contains("host.test") && !err.contains("MADE-UP") && !err.contains("person"), "{err}");
     }
 }

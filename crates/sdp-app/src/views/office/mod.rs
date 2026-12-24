@@ -17,11 +17,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_core::StageKind;
 use sdp_core::office::{Capacity, Counts, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
+use sdp_core::{RunDot, StageKind};
 
 use crate::theme::Tokens;
-use crate::views::parts::{DotState, run_dot};
+use crate::views::parts::run_dot;
 use art::Art;
 use camera::Camera;
 use list::ListRow;
@@ -724,14 +724,14 @@ impl OfficePage {
     }
 }
 
-fn dot_state(dot: Dot) -> DotState {
+fn dot_state(dot: Dot) -> RunDot {
     match dot {
-        Dot::Waiting => DotState::Waiting,
-        Dot::Running => DotState::Running,
-        Dot::Done => DotState::Done,
-        Dot::Failed => DotState::Failed,
-        Dot::Cancelled => DotState::Cancelled,
-        Dot::Interrupted => DotState::Interrupted,
+        Dot::Waiting => RunDot::Waiting,
+        Dot::Running => RunDot::Running,
+        Dot::Done => RunDot::Done,
+        Dot::Failed => RunDot::Failed,
+        Dot::Cancelled => RunDot::Cancelled,
+        Dot::Interrupted => RunDot::Interrupted,
     }
 }
 

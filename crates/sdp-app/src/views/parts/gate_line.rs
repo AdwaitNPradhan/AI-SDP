@@ -12,7 +12,7 @@ pub fn gate_text(report: &GateReport) -> String {
     let missing: Vec<&GateCheck> = report.checks.iter().filter(|c| !c.ok).collect();
     let words: Vec<&str> =
         missing.iter().map(|c| if c.needs.is_empty() { &c.label } else { &c.needs }.as_str()).collect();
-    // A check with no "needs" words is a plain statement, such as "No gate in this version".
+    // A check with no "needs" words is a plain statement, such as "Gate comes later".
     let prefix = if missing.iter().all(|c| c.needs.is_empty()) { "" } else { "Needs: " };
     format!("{prefix}{}", words.join(" · "))
 }
@@ -36,8 +36,8 @@ mod tests {
             check("Sum", false, ""),
         ];
         assert_eq!(gate_text(&GateReport { passed: false, checks }), "Needs: research 2 of 5 · Sum");
-        let none = GateReport { passed: false, checks: vec![check("No gate in this version", false, "")] };
-        assert_eq!(gate_text(&none), "No gate in this version");
+        let none = GateReport { passed: false, checks: vec![check("Gate comes later", false, "")] };
+        assert_eq!(gate_text(&none), "Gate comes later");
         assert_eq!(gate_text(&GateReport { passed: true, checks: vec![] }), "Gate passed");
     }
 }

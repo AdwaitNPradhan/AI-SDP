@@ -1,7 +1,8 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
+use chrono::{DateTime, Local, Utc};
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{Level, LimitState, LimitStatus, RunUsage};
+use sdp_core::{Level, LimitState, LimitStatus, RunDot, RunUsage, RunView};
 use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
@@ -49,8 +50,6 @@ pub fn save_pasted_image(
     }
 }
 
-pub use sdp_core::web_link;
-
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -63,6 +62,14 @@ pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     flag.map(Into::into).into_iter().chain([path.as_os_str().to_owned()]).collect()
 }
 
+/// 1 chat of 1 stage. What the person does in a chat stays with it. `chat`: None is Main.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub project: String,
+    pub stage: StageKind,
+    pub chat: Option<String>,
+}
+
 /// Which header buttons and inputs are on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderActions {
@@ -71,6 +78,18 @@ pub struct HeaderActions {
     pub composer: bool,
     pub unlock: bool,
 }
+
+/// The stages that this build can lock.
+pub fn is_complete(stage: StageKind) -> bool {
+    matches!(stage, StageKind::Discuss | StageKind::FeatureLock)
+}
+
+/// What an empty chat says in a stage that this build cannot lock.
+pub const LATER_STAGE: &str = "This stage is not complete in this build. You can chat with agents here, and they can \
+    use the files from the stage before. Lock and Next stage come in a later build.";
+
+/// Why Lock and Next stage are off there.
+pub const LATER_BUTTON: &str = "This stage is not complete in this build. Lock and Next stage come in a later build.";
 
 pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: usize) -> HeaderActions {
     HeaderActions {
@@ -82,14 +101,7 @@ pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: 
     }
 }
 
-/// The stage a project is at: the first one that is not locked (the last one when all are).
-pub fn current_stage(stages: &[(StageKind, StageState)]) -> StageKind {
-    stages
-        .iter()
-        .find(|(_, s)| s.status != StageStatus::Locked)
-        .or(stages.last())
-        .map_or(StageKind::Discuss, |(k, _)| *k)
-}
+pub use sdp_core::current_stage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CardStatus {
@@ -127,6 +139,37 @@ impl CardStatus {
     pub fn is_live(&self) -> bool {
         matches!(self, CardStatus::Waiting | CardStatus::Running)
     }
+}
+
+/// The circle of a run. It comes from the same status as the run card.
+pub fn dot_of(card: &CardStatus) -> RunDot {
+    match card {
+        CardStatus::Waiting => RunDot::Waiting,
+        CardStatus::Running => RunDot::Running,
+        CardStatus::Done => RunDot::Done,
+        CardStatus::Failed(_) => RunDot::Failed,
+        CardStatus::Cancelled => RunDot::Cancelled,
+        CardStatus::Interrupted => RunDot::Interrupted,
+    }
+}
+
+/// When a message was sent, in the time zone of this computer: "Just now", "10:42" or "24 Dec".
+pub fn time_label(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (at, today) = (ts.with_timezone(&Local), now.with_timezone(&Local));
+    if (now - ts).num_seconds() < 60 {
+        "Just now".to_string()
+    } else if at.date_naive() == today.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%-d %b").to_string()
+    }
+}
+
+/// The hover text of a circle: "Trend researcher · Research: Login · Done · fast · haiku · 41 s".
+pub fn run_hint(agent: &str, run: &RunView, card: &CardStatus) -> String {
+    let mut parts = vec![agent.to_string(), purpose_label(&run.purpose), card.label().to_string()];
+    parts.extend(readout_parts(run.level, run.model.as_deref(), run.usage.as_ref()));
+    parts.join(" · ")
 }
 
 /// What the UI has seen of one run's stream.
@@ -201,7 +244,7 @@ pub fn readout(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsag
 pub fn usage_note(limit: Option<&LimitStatus>, today_cost: f64) -> Option<(String, bool)> {
     match limit {
         Some(l) if l.status == LimitState::Rejected => {
-            let reset = l.resets_at.map(|at| format!(", resets {}", at.with_timezone(&chrono::Local).format("%H:%M")));
+            let reset = l.resets_at.map(|at| format!(", resets {}", sdp_core::reset_text(at, &chrono::Local::now())));
             Some((format!("Limit reached{}", reset.unwrap_or_default()), true))
         }
         Some(LimitStatus { status, used_pct: Some(pct), .. }) => {
@@ -266,7 +309,56 @@ mod tests {
     use super::*;
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
-    use sdp_core::StageStatus;
+    use sdp_core::{StageStatus, web_link};
+
+    #[test]
+    fn waiting_until_spawned() {
+        let mut live = LiveRun::default();
+        assert_eq!(dot_of(&live.status), RunDot::Waiting);
+        apply_run_event(&mut live, &AgentEvent::Spawned { pid: 1 });
+        assert_eq!(dot_of(&live.status), RunDot::Running);
+    }
+
+    /// A thread of milestone 1 has no level, model or usage.
+    #[test]
+    fn run_hint_works_without_a_readout() {
+        let mut run = RunView {
+            run_id: "r1".into(),
+            agent: "a".into(),
+            purpose: RunPurpose::Research { feature: "Login".into() },
+            state: sdp_core::RunState::Running,
+            text: String::new(),
+            structured: None,
+            started: chrono::Utc::now(),
+            ended: None,
+            level: None,
+            model: None,
+            usage: None,
+        };
+        assert_eq!(run_hint("Researcher", &run, &CardStatus::Done), "Researcher · Research: Login · Done");
+        (run.level, run.model) = (Some(Level::Fast), Some("haiku".into()));
+        let hint = run_hint("Researcher", &run, &CardStatus::Running);
+        assert_eq!(hint, "Researcher · Research: Login · Running · fast · haiku");
+    }
+
+    #[test]
+    fn time_labels() {
+        use chrono::{Duration, Local, NaiveDate, TimeZone as _, Utc};
+        let day = |d: u32, h: u32, m: u32| {
+            let naive = NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+            Local.from_local_datetime(&naive).earliest().unwrap().with_timezone(&Utc)
+        };
+        let now = day(24, 12, 0);
+        assert_eq!(time_label(now - Duration::seconds(59), now), "Just now");
+        assert_eq!(time_label(now - Duration::seconds(60), now), "11:59");
+        assert_eq!(time_label(day(24, 0, 0), now), "00:00");
+        assert_eq!(time_label(day(23, 23, 59), now), "23 Dec");
+        assert_eq!(time_label(day(4, 10, 42), now), "4 Dec");
+        // Midnight is no border for a message of a moment ago.
+        assert_eq!(time_label(day(23, 23, 59) + Duration::seconds(30), day(24, 0, 0)), "Just now");
+        // The clock of a teammate can be ahead.
+        assert_eq!(time_label(now + Duration::seconds(90), now), "Just now");
+    }
 
     #[test]
     fn marks_are_distinct() {
@@ -362,7 +454,6 @@ mod tests {
 
     #[test]
     fn usage_note_prefers_the_limit() {
-        use chrono::TimeZone as _;
         use sdp_core::{LimitState, LimitStatus};
         let limit = |status, used_pct| LimitStatus { status, resets_at: None, used_pct };
         assert_eq!(usage_note(Some(&limit(LimitState::Ok, Some(38))), 4.2), Some(("5h 38%".to_string(), false)));
@@ -370,10 +461,10 @@ mod tests {
         // No share from the CLI: the cost of today, and nothing at all when that is 0.
         assert_eq!(usage_note(Some(&limit(LimitState::Ok, None)), 1.5), Some(("Today $1.50".to_string(), false)));
         assert_eq!(usage_note(None, 0.0), None);
-        let reset = chrono::Utc.with_ymd_and_hms(2026, 12, 24, 14, 5, 0).unwrap();
+        let reset = chrono::Utc::now();
         let rejected = LimitStatus { status: LimitState::Rejected, resets_at: Some(reset), used_pct: Some(100) };
         let time = reset.with_timezone(&chrono::Local).format("%H:%M");
-        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets {time}"), true)));
+        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets at {time}"), true)));
         let no_time = limit(LimitState::Rejected, None);
         assert_eq!(usage_note(Some(&no_time), 0.0), Some(("Limit reached".to_string(), true)));
     }

@@ -1,6 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+Last update: 2026-12-24 16:52
+
+**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). Not on `main`: Settings page, notifications, Agents page, the office view, and the stages from Prototype on.
+
+| Part | State at 16:52 |
+|---|---|
+| Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
+| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 617 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **Settings page: built, not on `main`.** Its full run is green (632 tests), but its review found 3 faults to fix first: a restart of the engine loses typed answers with no word, half-typed text is saved when the person changes to another app, and a bad agents folder can lock the person out. **Not built:** notifications, agent tuning, Agents page, command palette. Until then, Office, Agents and Settings say in plain words that they are not in this build, and what works today. The empty stages from Prototype on say it too. |
+| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
+| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 to 5 of 30 are built and reviewed one by one on their branch; task 6 is in work. A full review comes before the landing. With the yes of the owner, 1 test at 16:38 showed that a sandboxed run did not find a test item in the macOS Keychain, so the work on agents that write code goes on. The cause of the protection is not proven yet: the program `security` did start in the sandbox. The sandbox also lets a run write to the temporary folder of the CLI. Task B1 examines both. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
+
+**Usage of the account at 16:46 (read from the app):** the 5-hour allowance is 92% used and resets at 18:20. At 93% the builders start no new task, and all work goes on after the reset. The weekly limit is 15% used and resets at 19:30. Extra usage stays off (the owner keeps the limit).
 
 ## 1. Where the product stands
 
@@ -10,18 +21,20 @@ Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning 
 | An agent scores how precise the plan is | Done | Milestone 1 (rubric of 8 criteria, bar 80) |
 | Feature research starts by itself | Done | Milestone 1 (starts when the score reaches the bar) |
 | Lock, Pass, and Unlock with a reason | Done | Milestone 1 and `ffd96b2` |
-| Question cards, answers, re-score, web answers to check | In work | Milestone 2, phase A |
-| Gate checklist, next steps, Summary | In work | Milestone 2, phase A |
-| Auto model choice that respects the subscription limit | In work | Milestone 2, phase A |
-| Several chats in a stage, message actions, `@` and `/` pop-ups | In work | Milestone 2, phase B |
-| Feature Lock sets time, approach and order for each feature | In work | Milestone 2, phase C |
-| XP, levels, streak, achievements; artifact viewer | In work | Milestone 2, phase D |
-| The "Quiet" look, light and dark | In work | Milestone 2, phase A (first 3 tasks done) |
-| Home page, settings, notifications, agents page, logo, `.app` bundle | In work | App shell session |
-| Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
-| Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
+| Question cards, answers, re-score, web answers to check | Done | Milestone 2, phase A, on `main` |
+| Gate checklist, next steps, Summary | Done | Milestone 2, phase A, on `main` |
+| Auto model choice that respects the subscription limit | Done | Milestone 2, phase A, on `main` |
+| Several chats in a stage, message actions, `@` and `/` pop-ups | Done | Milestone 2, phase B, on `main` |
+| Feature Lock sets time, approach and order for each feature | Done | Milestone 2, phase C, on `main` |
+| XP, levels, streak, achievements; artifact viewer | Done | Milestone 2, phase D, on `main` |
+| The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
+| Home page, first run, logo, script for the `.app` bundle | Done | App shell part 1, on `main` |
+| Settings page, notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
+| Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, task 1 of 30 built | Milestone 3 (section 4) |
+| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design follows milestone 3 | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
-| **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Spec written, plan in work | `docs/superpowers/specs/2026-12-24-office-view-design.md`; branch `office-view` (section 4) |
+| **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Map with own pixel art works with demo data; pointer, list, keys and real data are next | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); branch `office-view` |
+| **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Done: it goes back to the exact place before, and to Home when there is no earlier place; text that is not sent stays. Tested by program; nobody pressed it with a real mouse yet. The office view gets it too | On `main` |
 | Productivity numbers and the 3D studio | Not started | Later. The events that they need are recorded since milestone 1. |
 | Signing and notarization | Left to the owner | Needs the owner's Apple Developer ID |
 
@@ -45,6 +58,28 @@ Last update: 2026-12-24 05:00 (night run, owner away). This file is the morning 
 | 04:45 | The fresh reviewer of the office view spec found 6 open questions and 10 places where the map could show something untrue. The spec has a fix for each (`3dc26e8`). |
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
 | 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list. A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
+| 05:00 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
+| 05:05 | The usage allowance of the account ran out (it was used up in less than 1 hour by 3 sessions with many parallel subagents). Every session stopped: the governor, both builders and their subagents. The plan for the office view and the plan for milestone 3 part 1 were in work and were cut off. |
+| 11:13 | The sessions work again (the allowance came back at 09:10). The governor set 2 rules to make the allowance last: milestone 2 has priority, and each session runs at most 1 subagent at a time. |
+| 11:24 | The disk was full a second time and a build failed for it. The governor freed 9 GB (decision 25). |
+| 11:30 | Office view: phase A of the plan is written (4 tasks, the pure rules). The first builder works on it. |
+| 11:41 | Office view: the 4 tasks of phase A are built (39 tests). The review of task 3 found 1 fault (2 runs with the same start time could change places); it is fixed. Look check of milestone 2 in light and dark: it works; 3 small findings went to its builder. |
+| 11:47 | Usage read from the app: 71% of the 5-hour allowance is used (resets 16:10). New rules for the builders (decision 26). The app shell builder pauses after its task in hand. Office view: a clean-up task added 10 tests (49 pass). |
+| 11:54 | Usage: 81%. Office view: phase A is complete and reviewed (49 tests); the branch now holds milestone 2 up to its formatted, lint-clean commit `a8196cc`; task 1 of phase B is built. A timer is set for 16:14 to continue after the allowance comes back. |
+| 11:58 | The owner answered: keep the limit. Extra usage stays off; the work continues in steps after each reset. |
+| 12:04 | The office view plan is complete (18 tasks) and committed. |
+| 13:31 | The owner wrote "continue please". Usage is at 0% (resets 18:20). The governor cancelled its 2 timers, released the app shell builder, set the build lock and the pace rule, and started task 2 of the office map page. Milestone 2 continues from `51cad41`. |
+| 13:35 | The owner saw the first office map and rejected it. The governor first prepared art from `pixel-office` (MIT licence). |
+| 13:40 | The owner decided: "redesign to avoid copyrights. even the sprites." The governor deleted that art before any commit, and drew its own rooms and people with a script. |
+| 13:50 | The new office map is committed on `office-view` (`6e80724`). The app shell builder continues with part 1. |
+| 14:10 | Milestone 2, phases A and B, landed on `main` with 2 fixes from the review. Usage is above the line; the office view pauses after its task in hand. |
+| 14:41 | Usage 49%, the line is 29%. The app shell pauses after its task in hand. |
+| 15:05 | All of milestone 2 landed on `main` after 2 more reviews and their fixes. The app shell starts again. |
+| 15:15 | The owner asked for a way back from every page. The app shell builder has the order. |
+| 15:41 | Milestone 2 is complete: the last review fixes are on `main`. Its builder waits; milestone 3 starts after the review of its plan. |
+| 15:52 | **Security fix on `main`.** Before it, the error text of a failed run could hold a web address with a login in it; the app saved that text in the chat file, committed it, and "Push to team" could send it. Found by the review of the app shell. Now each error text is cleaned before it is shown or saved. Limits: a plain API key that stands alone is not found, and a secret that is already in the git history stays there. 1 test that failed on a busy computer is corrected too. |
+| 16:05 | The owner asked for all stages from Prototype to the end, in a new session. It started. |
+| 16:11 | Part 1 of the app shell is on `main`, before the Settings page, because the owner waits for the Back button. |
 
 Sessions that work now:
 
@@ -73,7 +108,7 @@ Each line is a decision that the owner can change. The reason is after the dash.
 14. **Build runs use the Claude CLI's own sandbox, and the app proves the sandbox with a real test before the first coding run** — a wrong setting could turn the sandbox off without a sign. If the proof fails, the app does not code. **The owner should check this decision first.** The CLI's own documents say that this sandbox "isn't a security boundary": a run can send the code that it can read to an approved package host, and the macOS Keychain is not covered. The spec blocks what it can (no secrets readable, own package caches for each project, the Keychain tool blocked and tested, approval on this machine only) and the setup card says the rest in plain words. So build runs are for plans and clients that the owner trusts. The stronger option, a virtual machine, needs a copy of the login token, which the vendor's rules do not allow. Details: milestone 3 spec, §8.25 and §9.4.
 15. **Passed tasks merge by themselves into a branch that the app owns. Only the owner's click moves code to the main branch.** Nothing is pushed.
 
-16. **Office view: a 2D map drawn by the app with plain shapes, in the Quiet look.** No pixel art, no 3D, no image files. Each stage is a room and each agent is a character. A character moves only when a real run changes. The owner has a character too ("You"). The map only opens things; it has no Lock, Pass or Stop.
+16. **(The look was changed by the owner, see 27.) Office view: a 2D map drawn by the app with plain shapes, in the Quiet look.** No pixel art, no 3D, no image files. Each stage is a room and each agent is a character. A character moves only when a real run changes. The owner has a character too ("You"). The map only opens things; it has no Lock, Pass or Stop.
 17. **The governor builds the office view with subagents, and a fresh reviewer checks it** — no new builder session could be started (see 04:27). The rules part starts now, because it adds only new files. The map part starts when milestone 2 is on `main`.
 
 18. **Milestone 3 changes 1 rule of milestone 1: Prototype, Prototype Lock and Build can be unlocked with a reason, also after Feature Lock.** Discuss and Feature Lock stay closed after Feature Lock, because they hold the scope. Reason: a build stage that was locked too early had no way back.
@@ -82,15 +117,20 @@ Each line is a decision that the owner can change. The reason is after the dash.
 21. **The office map never shows a number of its own.** Each count, text, time and cost comes from the same source as the chat, the Summary and Home. A live run shows no cost and no timer on the map, because the cost is known only at the end.
 22. **Feature research can search the web but can no longer open any page that it wants.** A line in a client's plan, or a web page, could tell the research agent to open an address that carries the plan text to another server. Milestone 2 made question research search-only for this reason; this decision does the same for feature research. Cost: a research report rests on search results, not on full pages. Page fetch can come back as a setting that is off by default.
 23. **A plan review can list at most 60 features.** Each feature starts 1 research run, and a plan text could ask for 300.
+24. **For the office view, a mid model types the code that the plan already holds in full, and a strong model reviews each task.** The plan itself (with the complete code and tests) came from the strongest model. Reason: the usage allowance ran out once; typing needs no design judgment; the tests and the reviews catch a typing fault. The builders of milestone 2 and of the app shell keep their own settings.
+25. **The governor deleted 2 build caches to free the disk**: its own (6 GB, 04:57) and the old debug cache of the main checkout (7 GB, 11:25, after the disk was full a second time and no build used it). The release build of the main checkout stays, because a running app uses it. A build makes a cache again when it needs it.
+26. **Builders use a mid model for mechanical tasks, and the app shell builder pauses when the allowance is short.** The first rule was "strongest model for every builder". The usage numbers show that this rule stops all work after about 50 minutes in each 5-hour window. New rule: a mid model writes code when the task brief already holds the complete code or the task is mechanical; the strongest model stays for tasks that need judgment and for the reviews of engine, safety and data code. Each session runs 1 helper at a time and makes fewer turns. When the allowance is short, milestone 2 gets it first, because every other part waits for it. Proof from the office view: 5 tasks built this way, 49 tests pass, and the strong reviewers still found the 1 real fault. The owner can reverse this with 1 word; then the governor goes back to the strongest model everywhere.
+27. **Office view: pixel art, all of it our own** — decided by the owner at 13:35 and 13:40. No picture, sprite or code from another project is used, also not from projects with a free licence. The script `crates/sdp-app/assets/office/make.py` draws everything, so the owner can change a room or a person there. The owner saw the result and wrote "keep it for now".
+28. **The sessions select the model and the effort for each task** — the owner said: "self optimize the effort and model then". This replaces decisions 24 and 26. A mid model does tasks that the plan fully specifies, tests, small fixes and reviews of small changes. A strong model does engine work, work with a risk of data loss, drawing code, and the reviews of these. The strongest model does only the review of a whole branch before it lands and the final UI and UX review. The pace has a line: 25% of the allowance at 14:30, 45% at 15:30, 65% at 16:30, 85% at 17:30. Above the line, the office view stops first, then the app shell. No test and no review is skipped to save allowance.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
 ## 4. What comes next
 
 1. Milestone 2 lands on `main`. The governor checks it (format, strict lint, all tests, a run of the app) and pushes.
-2. The app shell lands on `main`. Same checks. Release `.app` built. Push.
+2. The app shell lands on `main`. Same checks. Release `.app` built. Push. The final review of the look and the use has 1 fixed check: from every screen, and from every box on top of it, a person gets back to Home with the mouse only.
 3. Milestone 3 (spec: `docs/superpowers/specs/2026-12-24-milestone-3-design.md`, in work): client repo, task graph, a runner that codes each task in its own git worktree, a review loop with at most 3 rounds, gates for Prototype, Prototype Lock and Build, and a task board.
-4. **Office view** (must-have; spec: `docs/superpowers/specs/2026-12-24-office-view-design.md`): a 2D office map inside the app. Each stage is a room. Each agent is a character that sits, waits or walks when its real run changes state. Pan, zoom, hover, click, keys, and a list view. Original art in the Quiet look. 4 phases: rules (now), map (after milestone 2 lands), list and keys, the owner's own character. It is in the final review. If it is not finished and green tonight, the rest is pushed without it and this file says so.
+4. **Office view** (must-have; spec: `docs/superpowers/specs/2026-12-24-office-view-design.md`): a 2D office map inside the app. Each stage is a room. Each agent is a character that sits, waits or walks when its real run changes state. Pan, zoom, hover, click, keys, and a list view. Own pixel art. Phases: rules (done), map (works with demo data), list and keys, the owner's own character, real data (after milestone 2 lands).
 5. Milestone 4: Ship & Care, change requests, Sync stages, retainer increments, pull requests.
 6. Milestone 5: Codex adapter, productivity numbers, and the 3D studio if the owner still wants it after the office view.
 
@@ -162,16 +202,26 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at `2ee4180` |
+| Check | `main` at the code of `3cbdf96` (milestone 2, app shell part 1 and the fixes of its full review) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 123 passed, 0 failed, 4 ignored (the 4 are live tests that need `SDP_LIVE=1`) |
-| Pushed to `origin/main` | yes, `2ee4180` |
+| `cargo test --workspace` | green: 617 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
+| App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
+| Pushed to `origin/main` | yes |
+
+Known limits on `main`: a copied chat also remembers messages that came after the copy point (accepted; the chat says so); the Save button of the feature table can appear only after the open cell closes; 3 tests of the usage limit depend on time and can fail on a very slow computer. **Not tried by anyone:** the copy of a chat with the real CLI, the button "Cancel the waiting run" on screen, the Tab key on the file rows, and an edit of the feature table by hand. From the app shell: a chat file that cannot be read counts as no cost, so the money limit of a day can let too much through by that chat; 2 copies of the app that change settings in the same moment can lose 1 change.
+
+For the owner to decide later: events do not record who did an action, so after a sync the locks of a teammate also give you XP and badges.
+
+`main` is now at a later commit that adds only files under `docs/` (this page, the 2 new specs and the research notes). No code changed after `2ee4180`, so the checks above still hold.
 
 ## 7. What the owner must do
 
+- ~~Decide how to use the usage allowance of the account.~~ **Decided by the owner at 11:58: keep the limit** (extra usage stays off). So the work runs in steps of about 50 minutes in each 5-hour window, with a stop between them.
+- **Free disk space.** The disk was at 100% at 04:56 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
+- **Check the bundle id of the app: `com.fleapo.ai-sdp`.** The app shell builder chose it; macOS reads it from the debug bundle. A change after the first release makes macOS treat the app as a new app (settings and permissions start again), so change it now if it is wrong. The bundle script needs the tool `jq` on the Mac that builds.
 - Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
 - Check 1 point with the vendor of the CLI: its rules say that a product that starts the CLI needs the vendor's commercial terms. The research note (section 3) has the details. This is a plain reading of a public page, not legal advice.
 - Optional: tell the first session "start a builder for the office view". It then starts a separate builder session, and the governor only directs and reviews.

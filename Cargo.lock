@@ -6472,6 +6472,9 @@ dependencies = [
  "chrono",
  "dirs 7.0.0",
  "gpui-kit",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "sdp-agents",
  "sdp-core",
  "serde",
@@ -6494,6 +6497,7 @@ dependencies = [
  "thiserror 2.0.24",
  "toml 1.2.3+spec-1.1.0",
  "url",
+ "uuid",
  "zip",
 ]
 
