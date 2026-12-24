@@ -31,6 +31,7 @@ use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
+use crate::shell::history::History;
 use crate::shell::home_model::HomeModel;
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::shell::store::SettingsStore;
@@ -91,8 +92,8 @@ pub struct Workspace {
     pub refocus: bool,
     /// XP, streak and badges; read again after each event that can change them.
     pub progress: Option<Progress>,
-    /// The page that comes back when the achievements page closes.
-    back: Page,
+    /// Where the person was, for Back.
+    pub history: History,
     pub toast: Option<String>,
     /// The file in the wide pane, in place of the right panel.
     pub viewer: Option<Viewer>,
@@ -182,7 +183,7 @@ impl Workspace {
             shown_in_full: None,
             refocus: false,
             progress: None,
-            back: Page::Home,
+            history: History::default(),
             toast: None,
             viewer: None,
             seen_badges: None,
@@ -198,6 +199,8 @@ impl Workspace {
         }
         // The project is ready behind Home.
         ws.open_page(Page::Home, cx);
+        // Nothing of this start is a step of the person.
+        ws.history = History::default();
         ws.home.update(cx, |home, cx| home.refresh(cx));
         ws
     }
@@ -246,13 +249,11 @@ impl Workspace {
     }
 
     pub fn show_achievements(&mut self, open: bool, cx: &mut Context<Self>) {
-        if open {
-            if self.page != Page::Achievements {
-                self.back = self.page.clone();
-            }
-            self.read_progress(cx);
+        if !open {
+            return self.go_back(cx);
         }
-        self.open_page(if open { Page::Achievements } else { self.back.clone() }, cx);
+        self.read_progress(cx);
+        self.open_page(Page::Achievements, cx);
     }
 
     /// The form for a new project can cover the page.
@@ -469,8 +470,12 @@ impl Workspace {
 
     /// A click on a row of "Needs you": the stage opens and the step runs.
     pub fn open_need(&mut self, need: NeedItem, cx: &mut Context<Self>) {
+        let (from, mut steps) = (self.place(), self.history.clone());
         self.select(need.project, need.stage, cx);
         self.run_step(need.action, cx);
+        // 1 click is 1 step, also when the action goes on from the stage.
+        steps.push(from, &self.place());
+        self.history = steps;
     }
 
     /// The table is in Main, under the run that wrote the list.
@@ -905,8 +910,7 @@ impl Workspace {
             self.viewer = None;
         }
         self.notice = None;
-        self.page = Page::Stage;
-        (self.selected, self.chat) = (Some((slug, stage)), chat);
+        self.move_to(Page::Stage, Some((slug, stage)), chat);
         self.refresh_view(true, cx);
         cx.notify();
     }
@@ -1797,6 +1801,24 @@ mod tests {
         table.update(cx, |t, cx| t.restore(1, cx));
         assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2, 3]);
         table.read_with(cx, |t, _| assert_eq!((t.is_dirty(), t.draft_for_test().version), (false, 3)));
+    }
+
+    /// As with each way off the page: the open cell stays open with its text.
+    #[gpui_kit::test]
+    fn back_keeps_the_text_of_an_open_cell(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (_te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Name, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Sign-in");
+        cx.simulate_keystrokes("cmd-alt-left");
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_ne!(ws.selected.as_ref().unwrap().1, StageKind::FeatureLock));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
+        cx.run_until_parked();
+        table.read_with(cx, |t, cx| assert_eq!(t.open_text_for_test(cx).as_deref(), Some("Sign-in")));
     }
 
     #[gpui_kit::test]

@@ -52,7 +52,7 @@ pub fn render_xp(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> Opti
     )
 }
 
-pub fn render_achievements(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render_achievements(ws: &Workspace, t: Tokens) -> AnyElement {
     let nothing = Progress::default();
     let p = ws.progress.as_ref().unwrap_or(&nothing);
     let earned = p.badges.iter().filter(|b| b.earned.is_some()).count();
@@ -68,15 +68,7 @@ pub fn render_achievements(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace
     let head = h_flex()
         .gap_3()
         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Achievements"))
-        .child(div().text_sm().font_family(MONO).text_color(t.mute).child(format!("{earned}/{}", p.badges.len())))
-        .child(div().flex_1())
-        .child(
-            Button::new("close-achievements")
-                .small()
-                .ghost()
-                .label("Close")
-                .on_click(cx.listener(|this, _, _, cx| this.show_achievements(false, cx))),
-        );
+        .child(div().text_sm().font_family(MONO).text_color(t.mute).child(format!("{earned}/{}", p.badges.len())));
     let total = format!("All projects: {}", xp_line(p, None));
     div()
         .id("achievements-page")

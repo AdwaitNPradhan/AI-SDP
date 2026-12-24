@@ -295,6 +295,11 @@ impl FeatureTable {
     }
 
     #[cfg(test)]
+    pub fn open_text_for_test(&self, cx: &App) -> Option<String> {
+        self.editing.as_ref().map(|e| e.input.read(cx).value().to_string())
+    }
+
+    #[cfg(test)]
     pub fn draft_for_test(&self) -> &Estimate {
         &self.draft
     }

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -189,6 +190,7 @@ impl AppRoot {
             .role(Role::Button)
             .aria_label("AI-SDP, open Home")
             .tab_index(0)
+            .debug_selector(|| "mark".to_string())
             .px_1()
             .rounded(t.radius_btn)
             .cursor_pointer()
@@ -208,8 +210,37 @@ impl AppRoot {
     }
 }
 
+impl AppRoot {
+    /// The 1 Back button of all pages. It says where it goes.
+    fn back(&self, t: theme::Tokens, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Screen::Work(ws) = &self.screen else { return None };
+        let label = ws.read(cx).back_label()?;
+        let (ws, tip) = (ws.clone(), SharedString::from(&label));
+        let button = div()
+            .id("back")
+            .debug_selector(|| "back".to_string())
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded(t.radius_btn)
+            .cursor_pointer()
+            .text_sm()
+            .text_color(t.mute)
+            .hover(move |s| s.bg(t.wash))
+            .focus_visible(move |s| s.bg(t.wash))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_, _, cx| ws.update(cx, |ws, cx| ws.go_back(cx)))
+            .child("‹ Back");
+        Some(button)
+    }
+}
+
 impl Render for AppRoot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "dev-seed")]
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
@@ -238,12 +269,14 @@ impl Render for AppRoot {
             }
             _ => None,
         };
-        let bar = TitleBar::new().h(px(48.)).child(
+        // Clear space after the window buttons. In full screen they are gone, and the library's padding stays.
+        let bar = TitleBar::new().h(px(48.)).when(!window.is_fullscreen(), |bar| bar.pl(px(88.))).child(
             h_flex()
                 .flex_1()
                 .gap_2()
                 .items_center()
                 .child(self.mark(t, cx))
+                .children(self.back(t, cx))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
                 .child(div().flex_1())
                 .children(summary.map(|button| div().when(no_note, |d| d.pr_4()).child(button)))
@@ -305,4 +338,89 @@ fn main() {
         })
         .detach_and_log_err(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext, px};
+    use sdp_core::{ProjectConfig, StageKind, Track};
+
+    use super::{AppRoot, Screen, checks, shell, shell::pages::Page, views};
+
+    #[gpui_kit::test]
+    fn the_top_bar_has_back_on_every_page_but_a_first_home(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            views::workspace::bind_keys(cx);
+        });
+        let te = crate::test_util::test_engine();
+        // The About page reads the settings. They come from the temp folder.
+        cx.update(|cx| cx.set_global(shell::store::SettingsStore::open(te.dir.path().join("settings.toml")).0));
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let engine = te.engine.clone();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut ws = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let made = cx.new(|cx| views::workspace::Workspace::new(engine, window, cx));
+            cx.observe(&made, |_, _, cx| cx.notify()).detach();
+            ws = Some(made.clone());
+            let runner = Arc::new(checks::SystemRunner::default());
+            AppRoot { rt: rt.handle().clone(), screen: Screen::Work(made), runner, _subs: vec![] }
+        });
+        let ws = ws.unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("back").is_none(), "Home with no step");
+        // The third window button ends near 71 px. 16 px of clear space come after it.
+        let mark = cx.debug_bounds("mark").unwrap();
+        assert!(mark.left() >= px(87.), "{mark:?}");
+        let pages = [
+            Page::Office,
+            Page::Stage,
+            Page::Agents,
+            Page::Settings(shell::pages::SettingsSection::General),
+            Page::Settings(shell::pages::SettingsSection::About),
+            Page::Achievements,
+            Page::ProjectSettings("acme-crm".into()),
+        ];
+        for page in pages {
+            ws.update(cx, |ws, cx| ws.open_page(page.clone(), cx));
+            cx.run_until_parked();
+            let button = cx.debug_bounds("back").unwrap_or_else(|| panic!("no Back on {page:?}"));
+            assert!(button.size.height >= px(24.), "{button:?}");
+        }
+        cx.simulate_keystrokes("cmd-n");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("back").is_some(), "the form");
+        // A click, then Enter and Space on the button.
+        ws.update(cx, |ws, cx| {
+            ws.open_page(Page::Home, cx);
+            ws.history = Default::default();
+            ws.open_page(Page::Office, cx);
+            ws.open_page(Page::Agents, cx);
+            ws.select("acme-crm".into(), StageKind::Discuss, cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("back").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Agents));
+        for (key, expected) in [("enter", Page::Office), ("space", Page::Home)] {
+            // Tab order: the mark, then Back.
+            cx.update(|window, cx| {
+                window.blur(cx);
+                window.focus_next(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            // A button takes the press when the key comes up.
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: gpui_kit::Keystroke::parse(key).unwrap() });
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| assert_eq!(ws.page, expected, "{key}"));
+        }
+        assert!(cx.debug_bounds("back").is_none());
+    }
 }

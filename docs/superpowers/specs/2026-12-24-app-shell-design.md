@@ -194,8 +194,17 @@ The main area shows 1 page at a time. The pages are: Home, Office (a slot for th
   | AI-SDP | About AI-SDP · Settings… `⌘,` · Mute notifications `⌘⇧M` · Hide `⌘H` · Quit `⌘Q` |
   | File | New Project `⌘N` · Push to Team |
   | Edit | Undo · Redo · Cut · Copy · Paste · Select All |
-  | View | Home `⌘1` · Office `⌘2` · Agents `⌘3` · Command Palette `⌘K` · Next Stage `⌘]` · Previous Stage `⌘[` · Right Panel `⌘I` |
+  | View | Back `⌘⌥←` · Home `⌘1` · Office `⌘2` · Agents `⌘3` · Command Palette `⌘K` · Next Stage `⌘]` · Previous Stage `⌘[` · Right Panel `⌘I` |
   | Help | Keyboard Shortcuts `⌘/` |
+
+#### Back
+
+- **1 button.** It is at the left of the top bar, after the mark, on every page and on the New project form. Its tooltip and its label name the target, for example "Back to Acme CRM · Discuss". Home with no earlier place has no button.
+- **The place.** Back returns to the page, project, stage and chat before. With no earlier place it goes to Home. A step whose project or chat is gone is skipped.
+- **Steps.** The same place again adds no step, and going back adds none. A change of section inside Settings is not a step. The app keeps at most 50 steps, in memory only. There is no Forward.
+- **Layers.** What lies on top of a page (shortcuts sheet, New project form, confirm box, Summary, file viewer) closes first: 1 press closes 1 layer.
+- **No loss.** The draft of each chat stays. An open cell of the feature table keeps its text. Runs go on.
+- **Keys.** `⌘⌥←`, and View › Back. Escape stays "Close"; on Achievements it goes back.
 
 - **One place for pages.** A new file `crates/sdp-app/src/shell/pages.rs` holds the `Page` type and the 1 function that opens a page. The workspace asks it which view to draw. A new page or a new stage view plugs in there. A stage page keeps its own tabs, for example the Tasks tab of milestone 3.
 - **One shortcuts table.** A new file `crates/sdp-app/src/shell/shortcuts.rs` holds every shortcut once: keys, label, group and action. `bind_keys`, the menus, the shortcuts sheet and the command palette all read it. The 4 shortcuts of milestone 1 move into it. The shortcuts that the M2 spec leaves to its builder (pop-ups, Summary, chapters) go into the same table.

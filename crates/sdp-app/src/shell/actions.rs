@@ -27,6 +27,7 @@ actions!(
         GoAgents,
         CommandPalette,
         ShowShortcuts,
+        GoBack,
     ]
 );
 
@@ -49,6 +50,7 @@ fn binding(id: ShortcutId, keys: &'static str) -> KeyBinding {
         S::KeyboardShortcuts => KeyBinding::new(keys, ShowShortcuts, None),
         S::SendMessage => KeyBinding::new(keys, SendMessage, None),
         S::Close => KeyBinding::new(keys, CloseSheet, None),
+        S::Back => KeyBinding::new(keys, GoBack, None),
     }
 }
 
@@ -98,6 +100,7 @@ fn menus() -> Vec<Menu> {
         menu(
             "View",
             vec![
+                item(S::Back, &GoBack),
                 item(S::Home, &GoHome),
                 item(S::Office, &GoOffice),
                 item(S::Agents, &GoAgents),
@@ -128,6 +131,7 @@ pub fn on_page_actions(root: Div, cx: &mut Context<Workspace>) -> Div {
         .on_action(cx.listener(move |ws, _: &OpenAbout, _, cx| go(Page::Settings(SettingsSection::About), ws, cx)))
         .on_action(cx.listener(|ws, _: &NewProject, window, cx| ws.open_new_project(window, cx)))
         .on_action(cx.listener(|ws, _: &PushToTeam, _, cx| ws.push_to_team(cx)))
+        .on_action(cx.listener(|ws, _: &GoBack, _, cx| ws.go_back(cx)))
         .on_action(cx.listener(|ws, _: &ShowShortcuts, _, cx| ws.set_sheet_open(!ws.sheet_open, cx)))
 }
 
