@@ -279,8 +279,11 @@ impl QuestionCards {
                     .when_some(criterion, |d, label| d.child(div().text_xs().text_color(t.mute).child(label))),
             )
             .when(web.is_some(), |h| {
-                let (label, bg, fg) =
-                    if answered { ("From web, checked", t.wash, t.accent) } else { ("From web, check", t.warn_bg, t.warn) };
+                let (label, bg, fg) = if answered {
+                    ("From web, checked", t.wash, t.accent)
+                } else {
+                    ("From web, check", t.warn_bg, t.warn)
+                };
                 h.child(div().px_2().rounded_md().bg(bg).text_color(fg).text_xs().whitespace_nowrap().child(label))
             })
             .when(q.gain > 0, |h| {
@@ -298,7 +301,13 @@ impl QuestionCards {
         if s.skipped {
             let row = h_flex().pl(px(32.)).gap_2().items_center();
             let note = div().text_xs().text_color(t.mute).child("Skipped. It stays open.");
-            return v_flex().py_2p5().gap_1p5().border_t_1().border_color(t.line).child(head).child(row.child(note).child(skip("Undo")));
+            return v_flex()
+                .py_2p5()
+                .gap_1p5()
+                .border_t_1()
+                .border_color(t.line)
+                .child(head)
+                .child(row.child(note).child(skip("Undo")));
         }
 
         let mut row = h_flex().pl(px(32.)).gap_1p5().flex_wrap().items_center();
@@ -380,8 +389,15 @@ impl Render for QuestionCards {
             .child(div().font_family(MONO).child(n.to_string()))
             .child(if n == 1 { "question" } else { "questions" })
             .when(gain > 0, |h| h.child("· about").child(div().font_family(MONO).child(format!("+{gain}"))));
-        let mut block =
-            v_flex().w_full().px_4().pb_3().rounded(t.radius_card).bg(t.card).border_1().border_color(t.line).child(title);
+        let mut block = v_flex()
+            .w_full()
+            .px_4()
+            .pb_3()
+            .rounded(t.radius_card)
+            .bg(t.card)
+            .border_1()
+            .border_color(t.line)
+            .child(title);
         for (i, q) in self.questions.iter().enumerate() {
             block = block.child(self.render_card(i + 1, q, t, cx));
         }

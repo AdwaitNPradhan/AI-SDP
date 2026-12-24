@@ -16,7 +16,9 @@ pub fn stage_dots(stages: &[(StageKind, StageStatus, Option<u8>)], active: Stage
             StageStatus::Locked => dot.bg(t.accent).border_color(t.accent),
             StageStatus::GatePassed => dot.bg(t.wash).border_color(t.accent),
             StageStatus::Stale => dot.bg(t.warn_bg).border_color(t.warn),
-            StageStatus::Active | StageStatus::NotStarted => dot.border_color(if is_active { t.accent } else { t.line }),
+            StageStatus::Active | StageStatus::NotStarted => {
+                dot.border_color(if is_active { t.accent } else { t.line })
+            }
         };
         row = row.child(if is_active { dot.border_2() } else { dot });
     }

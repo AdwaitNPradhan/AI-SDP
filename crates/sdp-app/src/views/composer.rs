@@ -5,16 +5,23 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
-use sdp_core::StageKind;
+use sdp_core::{Level, ModelChoice, StageKind};
 
 use crate::state::{is_image, save_pasted_image};
 use crate::theme::Tokens;
 
-const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+fn choice_label(choice: &ModelChoice) -> &str {
+    match choice {
+        ModelChoice::Auto => "Auto",
+        ModelChoice::Level(level) => level.label(),
+        ModelChoice::Exact(name) => name,
+    }
+}
 
 /// Pasted images wait here until they are sent; the engine copies them into the stage inputs.
 fn pasted_dir() -> PathBuf {
@@ -29,7 +36,10 @@ pub struct Composer {
     engine: Arc<Engine>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
-    model: String,
+    /// The person's choice for the next message. It goes back to Auto after a send.
+    model: ModelChoice,
+    /// Some when the typed message goes to the critic: its level, which the person cannot change.
+    fixed: Option<Level>,
     target: Option<(String, StageKind)>,
     enabled: bool,
     _subs: Vec<Subscription>,
@@ -43,13 +53,54 @@ impl Composer {
             TextareaState::new(window, cx)
                 .placeholder("Paste a plan or ask a question. Use @name to ask one agent. ⌘↩ sends.")
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = ev {
-                this.send(window, cx);
-            }
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
+            InputEvent::Change => this.update_fixed(cx),
+            _ => {}
         });
-        let model = engine.default_model().to_string();
-        Composer { engine, input, attachments: vec![], model, target: None, enabled: true, _subs: vec![sub] }
+        Composer {
+            engine,
+            input,
+            attachments: vec![],
+            model: ModelChoice::Auto,
+            fixed: None,
+            target: None,
+            enabled: true,
+            _subs: vec![sub],
+        }
+    }
+
+    /// The first word of the message decides who gets it, and so whether the level is fixed.
+    fn update_fixed(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let fixed = self.target.as_ref().and_then(|(slug, stage)| self.engine.fixed_level(slug, *stage, text.trim()));
+        if fixed != self.fixed {
+            self.fixed = fixed;
+            cx.notify();
+        }
+    }
+
+    /// Puts text in the box. The library sends no change event for this, so the target is read here.
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+        self.update_fixed(cx);
+    }
+
+    pub fn choose_model(&mut self, choice: ModelChoice, cx: &mut Context<Self>) {
+        self.model = choice;
+        cx.notify();
+    }
+
+    /// The choice that goes with the next message. None: the app decides.
+    pub fn asked_model(&self) -> Option<ModelChoice> {
+        (self.fixed.is_none() && self.model != ModelChoice::Auto).then(|| self.model.clone())
+    }
+
+    pub fn model_label(&self) -> String {
+        match self.fixed {
+            Some(level) => format!("critic: {} (fixed)", level.label()),
+            None => choice_label(&self.model).to_string(),
+        }
     }
 
     pub fn set_target(&mut self, target: Option<(String, StageKind)>, enabled: bool, cx: &mut Context<Self>) {
@@ -57,6 +108,7 @@ impl Composer {
             self.attachments.clear();
         }
         (self.target, self.enabled) = (target, enabled);
+        self.update_fixed(cx);
         cx.notify();
     }
 
@@ -69,9 +121,9 @@ impl Composer {
         if text.is_empty() {
             text = "See the attached files.".to_string();
         }
-        // The default goes as None, so a model set per agent in project.toml still applies.
-        let model = (self.model != self.engine.default_model()).then(|| self.model.clone());
-        let msg = PersonMessage { text, attachments: self.attachments.clone(), model };
+        self.update_fixed(cx);
+        // Auto goes as None, so a model set per agent in project.toml still applies.
+        let msg = PersonMessage { text, attachments: self.attachments.clone(), model: self.asked_model() };
         match self.engine.send_message(&slug, stage, msg) {
             Ok(()) => {
                 let pasted = pasted_dir();
@@ -80,7 +132,8 @@ impl Composer {
                         let _ = std::fs::remove_file(&p);
                     }
                 }
-                self.input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.model = ModelChoice::Auto;
+                self.set_text("", window, cx);
             }
             Err(e) => cx.emit(ComposerEvent::Notice(format!("Message not sent: {e}"))),
         }
@@ -166,16 +219,28 @@ impl Render for Composer {
                     ),
             );
         }
-        let mut models = h_flex().gap_1();
-        for (m, label) in MODELS {
-            let b = Button::new(SharedString::from(format!("model-{m}"))).xsmall().label(label);
-            let b = if self.model == m { b.primary() } else { b.ghost() };
-            models = models.child(b.on_click(cx.listener(move |this, _, _, cx| {
-                this.model = m.to_string();
-                cx.notify();
-            })));
-        }
         let enabled = self.enabled && self.target.is_some();
+        let model_button = Button::new("model").xsmall().ghost().label(self.model_label());
+        let models = if self.fixed.is_some() || !enabled {
+            model_button.disabled(true).into_any_element()
+        } else {
+            let (me, current) = (cx.entity().downgrade(), self.model.clone());
+            let choices = [ModelChoice::Auto].into_iter().chain(Level::ALL.map(ModelChoice::Level));
+            let choices: Vec<ModelChoice> = choices.collect();
+            model_button
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in &choices {
+                        let (me, picked) = (me.clone(), choice.clone());
+                        let item = PopupMenuItem::new(choice_label(choice).to_string()).checked(*choice == current);
+                        menu = menu.item(item.on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.choose_model(picked.clone(), cx));
+                        }));
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
         let bar = h_flex()
             .gap_2()
             .child(

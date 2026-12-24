@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use sdp_core::LimitStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -62,6 +63,12 @@ pub enum AgentEvent {
     Spawned {
         pid: u32,
     },
+    /// The CLI named the model that serves the run.
+    Init {
+        model: String,
+    },
+    /// The CLI reported where the subscription stands against its usage limit.
+    Limit(LimitStatus),
     Text(String),
     ToolUse {
         name: String,

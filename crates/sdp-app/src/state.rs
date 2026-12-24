@@ -1,6 +1,7 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
+use sdp_core::{Level, LimitState, LimitStatus, RunUsage};
 use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
@@ -145,7 +146,7 @@ pub fn apply_run_event(live: &mut LiveRun, ev: &AgentEvent) {
             live.tool_calls += 1;
             live.tool_names.push(name.clone());
         }
-        AgentEvent::ToolResult { .. } | AgentEvent::Usage(_) => {}
+        AgentEvent::ToolResult { .. } | AgentEvent::Usage(_) | AgentEvent::Init { .. } | AgentEvent::Limit(_) => {}
         AgentEvent::Done { .. } => live.status = CardStatus::Done,
         AgentEvent::Error(e) if e == "cancelled" => live.status = CardStatus::Cancelled,
         AgentEvent::Error(e) => live.status = CardStatus::Failed(e.clone()),
@@ -163,12 +164,61 @@ pub fn score_rows(review: &PlanReview) -> Vec<(String, u8, u8, String)> {
         .collect()
 }
 
+/// A model id of the CLI without the vendor prefix and the date: "claude-opus-5-6-20260301" gives "opus-5-6".
+fn short_model(model: &str) -> &str {
+    let model = model.strip_prefix("claude-").unwrap_or(model);
+    match model.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => model,
+    }
+}
+
+/// The parts of the small line under a run's name: level, model, time, tokens, cost. A part that is
+/// not known, or is 0, is left out.
+fn readout_parts(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> Vec<String> {
+    let mut parts: Vec<String> = level.map(|l| l.as_str().to_string()).into_iter().collect();
+    parts.extend(model.map(|m| short_model(m).to_string()));
+    if let Some(u) = usage {
+        let secs = u.duration_ms / 1000;
+        parts.push(if secs < 60 { format!("{secs} s") } else { format!("{} min {} s", secs / 60, secs % 60) });
+        match u.tokens {
+            0 => {}
+            n if n < 1000 => parts.push(format!("{n} tok")),
+            n if n < 1_000_000 => parts.push(format!("{:.1}k tok", n as f64 / 1000.0)),
+            n => parts.push(format!("{:.1}M tok", n as f64 / 1_000_000.0)),
+        }
+        parts.extend(u.cost_usd.filter(|c| *c > 0.0).map(|c| format!("${c:.2}")));
+    }
+    parts
+}
+
+pub fn readout(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> String {
+    readout_parts(level, model, usage).join(" · ")
+}
+
+/// The usage note of the top bar, and whether it needs attention: the share of the 5-hour limit
+/// when the CLI reports it, or else the cost of today's runs. None: nothing to show.
+pub fn usage_note(limit: Option<&LimitStatus>, today_cost: f64) -> Option<(String, bool)> {
+    match limit {
+        Some(l) if l.status == LimitState::Rejected => {
+            let reset = l.resets_at.map(|at| format!(", resets {}", at.with_timezone(&chrono::Local).format("%H:%M")));
+            Some((format!("Limit reached{}", reset.unwrap_or_default()), true))
+        }
+        Some(LimitStatus { status, used_pct: Some(pct), .. }) => {
+            Some((format!("5h {pct}%"), *status == LimitState::Warning))
+        }
+        _ => (today_cost > 0.0).then(|| (format!("Today ${today_cost:.2}"), false)),
+    }
+}
+
 pub fn purpose_label(p: &RunPurpose) -> String {
     match p {
         RunPurpose::Score => "Plan review".to_string(),
         RunPurpose::Research { feature } => format!("Research: {feature}"),
         RunPurpose::QuestionResearch { question_id } => format!("Question research: {question_id}"),
         RunPurpose::Chat => "Chat".to_string(),
+        RunPurpose::FeatureList => "Feature list".to_string(),
+        RunPurpose::ChatBrief => "Chat brief".to_string(),
     }
 }
 
@@ -308,6 +358,38 @@ mod tests {
 
     fn st(status: StageStatus) -> sdp_core::StageState {
         sdp_core::StageState { status, ..Default::default() }
+    }
+
+    #[test]
+    fn usage_note_prefers_the_limit() {
+        use chrono::TimeZone as _;
+        use sdp_core::{LimitState, LimitStatus};
+        let limit = |status, used_pct| LimitStatus { status, resets_at: None, used_pct };
+        assert_eq!(usage_note(Some(&limit(LimitState::Ok, Some(38))), 4.2), Some(("5h 38%".to_string(), false)));
+        assert_eq!(usage_note(Some(&limit(LimitState::Warning, Some(85))), 0.0), Some(("5h 85%".to_string(), true)));
+        // No share from the CLI: the cost of today, and nothing at all when that is 0.
+        assert_eq!(usage_note(Some(&limit(LimitState::Ok, None)), 1.5), Some(("Today $1.50".to_string(), false)));
+        assert_eq!(usage_note(None, 0.0), None);
+        let reset = chrono::Utc.with_ymd_and_hms(2026, 12, 24, 14, 5, 0).unwrap();
+        let rejected = LimitStatus { status: LimitState::Rejected, resets_at: Some(reset), used_pct: Some(100) };
+        let time = reset.with_timezone(&chrono::Local).format("%H:%M");
+        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets {time}"), true)));
+        let no_time = limit(LimitState::Rejected, None);
+        assert_eq!(usage_note(Some(&no_time), 0.0), Some(("Limit reached".to_string(), true)));
+    }
+
+    #[test]
+    fn readout_formats() {
+        use sdp_core::{Level, RunUsage};
+        let usage = RunUsage { tokens: 12_400, cost_usd: Some(0.18), duration_ms: 41_000 };
+        assert_eq!(readout(Some(Level::Fast), Some("haiku"), Some(&usage)), "fast · haiku · 41 s · 12.4k tok · $0.18");
+        // The CLI's full model id is cut to its family and version.
+        assert_eq!(readout(Some(Level::Deep), Some("claude-opus-5-6-20260301"), None), "deep · opus-5-6");
+        assert_eq!(readout(None, None, None), "");
+        let long = RunUsage { tokens: 950, cost_usd: None, duration_ms: 125_400 };
+        assert_eq!(readout(None, Some("sonnet"), Some(&long)), "sonnet · 2 min 5 s · 950 tok");
+        let big = RunUsage { tokens: 2_340_000, cost_usd: Some(12.0), duration_ms: 400 };
+        assert_eq!(readout(None, None, Some(&big)), "0 s · 2.3M tok · $12.00");
     }
 
     #[test]

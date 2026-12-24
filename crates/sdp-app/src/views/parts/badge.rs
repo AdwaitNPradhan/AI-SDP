@@ -1,4 +1,5 @@
 //! A pill label; earned badges carry the accent wash, the rest stay grey.
+#![allow(dead_code)] // No view uses this part yet.
 
 use gpui_kit::*;
 

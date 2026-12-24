@@ -25,14 +25,18 @@ pub fn score_ring(score: Option<u8>, bar: u8, t: Tokens) -> impl IntoElement {
         .relative()
         .size(px(40.))
         .flex_none()
-        .child(canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                paint_arc(bounds, 3.0, 0.0, 360.0, track, window);
-                paint_arc(bounds, 3.0, 0.0, g.sweep_deg, arc, window);
-                paint_arc(bounds, 5.0, g.tick_deg - 2.0, 4.0, tick, window);
-            },
-        ).absolute().size_full())
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    paint_arc(bounds, 3.0, 0.0, 360.0, track, window);
+                    paint_arc(bounds, 3.0, 0.0, g.sweep_deg, arc, window);
+                    paint_arc(bounds, 5.0, g.tick_deg - 2.0, 4.0, tick, window);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(
             div()
                 .absolute()

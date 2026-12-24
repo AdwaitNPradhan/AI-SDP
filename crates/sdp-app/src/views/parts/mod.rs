@@ -12,7 +12,9 @@ pub mod stage_dots;
 pub use badge::badge;
 #[allow(unused_imports)]
 pub use chip::chip;
-pub use gate_line::{gate_line, gate_text};
+pub use gate_line::gate_line;
+#[cfg(test)]
+pub use gate_line::gate_text;
 #[allow(unused_imports)]
 pub use run_dots::{DotState, DotStyle, dot_style, run_dot};
 pub use score_ring::score_ring;
@@ -21,7 +23,14 @@ pub use stage_dots::stage_dots;
 use gpui_kit::{Bounds, Hsla, PathBuilder, Pixels, Window, point, px};
 
 /// Strokes an arc that starts `start_deg` clockwise from the top and runs `sweep_deg`.
-pub(crate) fn paint_arc(bounds: Bounds<Pixels>, width: f32, start_deg: f32, sweep_deg: f32, color: Hsla, window: &mut Window) {
+pub(crate) fn paint_arc(
+    bounds: Bounds<Pixels>,
+    width: f32,
+    start_deg: f32,
+    sweep_deg: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
     if sweep_deg <= 0.0 {
         return;
     }

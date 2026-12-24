@@ -6,20 +6,21 @@ mod discuss;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use sdp_core::{
-    AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, MachineCtx, PlanReview, ProjectConfig, Refusal,
-    RunPurpose, RunStatus, StageAction, StageKind, StageState, StageStatus, StoreError, Studio, ThreadEntry,
-    ThreadItem, apply, compose_system_prompt, docx_to_markdown, fold_thread, hash_file, stages_to_mark_stale,
+    AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, Level, LimitState, LimitStatus, MachineCtx,
+    ModelChoice, PlanReview, ProjectConfig, Refusal, RunPurpose, RunStatus, RunUsage, StageAction, StageKind,
+    StageState, StageStatus, StoreError, Studio, ThreadEntry, ThreadItem, apply, auto_level, compose_system_prompt,
+    docx_to_markdown, fold_thread, hash_file, is_gate_run, stages_to_mark_stale,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     AgentEvent, Backend, ClaudeBackend, GitError, PushOutcome, RunCanceller, RunHandle, RunSpec, SessionMode,
-    Supervisor, ToolPolicy, git,
+    Supervisor, ToolPolicy, claude_level, claude_model, git,
 };
 
 const PASTE_LIMIT: usize = 2000;
@@ -29,7 +30,10 @@ pub struct EngineConfig {
     pub studio_root: PathBuf,
     pub agents_dir: PathBuf,
     pub max_parallel: usize,
-    pub default_model: String,
+    /// What a run gets when nothing else chooses its model. Auto: the app decides by purpose.
+    pub default_model: ModelChoice,
+    /// A level for one purpose (`RunPurpose::key`), from Settings.
+    pub purpose_levels: BTreeMap<String, Level>,
     pub claude_program: PathBuf,
     pub run_timeout: Duration,
     pub rt: tokio::runtime::Handle,
@@ -48,7 +52,8 @@ pub enum EngineUpdate {
 pub struct PersonMessage {
     pub text: String,
     pub attachments: Vec<PathBuf>,
-    pub model: Option<String>,
+    /// The person's choice for this message only. A gate run does not use it.
+    pub model: Option<ModelChoice>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,12 +133,13 @@ struct RunInfo {
     agent: String,
     purpose: RunPurpose,
     session: SessionMode,
+    level: Level,
     model: String,
     /// A Score run that already retried once after a reply that did not match the schema.
     retry: bool,
     /// The person's message (text, model) behind this run, so it can be sent again once if the
     /// CLI lost the conversation it was meant to continue.
-    person: Option<(String, Option<String>)>,
+    person: Option<(String, Option<ModelChoice>)>,
 }
 
 /// What the CLI prints when `--resume` names a conversation it does not have.
@@ -151,13 +157,32 @@ struct LiveRun {
 
 struct Queued {
     text: String,
+    model: Option<ModelChoice>,
+}
+
+/// A run that waits for the usage limit to reset.
+struct Held {
+    info: RunInfo,
+    message: String,
+    policy: ToolPolicy,
+    cwd: Option<PathBuf>,
+}
+
+/// What the CLI told about a run while it ran.
+#[derive(Default)]
+struct RunFacts {
     model: Option<String>,
+    usage: Option<RunUsage>,
 }
 
 #[derive(Default)]
 struct Inner {
     live: HashMap<String, LiveRun>,
     queues: HashMap<(String, StageKind, String), VecDeque<Queued>>,
+    /// The latest word of the CLI on the usage limit.
+    limit: Option<LimitStatus>,
+    /// Runs that wait for the limit to reset, in start order. They live in memory only.
+    held: VecDeque<Held>,
 }
 
 pub struct Engine {
@@ -354,8 +379,79 @@ impl Engine {
         self.studio.stage_dir(project, stage)
     }
 
-    pub fn default_model(&self) -> &str {
-        &self.cfg.default_model
+    /// Some when a message with this text starts a gate run: the level of that run, which the
+    /// person cannot change.
+    pub fn fixed_level(&self, project: &str, stage: StageKind, text: &str) -> Option<Level> {
+        let cfg = self.studio.read_project(project).ok()?;
+        let (agent, _) = route(text, stage_agents(&cfg, stage), &lead(&cfg, stage).ok()?).ok()?;
+        let purpose = person_purpose(&cfg, stage, &agent);
+        is_gate_run(&purpose).then(|| self.model_for(&cfg, stage, &agent, &purpose, None).0)
+    }
+
+    /// The latest word of the CLI on the usage limit. None until a run reports it.
+    pub fn limit(&self) -> Option<LimitStatus> {
+        lock(&self.inner).limit.clone()
+    }
+
+    /// The cost of the runs of a project that ended today (local date), over all stages.
+    pub fn cost_today(&self, project: &str) -> Result<f64, EngineError> {
+        let today = chrono::Local::now().date_naive();
+        let mut sum = 0.0;
+        for stage in StageKind::ALL {
+            for entry in self.studio.read_thread(project, stage)? {
+                if let ThreadEntry::RunEnded { ts, usage: Some(usage), .. } = entry
+                    && ts.with_timezone(&chrono::Local).date_naive() == today
+                {
+                    sum += usage.cost_usd.unwrap_or(0.0);
+                }
+            }
+        }
+        Ok(sum)
+    }
+
+    /// The time when the usage limit resets, while the CLI refuses runs.
+    fn limit_reset(&self) -> Option<chrono::DateTime<Utc>> {
+        let limit = self.limit().filter(|l| l.status == LimitState::Rejected)?;
+        limit.resets_at.filter(|at| *at > Utc::now())
+    }
+
+    /// Keeps a run until the limit resets. The first held run starts the timer.
+    fn hold_run(self: &Arc<Self>, held: Held, at: chrono::DateTime<Utc>) -> Result<(), EngineError> {
+        let (project, stage, agent) = (held.info.project.clone(), held.info.stage, held.info.agent.clone());
+        let first = {
+            let mut inner = lock(&self.inner);
+            inner.held.push_back(held);
+            inner.held.len() == 1
+        };
+        let time = at.with_timezone(&chrono::Local).format("%H:%M");
+        let text = format!("The usage limit is reached. The run of {agent} starts at {time}, while the app is open.");
+        self.append(&project, stage, ThreadEntry::System { ts: Utc::now(), text })?;
+        if first {
+            let engine = self.clone();
+            // A small margin: the clocks of this computer and of the service are not the same.
+            let wait = (at - Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(300);
+            self.cfg.rt.spawn(async move {
+                tokio::time::sleep(wait).await;
+                let _ = tokio::task::spawn_blocking(move || engine.release_held()).await;
+            });
+        }
+        Ok(())
+    }
+
+    /// Starts the held runs in order. A run that the limit refuses again sets the limit again.
+    fn release_held(self: &Arc<Self>) {
+        let _io = lock(&self.io);
+        let held: Vec<Held> = {
+            let mut inner = lock(&self.inner);
+            inner.limit = None;
+            inner.held.drain(..).collect()
+        };
+        for h in held {
+            let agent = h.info.agent.clone();
+            if let Err(e) = self.start_run(h.info, h.message, h.policy, h.cwd) {
+                self.notice(format!("Could not start the waiting run of {agent}: {e}"));
+            }
+        }
     }
 
     pub fn cancel_run(&self, run_id: &str) {
@@ -534,11 +630,11 @@ impl Engine {
 
     // ---- runs ----
 
+    /// An agent with a run that is live, or that waits for the usage limit, takes no second run.
     fn agent_busy(&self, project: &str, stage: StageKind, agent: &str) -> bool {
-        lock(&self.inner)
-            .live
-            .values()
-            .any(|r| r.info.project == project && r.info.stage == stage && r.info.agent == agent)
+        let inner = lock(&self.inner);
+        let same = |i: &RunInfo| i.project == project && i.stage == stage && i.agent == agent;
+        inner.live.values().any(|r| same(&r.info)) || inner.held.iter().any(|h| same(&h.info))
     }
 
     /// A run for a person's message: the stage lead scores in Discuss, anyone else chats.
@@ -548,7 +644,7 @@ impl Engine {
         stage: StageKind,
         agent: &str,
         text: String,
-        model: Option<String>,
+        model: Option<ModelChoice>,
     ) -> Result<(), EngineError> {
         let cfg = self.studio.read_project(project)?;
         let mut state = self.studio.read_stage(project, stage)?;
@@ -561,27 +657,24 @@ impl Engine {
                 SessionMode::New(id)
             }
         };
-        let purpose = if stage == StageKind::Discuss && agent == lead(&cfg, stage)? {
-            RunPurpose::Score
-        } else {
-            RunPurpose::Chat
-        };
+        let purpose = person_purpose(&cfg, stage, agent);
         let mut message = format!("{text}{}", self.inputs_listing(project, stage)?);
         if purpose == RunPurpose::Score {
             let round = discuss::score_round(self, project, stage)?;
             message.push_str(&format!("\n\nThis is score round {round}. New question ids start with r{round}-q."));
         }
-        let model_choice = model.clone();
+        let (level, run_model) = self.model_for(&cfg, stage, agent, &purpose, model.clone());
         let info = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
             stage,
             agent: agent.to_string(),
-            model: self.model_for(&cfg, stage, agent, model),
+            level,
+            model: run_model,
             purpose,
             session,
             retry: false,
-            person: Some((text, model_choice)),
+            person: Some((text, model)),
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
@@ -593,13 +686,19 @@ impl Engine {
         policy: ToolPolicy,
         cwd: Option<PathBuf>,
     ) -> Result<(), EngineError> {
+        if let Some(at) = self.limit_reset() {
+            return self.hold_run(Held { info, message, policy, cwd }, at);
+        }
         let cfg = self.studio.read_project(&info.project)?;
         let def = self.library.get(&info.agent).ok_or_else(|| EngineError::UnknownAgent(info.agent.clone()))?;
         let instructions = match info.purpose {
             RunPurpose::Score => discuss::score_instructions(),
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
             RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
-            RunPurpose::Chat => include_str!("../prompts/chat.md").to_string(),
+            // No run has the last 2 purposes yet; each gets its own prompt with its feature.
+            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
+                include_str!("../prompts/chat.md").to_string()
+            }
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
         let spec = RunSpec {
@@ -613,7 +712,9 @@ impl Engine {
             json_schema: match info.purpose {
                 RunPurpose::Score => Some(sdp_core::plan_review_schema()),
                 RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
-                RunPurpose::Research { .. } | RunPurpose::Chat => None,
+                RunPurpose::Research { .. } | RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
+                    None
+                }
             },
             session: info.session.clone(),
             run_dir,
@@ -623,6 +724,9 @@ impl Engine {
             run_id: info.run_id.clone(),
             agent: info.agent.clone(),
             purpose: info.purpose.clone(),
+            level: Some(info.level),
+            model: Some(info.model.clone()),
+            chat: None,
         };
         self.append(&info.project, info.stage, started)?;
         let data = json!({ "agent": info.agent, "purpose": info.purpose });
@@ -642,9 +746,13 @@ impl Engine {
     /// Forwards a run's events, then finishes it on a blocking thread (file and git work).
     async fn pump(self: Arc<Self>, info: RunInfo, mut handle: RunHandle) {
         let mut last = None;
+        let (mut facts, mut began, mut used) = (RunFacts::default(), Instant::now(), None);
         while let Some(ev) = handle.events.recv().await {
             let run = Some(info.run_id.as_str());
             match &ev {
+                AgentEvent::Spawned { .. } => began = Instant::now(),
+                AgentEvent::Init { model } => facts.model = Some(model.clone()),
+                AgentEvent::Limit(limit) => lock(&self.inner).limit = Some(limit.clone()),
                 AgentEvent::Text(t) => {
                     self.event(&info.project, info.stage, run, EventKind::AgentText, json!({ "text": t }))
                 }
@@ -655,7 +763,10 @@ impl Engine {
                     EventKind::ToolUse,
                     json!({ "name": name, "input": input }),
                 ),
-                AgentEvent::Usage(u) => self.event(&info.project, info.stage, run, EventKind::Usage, json!(u)),
+                AgentEvent::Usage(u) => {
+                    used = Some((u.input_tokens + u.output_tokens, u.cost_usd));
+                    self.event(&info.project, info.stage, run, EventKind::Usage, json!(u))
+                }
                 _ => {}
             }
             if ev.is_final() {
@@ -669,11 +780,13 @@ impl Engine {
             };
             let _ = self.updates.send(update);
         }
+        let (tokens, cost_usd) = used.unwrap_or_default();
+        facts.usage = Some(RunUsage { tokens, cost_usd, duration_ms: began.elapsed().as_millis() as u64 });
         let engine = self.clone();
-        let _ = tokio::task::spawn_blocking(move || engine.finish_run(info, last)).await;
+        let _ = tokio::task::spawn_blocking(move || engine.finish_run(info, last, facts)).await;
     }
 
-    fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>) {
+    fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>, facts: RunFacts) {
         let _io = lock(&self.io);
         lock(&self.inner).live.remove(&info.run_id);
         let (status, text, structured) = match last {
@@ -682,7 +795,7 @@ impl Engine {
             Some(AgentEvent::Error(e)) => (RunStatus::Failed, e, None),
             _ => (RunStatus::Failed, "The run ended without a result.".to_string(), None),
         };
-        if let Err(e) = self.finish_inner(&info, status, &text, structured) {
+        if let Err(e) = self.finish_inner(&info, status, &text, structured, facts) {
             self.notice(format!("Could not finish run {} of {}: {e}", info.run_id, info.agent));
         }
         let word = match status {
@@ -710,6 +823,7 @@ impl Engine {
         status: RunStatus,
         text: &str,
         structured: Option<Value>,
+        facts: RunFacts,
     ) -> Result<(), EngineError> {
         let ended = ThreadEntry::RunEnded {
             ts: Utc::now(),
@@ -717,6 +831,8 @@ impl Engine {
             status,
             text: text.to_string(),
             structured: structured.clone(),
+            model: facts.model,
+            usage: facts.usage,
         };
         self.append(&info.project, info.stage, ended)?;
         let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
@@ -756,7 +872,7 @@ impl Engine {
             RunPurpose::QuestionResearch { question_id } => {
                 discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
             }
-            RunPurpose::Chat => Ok(()),
+            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => Ok(()),
         }
     }
 
@@ -777,9 +893,35 @@ impl Engine {
 
     // ---- helpers ----
 
-    fn model_for(&self, cfg: &ProjectConfig, stage: StageKind, agent: &str, asked: Option<String>) -> String {
-        let configured = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.clone());
-        asked.or(configured).unwrap_or_else(|| self.cfg.default_model.clone())
+    /// The level and the model of a run.
+    ///
+    /// A gate run takes the model of its agent in `project.toml`, or else Deep: no other choice
+    /// changes it, so a score does not move because of the model. Every other run takes the first
+    /// choice that is not Auto: the person's choice for this message, the agent's model in
+    /// `project.toml`, the level of the purpose in Settings, the default in Settings. When all
+    /// are Auto, the app decides by purpose.
+    pub(crate) fn model_for(
+        &self,
+        cfg: &ProjectConfig,
+        stage: StageKind,
+        agent: &str,
+        purpose: &RunPurpose,
+        asked: Option<ModelChoice>,
+    ) -> (Level, String) {
+        let agent_model = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.as_deref());
+        let configured = agent_model.map(ModelChoice::parse);
+        let choices = if is_gate_run(purpose) {
+            vec![configured]
+        } else {
+            let for_purpose = self.cfg.purpose_levels.get(purpose.key()).map(|l| ModelChoice::Level(*l));
+            vec![asked, configured, for_purpose, Some(self.cfg.default_model.clone())]
+        };
+        let auto = auto_level(purpose, self.limit().as_ref());
+        match choices.into_iter().flatten().find(|c| *c != ModelChoice::Auto) {
+            Some(ModelChoice::Level(level)) => (level, claude_model(level).to_string()),
+            Some(ModelChoice::Exact(name)) => (claude_level(&name).unwrap_or(auto), name),
+            _ => (auto, claude_model(auto).to_string()),
+        }
     }
 
     /// The agents have no search tools, so the message names every input file.
@@ -835,6 +977,12 @@ impl Engine {
 
 fn stage_agents(cfg: &ProjectConfig, stage: StageKind) -> &[AgentRef] {
     cfg.agents.get(stage.dir_name()).map_or(&[], Vec::as_slice)
+}
+
+/// A message to the Discuss lead asks for a score; every other message is chat.
+fn person_purpose(cfg: &ProjectConfig, stage: StageKind, agent: &str) -> RunPurpose {
+    let to_lead = stage_agents(cfg, stage).first().is_some_and(|a| a.agent == agent);
+    if stage == StageKind::Discuss && to_lead { RunPurpose::Score } else { RunPurpose::Chat }
 }
 
 fn lead(cfg: &ProjectConfig, stage: StageKind) -> Result<String, EngineError> {

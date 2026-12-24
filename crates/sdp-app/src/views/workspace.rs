@@ -51,6 +51,10 @@ pub struct Workspace {
     /// Why the person unlocks a stage; asked for before Unlock.
     pub unlock_reason: Entity<InputState>,
     pub push_status: Option<String>,
+    /// The latest usage limit that the CLI reported, for the top bar.
+    limit: Option<sdp_core::LimitStatus>,
+    /// The cost of today's runs in the open project; read only while the CLI reports no limit share.
+    today_cost: f64,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -88,6 +92,8 @@ impl Workspace {
                 InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
             }),
             push_status: None,
+            limit: None,
+            today_cost: 0.0,
             focus,
             _subs: vec![sub, cards_sub],
         };
@@ -120,11 +126,15 @@ impl Workspace {
                 });
                 self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
                 self.view = Some(view);
+                if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
+                    self.today_cost = self.engine.cost_today(&slug).unwrap_or(0.0);
+                }
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
     }
 
+    #[cfg(test)]
     pub fn right_panel_open(&self) -> bool {
         self.show_right
     }
@@ -135,6 +145,7 @@ impl Workspace {
     }
 
     /// What the header says about the gate of the shown stage.
+    #[cfg(test)]
     pub fn gate_text(&self) -> Option<String> {
         self.view.as_ref().filter(|v| !v.gate.checks.is_empty()).map(|v| super::parts::gate_text(&v.gate))
     }
@@ -144,6 +155,11 @@ impl Workspace {
         let (slug, stage) = self.selected.as_ref()?;
         let name = self.projects.iter().find(|p| &p.config.slug == slug).map_or(slug.as_str(), |p| &p.config.name);
         Some(format!("{name} · {}", stage.label()))
+    }
+
+    /// The usage note of the top bar, and whether it needs attention.
+    pub fn usage_note(&self) -> Option<(String, bool)> {
+        crate::state::usage_note(self.limit.as_ref(), self.today_cost)
     }
 
     fn is_selected(&self, project: &str, stage: StageKind) -> bool {
@@ -180,6 +196,7 @@ impl Workspace {
                 }
             }
         }
+        self.limit = self.engine.limit();
         if reload {
             self.reload();
         }
@@ -338,9 +355,9 @@ impl Render for Workspace {
                     .child(render_sidebar(self, t, cx))
                     .child(div().flex_1().min_w_0().child(main)),
             )
-            .children(self.notice.clone().map(|n| {
-                div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)
-            }))
+            .children(
+                self.notice.clone().map(|n| div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)),
+            )
     }
 }
 
@@ -424,7 +441,8 @@ mod tests {
         std::fs::create_dir_all(stage.join("artifacts")).unwrap();
         std::fs::create_dir_all(stage.join("inputs")).unwrap();
         std::fs::write(stage.join("artifacts/plan-review.json"), serde_json::to_vec(&review).unwrap()).unwrap();
-        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n").unwrap();
+        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n")
+            .unwrap();
         let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
         let update = sdp_agents::EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
         ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
@@ -433,6 +451,37 @@ mod tests {
         // Another stage has no question cards.
         cx.dispatch_action(super::NextStage);
         ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
+    }
+
+    /// The level choice is for 1 message, and a message to the critic cannot change the level.
+    #[gpui_kit::test]
+    fn level_choice_is_for_one_message_and_not_for_the_critic(cx: &mut TestAppContext) {
+        use sdp_core::{Level, ModelChoice};
+        let (_te, ws, cx) = with_project(cx);
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        let type_text = |cx: &mut gpui_kit::VisualTestContext, text: &str| {
+            cx.update(|window, cx| composer.update(cx, |c, cx| c.set_text(text, window, cx)));
+        };
+        // No @name: the message goes to the critic, whose level is fixed.
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "critic: Deep (fixed)"));
+        type_text(cx, "@product-manager is the scope clear?");
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Auto"));
+        composer.update(cx, |c, cx| c.choose_model(ModelChoice::Level(Level::Fast), cx));
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Fast"));
+        // A message to the critic does not take the choice.
+        type_text(cx, "Here is the plan");
+        composer.read_with(cx, |c, _| {
+            assert_eq!((c.model_label().as_str(), c.asked_model()), ("critic: Deep (fixed)", None))
+        });
+        type_text(cx, "@product-manager is the scope clear?");
+        composer.read_with(cx, |c, _| assert_eq!(c.asked_model(), Some(ModelChoice::Level(Level::Fast))));
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        composer.read_with(cx, |c, _| assert_eq!(c.asked_model(), None, "the next message is Auto again"));
+        // Another stage has no critic: every message is chat.
+        cx.dispatch_action(super::NextStage);
+        cx.run_until_parked();
+        composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Auto"));
     }
 
     #[gpui_kit::test]

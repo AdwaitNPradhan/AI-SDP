@@ -100,14 +100,17 @@ pub(super) fn after_score(
             if done || research_live(engine, project, &f.name) {
                 continue;
             }
+            let purpose = RunPurpose::Research { feature: f.name.clone() };
+            let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
             let run = RunInfo {
                 run_id: new_run_id(),
                 project: project.to_string(),
                 stage,
                 agent: RESEARCHER.to_string(),
-                purpose: RunPurpose::Research { feature: f.name.clone() },
+                purpose,
                 session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
-                model: engine.model_for(&cfg, stage, RESEARCHER, None),
+                level,
+                model,
                 retry: false,
                 person: None,
             };
@@ -120,8 +123,6 @@ pub(super) fn after_score(
 
 /// Question research runs that 1 score may start.
 const QUESTION_RESEARCH_CAP: usize = 5;
-/// shortcut: a fixed fast model, the Auto level picks it once levels exist (task A9).
-const QUESTION_RESEARCH_MODEL: &str = "haiku";
 
 fn web_answer_file(question_id: &str) -> String {
     format!("answers/{question_id}.json")
@@ -136,6 +137,7 @@ fn start_question_research(
     review: &PlanReview,
 ) -> Result<(), EngineError> {
     let answered = answered(engine, project, stage)?;
+    let cfg = engine.studio.read_project(project)?;
     let mut started = 0;
     for q in review.questions.iter().filter(|q| q.web && !answered.contains(&q.id)) {
         if started == QUESTION_RESEARCH_CAP {
@@ -146,14 +148,17 @@ fn start_question_research(
         if question.is_empty() || found || question_research_live(engine, project, &q.id) {
             continue;
         }
+        let purpose = RunPurpose::QuestionResearch { question_id: q.id.clone() };
+        let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
         let run = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
             stage,
             agent: RESEARCHER.to_string(),
-            purpose: RunPurpose::QuestionResearch { question_id: q.id.clone() },
+            purpose,
             session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
-            model: QUESTION_RESEARCH_MODEL.to_string(),
+            level,
+            model,
             retry: false,
             person: None,
         };
@@ -341,9 +346,7 @@ fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
 /// shared, and the review's text goes into messages for agents.
 pub(super) fn read_review(engine: &Engine, project: &str, stage: StageKind) -> Result<Option<PlanReview>, EngineError> {
     let bytes = engine.studio.read_artifact(project, stage, REVIEW_JSON)?;
-    Ok(bytes
-        .and_then(|b| serde_json::from_slice::<PlanReview>(&b).ok())
-        .filter(|review| review.validate().is_ok()))
+    Ok(bytes.and_then(|b| serde_json::from_slice::<PlanReview>(&b).ok()).filter(|review| review.validate().is_ok()))
 }
 
 /// How many of the review's features have a research file.

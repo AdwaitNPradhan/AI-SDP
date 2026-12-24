@@ -2,6 +2,8 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use chrono::{TimeZone as _, Utc};
+use sdp_core::{Level, LimitState, LimitStatus};
 use serde_json::Value;
 
 use crate::{AgentEvent, Backend, BackendError, LineParser, RunSpec, SessionMode, ToolPolicy, Usage};
@@ -97,6 +99,17 @@ impl LineParser for ClaudeParser {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
         let mut out = Vec::new();
         match v["type"].as_str() {
+            Some("system") if v["subtype"] == "init" => {
+                if let Some(model) = v["model"].as_str() {
+                    out.push(AgentEvent::Init { model: model.to_string() });
+                }
+            }
+            Some("rate_limit_event") => {
+                let info = &v["rate_limit_info"];
+                if let Some(status) = info["status"].as_str() {
+                    out.push(AgentEvent::Limit(limit_status(info, status)));
+                }
+            }
             Some("stream_event") => {
                 let delta = &v["event"]["delta"];
                 if v["event"]["type"] == "content_block_delta"
@@ -157,10 +170,65 @@ impl LineParser for ClaudeParser {
     }
 }
 
+/// Reads `rate_limit_info`. The field names are those of CLI 2.1, recorded with the live check
+/// `records_rate_limit_event`. A status word that this code does not know reads as Ok: an unknown
+/// word must never stop the work.
+fn limit_status(info: &Value, status: &str) -> LimitStatus {
+    let status = match status {
+        "rejected" => LimitState::Rejected,
+        s if s.contains("warning") => LimitState::Warning,
+        _ => LimitState::Ok,
+    };
+    // The share of the 5-hour window that is used, as a part of 1.
+    let used = info["unifiedWindows"]["five_hour"]["utilization"].as_f64();
+    let used_pct = used.map(|u| (if u > 1.0 { u } else { u * 100.0 }).round().clamp(0.0, 100.0) as u8);
+    let resets_at = info["resetsAt"].as_i64().and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+    LimitStatus { status, resets_at, used_pct }
+}
+
+/// The Claude model of each level.
+pub fn claude_model(level: Level) -> &'static str {
+    match level {
+        Level::Fast => "haiku",
+        Level::Balanced => "sonnet",
+        Level::Deep => "opus",
+    }
+}
+
+/// The level that an exact Claude model name stands for, when the name tells.
+pub fn claude_level(model: &str) -> Option<Level> {
+    let model = model.to_ascii_lowercase();
+    Level::ALL.into_iter().find(|l| model.contains(claude_model(*l)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{AgentEvent, LineParser};
+
+    #[test]
+    fn init_and_limit_parse() {
+        use chrono::TimeZone as _;
+        use sdp_core::{LimitState, LimitStatus};
+        let ev = parse_all("init-limit.jsonl");
+        assert_eq!(ev[0], AgentEvent::Init { model: "claude-haiku-4-5".into() });
+        let limit = LimitStatus {
+            status: LimitState::Warning,
+            resets_at: Some(chrono::Utc.timestamp_opt(1_798_761_600, 0).unwrap()),
+            used_pct: Some(85),
+        };
+        assert_eq!(ev[1], AgentEvent::Limit(limit));
+        // Words of the CLI that the parser does not know read as "no problem", never as a stop.
+        let line = |status: &str| format!(r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}"}}}}"#);
+        let status = |s: &str| match ClaudeParser::default().parse(&line(s)).as_slice() {
+            [AgentEvent::Limit(l)] => (l.status, l.resets_at, l.used_pct),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(status("allowed"), (LimitState::Ok, None, None));
+        assert_eq!(status("rejected"), (LimitState::Rejected, None, None));
+        assert_eq!(status("something_new"), (LimitState::Ok, None, None));
+        assert!(ClaudeParser::default().parse(r#"{"type":"rate_limit_event"}"#).is_empty());
+    }
 
     fn parse_all(f: &str) -> Vec<AgentEvent> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude").join(f);

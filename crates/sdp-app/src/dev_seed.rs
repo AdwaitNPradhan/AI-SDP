@@ -49,19 +49,8 @@ pub fn seed(engine: &Engine) {
                 to_agent: None,
             }],
             1 => vec![
-                ThreadEntry::RunStarted {
-                    ts,
-                    run_id: format!("seed-{i}"),
-                    agent: "seed-agent".into(),
-                    purpose: RunPurpose::Chat,
-                },
-                ThreadEntry::RunEnded {
-                    ts,
-                    run_id: format!("seed-{i}"),
-                    status: RunStatus::Done,
-                    text: body.into(),
-                    structured: None,
-                },
+                ThreadEntry::run_started(ts, &format!("seed-{i}"), "seed-agent", RunPurpose::Chat),
+                ThreadEntry::run_ended(ts, &format!("seed-{i}"), RunStatus::Done, body, None),
             ],
             _ => vec![ThreadEntry::System { ts, text: format!("Note {i}") }],
         };
@@ -109,7 +98,10 @@ fn seed_review(stage: &std::path::Path) -> String {
     let web = WebAnswer {
         answer: "Stripe covers cards, SEPA Direct Debit and invoices in 1 account.".into(),
         options: vec!["Stripe".into(), "Adyen".into()],
-        sources: vec![Source { title: "SEPA Direct Debit".into(), url: "https://stripe.com/payments/sepa-debit".into() }],
+        sources: vec![Source {
+            title: "SEPA Direct Debit".into(),
+            url: "https://stripe.com/payments/sepa-debit".into(),
+        }],
     };
     let artifacts = stage.join("artifacts");
     std::fs::create_dir_all(artifacts.join("answers")).expect("artifacts folder");
@@ -124,6 +116,9 @@ fn seed_review(stage: &std::path::Path) -> String {
             run_id: "seed-score".into(),
             agent: "specialized-master-plan-architect".into(),
             purpose: RunPurpose::Score,
+            level: Some(sdp_core::Level::Deep),
+            model: Some("opus".into()),
+            chat: None,
         },
         ThreadEntry::RunEnded {
             ts,
@@ -131,6 +126,8 @@ fn seed_review(stage: &std::path::Path) -> String {
             status: RunStatus::Done,
             text: String::new(),
             structured: Some(serde_json::to_value(&review).expect("review")),
+            model: Some("claude-opus-5-6".into()),
+            usage: Some(sdp_core::RunUsage { tokens: 12_400, cost_usd: Some(0.18), duration_ms: 41_000 }),
         },
     ];
     entries.iter().map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()

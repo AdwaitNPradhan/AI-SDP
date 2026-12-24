@@ -398,10 +398,9 @@ mod tests {
 
     #[test]
     fn v1_review_loads_as_questions() {
-        let r: PlanReview = serde_json::from_str(
-            r#"{"summary":"s","criteria":[],"missing_questions":["Who pays?"],"features":[]}"#,
-        )
-        .unwrap();
+        let r: PlanReview =
+            serde_json::from_str(r#"{"summary":"s","criteria":[],"missing_questions":["Who pays?"],"features":[]}"#)
+                .unwrap();
         assert_eq!(r.questions[0].text, "Who pays?");
         assert_eq!(r.questions[0].id, "r1-q1");
         assert!(!r.questions[0].web);

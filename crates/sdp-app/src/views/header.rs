@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::StageKind;
 
-use super::workspace::{Confirm, Workspace};
 use super::parts::{gate_line, score_ring};
+use super::workspace::{Confirm, Workspace};
 use crate::state::header_actions;
 use crate::theme::{MONO, Tokens};
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{Level, LimitState, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -83,7 +83,8 @@ impl Harness {
             studio_root: dir.join("studio"),
             agents_dir: dir.join("agents"),
             max_parallel: 4,
-            default_model: "opus".into(),
+            default_model: ModelChoice::Auto,
+            purpose_levels: Default::default(),
             claude_program: dir.join("claude"),
             run_timeout: Duration::from_secs(20),
             rt: tokio::runtime::Handle::current(),
@@ -235,7 +236,9 @@ async fn answers_append_and_rescore() {
     h.submit(vec![ans("r1-q1", "Both")]).unwrap();
     h.until_runs_end(1).await;
     let md = std::fs::read_to_string(h.stage_dir().join("inputs/answers.md")).unwrap();
-    assert!(md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both"));
+    assert!(
+        md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both")
+    );
     assert_eq!(score_runs(&h), 2);
     let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
     assert!(stdin.contains("The person answered 1 question in inputs/answers.md (round 2)."), "{stdin}");
@@ -314,6 +317,172 @@ async fn an_answered_web_question_is_not_researched() {
     assert!(answer_files(&h).is_empty());
 }
 
+/// The value after each `--model` flag, in call order.
+fn models(h: &Harness) -> Vec<String> {
+    let model = |c: Vec<String>| c.iter().position(|a| a == "--model").map(|i| c[i + 1].clone());
+    h.calls().into_iter().filter_map(model).collect()
+}
+
+fn ask(h: &Harness, text: &str, model: ModelChoice) {
+    let msg = PersonMessage { text: text.into(), attachments: vec![], model: Some(model) };
+    h.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn score_run_ignores_composer_level() {
+    let mut h = Harness::new(&["low.jsonl"], &[]);
+    ask(&h, "Here is the plan", ModelChoice::Level(Level::Fast));
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["opus"], "a gate run stays Deep");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_uses_asked_level_and_auto_model() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "text.jsonl"], &[]);
+    ask(&h, "@product-manager hello", ModelChoice::Level(Level::Fast));
+    h.until_runs_end(1).await;
+    ask(&h, "@product-manager again", ModelChoice::Auto);
+    h.until_runs_end(1).await;
+    ask(&h, "@product-manager once more", ModelChoice::Exact("claude-sonnet-5-6".into()));
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["haiku", "sonnet", "claude-sonnet-5-6"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_runs_use_the_auto_model() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(models(&h), ["opus", "haiku"], "score is Deep, question research is Fast");
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let mut got = models(&h);
+    got.sort();
+    assert_eq!(got, ["opus", "sonnet", "sonnet"], "feature research is Balanced");
+}
+
+/// Order for a chat run: project.toml, then the purpose level of Settings, then the Settings default.
+/// A score run reads project.toml only.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_and_project_models_apply_in_order() {
+    let h = Harness::new(&["text.jsonl", "low.jsonl", "text.jsonl", "text.jsonl", "low.jsonl"], &[]);
+    let ended = |h: &Harness| h.thread().iter().filter(|e| matches!(e, ThreadEntry::RunEnded { .. })).count();
+    let engine_with = |purpose: &str, level: Level| {
+        let cfg = EngineConfig {
+            default_model: ModelChoice::Level(Level::Fast),
+            purpose_levels: [(purpose.to_string(), level)].into(),
+            ..Harness::config(h.dir.path())
+        };
+        Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap()
+    };
+    let send = |engine: &Arc<Engine>, text: &str| {
+        let msg = PersonMessage { text: text.into(), attachments: vec![], model: None };
+        engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+    };
+
+    let engine = engine_with("score", Level::Fast);
+    send(&engine, "@product-manager hello");
+    eventually(|| ended(&h) == 1).await;
+    send(&engine, "the plan");
+    eventually(|| ended(&h) == 2).await;
+    assert_eq!(models(&h), ["haiku", "opus"], "chat takes the default; a score ignores Settings");
+
+    let engine = engine_with("chat", Level::Deep);
+    send(&engine, "@product-manager hello");
+    eventually(|| ended(&h) == 3).await;
+    assert_eq!(models(&h)[2], "opus", "the level of the purpose is before the default");
+
+    let path = h.root().join("projects").join(SLUG).join("project.toml");
+    let mut project: ProjectConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for agent in project.agents.get_mut(StageKind::Discuss.dir_name()).unwrap() {
+        agent.model = Some(if agent.agent == LEAD { "sonnet" } else { "balanced" }.to_string());
+    }
+    std::fs::write(&path, toml::to_string(&project).unwrap()).unwrap();
+    send(&engine, "@product-manager again");
+    eventually(|| ended(&h) == 4).await;
+    send(&engine, "the plan again");
+    eventually(|| ended(&h) == 5).await;
+    assert_eq!(models(&h)[3..], ["sonnet", "sonnet"], "project.toml wins for chat and sets the score model");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_entries_carry_level_model_and_usage() {
+    let mut h = Harness::new(&["init-limit.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let thread = h.thread();
+    let started = thread.iter().find_map(|e| match e {
+        ThreadEntry::RunStarted { level, model, chat, .. } => Some((*level, model.clone(), chat.clone())),
+        _ => None,
+    });
+    assert_eq!(started, Some((Some(Level::Balanced), Some("sonnet".to_string()), None)));
+    let (usage, model) = thread
+        .iter()
+        .find_map(|e| match e {
+            ThreadEntry::RunEnded { usage, model, .. } => Some((usage.clone().unwrap(), model.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(model.as_deref(), Some("claude-haiku-4-5"), "the model that the CLI reported");
+    assert_eq!(
+        (usage.tokens, usage.cost_usd),
+        (12_400, Some(0.18)),
+        "new input and output; cache reads are not counted"
+    );
+    assert!(usage.duration_ms < 20_000);
+    assert_eq!(h.engine.cost_today(SLUG).unwrap(), 0.18, "runs that ended today, over all stages");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn warning_limit_lowers_auto_but_not_the_score() {
+    let mut h = Harness::new(&["init-limit.jsonl", "text.jsonl", "low.jsonl"], &[]);
+    assert_eq!(h.engine.limit(), None);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let limit = h.engine.limit().expect("the engine keeps the latest limit");
+    assert_eq!((limit.status, limit.used_pct), (LimitState::Warning, Some(85)));
+    h.send("@product-manager again").unwrap();
+    h.until_runs_end(1).await;
+    h.send("the plan").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(models(&h), ["sonnet", "haiku", "opus"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejected_limit_holds_runs_until_reset() {
+    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let limit = h.engine.limit().unwrap();
+    let reset = limit.resets_at.unwrap();
+    assert_eq!(limit.status, LimitState::Rejected);
+    assert!(reset > chrono::Utc::now(), "the test machine is too slow for this test's 3 s window");
+
+    // New runs wait, in order, and the thread says so.
+    h.send("@product-manager again").unwrap();
+    h.send("@research-synthesist you too").unwrap();
+    assert_eq!(started(&h.thread()).len(), 1, "no new run before the reset");
+    let notes = |h: &Harness| {
+        let held = |e: &ThreadEntry| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("The usage limit is reached."));
+        h.thread().iter().filter(|e| held(e)).count()
+    };
+    assert_eq!(notes(&h), 2);
+
+    h.until_runs_end(2).await;
+    let thread = h.thread();
+    let starts: Vec<_> = thread
+        .iter()
+        .filter_map(|e| match e {
+            ThreadEntry::RunStarted { ts, agent, .. } => Some((*ts, agent.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert!(starts[1].0 >= reset, "{:?} before {reset:?}", starts[1].0);
+    assert_eq!((starts[1].1.as_str(), starts[2].1.as_str()), ("product-manager", "research-synthesist"));
+    assert_ne!(h.engine.limit().map(|l| l.status), Some(LimitState::Rejected), "the limit is over");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lock_checks_the_gate_again() {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
@@ -363,11 +532,15 @@ async fn question_research_message_has_no_plan_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_question_research_retries_once_then_reports() {
-    let mut h =
-        Harness::new(&["low-v2.jsonl", "question-research-bad.jsonl", "question-research-bad.jsonl"], &[]);
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research-bad.jsonl", "question-research-bad.jsonl"], &[]);
     h.send("plan").unwrap();
     h.until_runs_end(3).await;
-    eventually(|| h.thread().iter().any(|e| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("Question research failed")))).await;
+    eventually(|| {
+        h.thread()
+            .iter()
+            .any(|e| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("Question research failed")))
+    })
+    .await;
     assert!(answer_files(&h).is_empty());
 }
 

@@ -144,7 +144,8 @@ pub fn safe_link(raw: &str) -> Option<SafeLink> {
     let host = host.strip_prefix("www.").unwrap_or(host);
     let len = host.chars().count();
     // Cut from the left: the registered domain is at the right end.
-    let host = if len > 40 { format!("…{}", host.chars().skip(len - 39).collect::<String>()) } else { host.to_string() };
+    let host =
+        if len > 40 { format!("…{}", host.chars().skip(len - 39).collect::<String>()) } else { host.to_string() };
     Some(SafeLink { href: url.to_string(), host })
 }
 
