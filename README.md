@@ -4,6 +4,8 @@ A macOS desktop app that takes a software project through 6 stages with AI agent
 
 The app is in development. [docs/STATUS.md](docs/STATUS.md) says which parts work today.
 
+[docs/USER-GUIDE.md](docs/USER-GUIDE.md) tells you how to use the app.
+
 ## What you need
 
 - macOS, and the Xcode Command Line Tools (`xcode-select --install`)
