@@ -21,6 +21,7 @@ actions!(
         MuteNotifications,
         MuteForOneHour,
         MuteUntilTomorrow,
+        MuteUntilTurnedOn,
         Unmute,
         Hide,
         Quit,
@@ -88,7 +89,7 @@ fn menus() -> Vec<Menu> {
                     vec![
                         MenuItem::action(MuteChoice::Hour.label(), MuteForOneHour),
                         MenuItem::action(MuteChoice::Tomorrow.label(), MuteUntilTomorrow),
-                        MenuItem::action(MuteChoice::On.label(), MuteNotifications),
+                        MenuItem::action(MuteChoice::On.label(), MuteUntilTurnedOn),
                         MenuItem::separator(),
                         MenuItem::action("Turn notifications on", Unmute),
                     ],
@@ -148,6 +149,7 @@ pub fn on_page_actions(root: Div, cx: &mut Context<Workspace>) -> Div {
         .on_action(cx.listener(|ws, _: &MuteNotifications, _, cx| ws.toggle_mute(cx)))
         .on_action(cx.listener(|ws, _: &MuteForOneHour, _, cx| ws.set_mute(MuteChoice::Hour.mute(), cx)))
         .on_action(cx.listener(|ws, _: &MuteUntilTomorrow, _, cx| ws.set_mute(MuteChoice::Tomorrow.mute(), cx)))
+        .on_action(cx.listener(|ws, _: &MuteUntilTurnedOn, _, cx| ws.set_mute(MuteChoice::On.mute(), cx)))
         .on_action(cx.listener(|ws, _: &Unmute, _, cx| ws.set_mute(MuteChoice::Off.mute(), cx)))
         .on_action(cx.listener(|ws, _: &GoBack, _, cx| ws.go_back(cx)))
         .on_action(cx.listener(|ws, _: &ShowShortcuts, _, cx| ws.set_sheet_open(!ws.sheet_open, cx)))
@@ -155,9 +157,14 @@ pub fn on_page_actions(root: Div, cx: &mut Context<Workspace>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::bind_keys;
+    use super::{bind_keys, menus};
+    use crate::shell::notifier::{MuteChoice, prefs};
     use crate::shell::shortcuts::SHORTCUTS;
+    use crate::shell::store::SettingsStore;
+    use crate::views::workspace::Workspace;
+    use gpui_kit::MenuItem;
     use gpui_kit::{Keystroke, TestAppContext};
+    use sdp_core::Mute;
 
     /// Only our keys: gpui_kit is not started here.
     fn bindings_per_key(cx: &mut TestAppContext) -> Vec<(&'static str, usize)> {
@@ -166,6 +173,45 @@ mod tests {
             let keys = SHORTCUTS.iter().filter_map(|s| s.keys);
             keys.map(|k| (k, cx.all_bindings_for_input(&[Keystroke::parse(k).unwrap()]).len())).collect()
         })
+    }
+
+    /// Each item does the same from each start: only the shortcut changes between muted and not muted.
+    #[gpui_kit::test]
+    fn the_mute_menu_does_what_it_says(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(SettingsStore::open(te.dir.path().join("settings.toml")).0);
+        });
+        let engine = te.engine.clone();
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        let items = menus().remove(0).items.into_iter();
+        let menu = items.filter_map(|item| if let MenuItem::Submenu(menu) = item { Some(menu) } else { None });
+        let items: Vec<_> = menu
+            .flat_map(|menu| menu.items)
+            .filter_map(|item| match item {
+                MenuItem::Action { name, action, .. } => Some((name.to_string(), action)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items.len(), 4);
+        for from in [MuteChoice::Off, MuteChoice::Hour] {
+            for (name, action) in &items {
+                ws.update(cx, |ws, cx| ws.set_mute(from.mute(), cx));
+                cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+                cx.run_until_parked();
+                let mute = cx.update(|_, cx| prefs(cx).mute);
+                let hour = chrono::Utc::now() + chrono::Duration::minutes(61);
+                let right = match name.as_str() {
+                    "For 1 hour" => matches!(mute, Mute::Until(at) if at < hour),
+                    "Until tomorrow at 08:00" => mute == MuteChoice::Tomorrow.mute(),
+                    "Until I turn it on" => mute == Mute::UntilTurnedOn,
+                    "Turn notifications on" => mute == Mute::Off,
+                    _ => panic!("{name}"),
+                };
+                assert!(right, "{name} from {from:?}: {mute:?}");
+            }
+        }
     }
 
     #[gpui_kit::test]
