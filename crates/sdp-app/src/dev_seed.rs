@@ -70,6 +70,13 @@ pub fn seed(engine: &Engine) {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("thread file");
     std::io::Write::write_all(&mut f, lines.as_bytes()).expect("write seed");
     seed_chats(&stage, &slug);
+    if std::env::var("SDP_SEED_PAGE").is_ok_and(|p| p == "prototype") {
+        let text = "Inputs from Feature Lock copied: 22 files.".into();
+        let line = serde_json::to_string(&ThreadEntry::System { ts: Utc::now(), text }).expect("entry");
+        let stage = engine.stage_dir(&slug, StageKind::Prototype);
+        std::fs::create_dir_all(&stage).expect("stage folder");
+        std::fs::write(stage.join("thread.jsonl"), line + "\n").expect("thread line");
+    }
     if std::env::var_os("SDP_SEED_FEATURES").is_some() {
         seed_features(engine, &stage, &slug);
     }

@@ -1244,6 +1244,26 @@ mod tests {
         }
     }
 
+    /// Next stage writes the line about the copied files, so a real chat there is never empty.
+    #[gpui_kit::test]
+    fn the_text_of_a_later_stage_stays_under_the_notes(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let ts = chrono::Utc::now();
+        let mut shown = |entry: ThreadEntry| {
+            studio.append_thread("acme-crm", StageKind::Prototype, &entry).unwrap();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+            cx.run_until_parked();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Prototype, cx));
+            cx.run_until_parked();
+            cx.debug_bounds("chat-hint").is_some()
+        };
+        assert!(shown(ThreadEntry::System { ts, text: "Inputs from Feature Lock copied: 22 files.".into() }));
+        let person =
+            ThreadEntry::Person { ts, author: "Me".into(), text: "Hello".into(), attachments: vec![], to_agent: None };
+        assert!(!shown(person), "a chat that is in use has no text in the way");
+    }
+
     /// The reason box takes the focus, and it goes away with the question.
     #[gpui_kit::test]
     fn the_keys_work_after_the_unlock_question(cx: &mut TestAppContext) {

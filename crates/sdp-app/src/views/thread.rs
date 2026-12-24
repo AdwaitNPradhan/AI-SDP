@@ -751,7 +751,8 @@ impl Render for ThreadView {
         })
         .jump_button(true)
         .with_bottom_fade(t.bg);
-        let hint = self.hint.filter(|_| self.items.is_empty());
+        // Lines of the app, such as "Inputs copied", do not start a talk: the text then stands under them.
+        let hint = self.hint.filter(|_| self.items.iter().all(|i| matches!(i, ThreadItem::System { .. })));
         // Look checks: SDP_SEED_RAIL=1 shows the open list without the mouse.
         let seen = cfg!(feature = "dev-seed") && std::env::var_os("SDP_SEED_RAIL").is_some();
         // 1 chapter is no choice.
@@ -769,22 +770,25 @@ impl Render for ThreadView {
             div().id("lone-table").flex_none().max_h(relative(0.7)).overflow_y_scroll().child(row)
         });
         let hint = hint.filter(|_| table.is_none());
+        let (hint, under) = if self.items.is_empty() { (hint, None) } else { (None, hint) };
         let chat = div()
             .flex_1()
             .min_h_0()
             .relative()
             .when_some(hint, |d, hint| {
-                d.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(t.mute)
-                    .child(div().max_w(px(480.)).px_6().text_center().child(hint))
+                d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint_box(hint))
             })
             .when(hint.is_none(), |d| d.child(rows))
             .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)));
-        v_flex().size_full().child(chat).children(table)
+        let under = under.map(|text| {
+            h_flex().flex_none().justify_center().pb_6().text_sm().text_color(t.mute).child(hint_box(text))
+        });
+        v_flex().size_full().child(chat).children(under).children(table)
     }
+}
+
+fn hint_box(hint: &'static str) -> Div {
+    div().max_w(px(480.)).px_6().text_center().debug_selector(|| "chat-hint".into()).child(hint)
 }
 
 fn run_text(run: &RunView) -> TextView {
