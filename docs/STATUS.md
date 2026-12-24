@@ -17,9 +17,10 @@ Last update: 2026-12-25 01:03
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `claude/build-stages-4332e8`, `14d9c52` | A7: gates, next steps, levels. Then phase B, which starts with the sandbox tests (B1) |
-| App shell | `claude/app-shell-design-8caf6c`, `597cecc` | Notifications, then Agents page, agent tuning, command palette |
-| Office view | `office-view`, `96897bb` | "You" (tasks D1 and D2 of the plan), then a small review and the landing |
+| Build stages | `build-a7`, `12b76da` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | A7 is built (770 tests) and in review. Then: the fix round of A1 to A6 (17 points, in work), the sandbox exits test (needs an open screen), B2 to B4 |
+| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design has 14 points from its check to fix; then the plan |
+| App shell | `claude/app-shell-design-8caf6c`, `3b27769` | Notifications are built and in review. Next: the agent catalog in the engine, the Agents page, agent tuning, command palette |
+| Office view | `office-view` | "You" is built (782 tests); 2 important and 7 small review points get fixed, then it lands together with the notifications |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
 ## 1. Where the product stands
@@ -90,6 +91,7 @@ Last update: 2026-12-25 01:03
 | 15:52 | **Security fix on `main`.** Before it, the error text of a failed run could hold a web address with a login in it; the app saved that text in the chat file, committed it, and "Push to team" could send it. Found by the review of the app shell. Now each error text is cleaned before it is shown or saved. Limits: a plain API key that stands alone is not found, and a secret that is already in the git history stays there. 1 test that failed on a busy computer is corrected too. |
 | 16:05 | The owner asked for all stages from Prototype to the end, in a new session. It started. |
 | 16:11 | Part 1 of the app shell is on `main`, before the Settings page, because the owner waits for the Back button. |
+| 25 Dec, 01:15 | The session of the build stages hangs since 00:23: its file calls do not return. A macOS permission window for the Desktop folder (opened by a test copy of the app at 00:20) is the likely cause; not proven. The app refused to stop that session, because a message of the owner waits there. Task A7 moved to the branch `build-a7` with all unsaved work. Rule: no app start while the screen is locked, and no test home below the Desktop. |
 
 Sessions that work now:
 
