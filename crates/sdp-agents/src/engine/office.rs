@@ -7,6 +7,8 @@ use sdp_core::{AgentDef, Level, RunBrief, RunUsage, StageKind, StageLine, Step, 
 
 use super::{Engine, EngineError, stage_agents};
 
+pub type BrokenChats = Vec<(StageKind, String)>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OfficeData {
     /// The 6 stages, in order.
@@ -14,7 +16,7 @@ pub struct OfficeData {
     /// Every run of the project, live and ended.
     pub runs: Vec<RunRecord>,
     /// The chats that cannot be read, with their stage: the title, or the folder when that is damaged too.
-    pub broken: Vec<(StageKind, String)>,
+    pub broken: BrokenChats,
 }
 
 #[derive(Debug, Clone, PartialEq)]

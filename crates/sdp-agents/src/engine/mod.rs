@@ -974,7 +974,7 @@ impl Engine {
     }
 
     /// `runs`, with the times and the numbers of each run, and the chats that cannot be read.
-    fn run_records(&self, project: &str) -> Result<(Vec<RunRecord>, Vec<(StageKind, String)>), EngineError> {
+    fn run_records(&self, project: &str) -> Result<(Vec<RunRecord>, office::BrokenChats), EngineError> {
         let live: HashMap<String, bool> =
             lock(&self.inner).live.iter().map(|(id, r)| (id.clone(), r.spawned)).collect();
         let ids: HashSet<String> = live.keys().cloned().collect();

@@ -57,6 +57,9 @@ fn said(run: &RunView) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// The chats of a stage with their lines.
+type ChatThreads = Vec<(ChatMeta, Vec<ThreadEntry>)>;
+
 impl Engine {
     /// Main first, then the others by age.
     pub fn chats(&self, project: &str, stage: StageKind) -> Result<Vec<ChatMeta>, EngineError> {
@@ -344,11 +347,7 @@ impl Engine {
 
     /// Every chat of a stage with its lines, Main first. A chat that cannot be read is left out:
     /// the person sees the error when they open it, and the others keep working.
-    pub(super) fn chat_threads(
-        &self,
-        project: &str,
-        stage: StageKind,
-    ) -> Result<Vec<(ChatMeta, Vec<ThreadEntry>)>, EngineError> {
+    pub(super) fn chat_threads(&self, project: &str, stage: StageKind) -> Result<ChatThreads, EngineError> {
         Ok(self.threads_and_broken(project, stage)?.0)
     }
 
@@ -358,7 +357,7 @@ impl Engine {
         &self,
         project: &str,
         stage: StageKind,
-    ) -> Result<(Vec<(ChatMeta, Vec<ThreadEntry>)>, Vec<String>), EngineError> {
+    ) -> Result<(ChatThreads, Vec<String>), EngineError> {
         let (chats, mut broken) = self.studio.read_chats(project, stage)?;
         let mut out = vec![];
         for chat in chats {
