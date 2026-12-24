@@ -54,8 +54,15 @@ pub fn render_xp(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> Opti
 }
 
 pub fn render_achievements(ws: &Workspace, t: Tokens) -> AnyElement {
-    let nothing = Progress::default();
-    let p = ws.progress.as_ref().unwrap_or(&nothing);
+    // No numbers before a good read: "0 XP" would be wrong.
+    let Some(p) = &ws.progress else {
+        let (name, text) = match ws.progress_failed {
+            true => ("xp-unread", "The achievements cannot be read."),
+            false => ("xp-reading", "Reading…"),
+        };
+        let text = div().debug_selector(|| name.to_string()).text_sm().text_color(t.mute).child(text);
+        return v_flex().size_full().items_center().justify_center().child(text).into_any_element();
+    };
     let earned = p.badges.iter().filter(|b| b.earned.is_some()).count();
     let state = |b: &Badge| match b.earned {
         Some(at) => format!("Earned {}", at.with_timezone(&chrono::Local).format("%-d %b %Y")),

@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ const RUNS_IGNORE: &str = "projects/*/runs/";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error(transparent)]
+    #[error("{}", io_text(.0))]
     Io(#[from] std::io::Error),
     #[error("bad TOML: {0}")]
     Toml(String),
@@ -22,6 +22,45 @@ pub enum StoreError {
     UnsafeName(String),
     #[error("there is no chat `{0}`")]
     NoChat(String),
+}
+
+impl StoreError {
+    /// macOS, or the permissions of the folder, keeps the app out.
+    pub fn refused(&self) -> bool {
+        matches!(self, StoreError::Io(e) if e.kind() == ErrorKind::PermissionDenied)
+    }
+
+    pub fn by_macos(&self) -> bool {
+        matches!(self, StoreError::Io(e) if by_macos(e))
+    }
+}
+
+/// EPERM: the privacy rules of macOS keep the app out. The rights of the folder give EACCES.
+pub fn by_macos(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(1)
+}
+
+fn io_text(e: &std::io::Error) -> String {
+    match e.kind() {
+        ErrorKind::PermissionDenied if !by_macos(e) => "AI-SDP has no right to use this file or folder".to_string(),
+        ErrorKind::PermissionDenied => "macOS does not let AI-SDP use this file or folder".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+/// True when macOS, or the permissions of the folder, keeps the app out. The first read of a protected folder waits
+/// for the answer of the person to the question of macOS: never call it on the UI thread.
+pub fn refused(dir: &Path) -> bool {
+    fs::read_dir(dir).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+}
+
+/// `is_dir`, but a folder that the app may not see is an error, not "no".
+fn dir_is_there(path: &Path) -> std::io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The folder of a project, and its `project.toml` when it can be read.
@@ -42,7 +81,7 @@ impl Studio {
         fs::create_dir_all(root.join("projects"))?;
         let current = match fs::read(&gi) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.into()),
         };
         if !current.split(|b| *b == b'\n').any(|l| l.trim_ascii() == RUNS_IGNORE.as_bytes()) {
@@ -71,7 +110,7 @@ impl Studio {
         check_slug(&cfg.slug)?;
         let dir = self.project_dir(&cfg.slug);
         self.guard(&dir)?;
-        if dir.exists() {
+        if dir.try_exists()? {
             return Err(StoreError::ProjectExists(cfg.slug.clone()));
         }
         write_atomic(&dir.join("project.toml"), to_toml(cfg)?.as_bytes())?;
@@ -79,8 +118,11 @@ impl Studio {
         self.write_stage(&cfg.slug, StageKind::Discuss, &discuss)
     }
 
+    /// Without the projects that the app may not read: Home names them, and the others stay.
     pub fn list_projects(&self) -> Result<Vec<ProjectConfig>, StoreError> {
-        let mut out = self.each_project()?.into_iter().map(|(_, cfg)| cfg).collect::<Result<Vec<_>, _>>()?;
+        let read = self.each_project()?.into_iter().map(|(_, cfg)| cfg);
+        let mut out =
+            read.filter(|cfg| !cfg.as_ref().is_err_and(StoreError::refused)).collect::<Result<Vec<_>, _>>()?;
         out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
         Ok(out)
     }
@@ -92,8 +134,17 @@ impl Studio {
             let entry = entry?;
             let dir_name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path().join("project.toml");
-            if check_slug(&dir_name).is_err() || self.guard(&path).is_err() || !path.is_file() {
+            if check_slug(&dir_name).is_err() || self.guard(&path).is_err() {
                 continue;
+            }
+            // A project that the app may not read stays in the list, with its error.
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {}
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                    out.push((dir_name, Err(e.into())));
+                    continue;
+                }
+                _ => continue,
             }
             let cfg = fs::read_to_string(path).map_err(StoreError::from).and_then(|s| from_toml::<ProjectConfig>(&s));
             // A project.toml whose slug names another folder could steer writes elsewhere: skip it.
@@ -121,7 +172,7 @@ impl Studio {
         self.checked(slug, &path)?;
         match fs::read_to_string(path) {
             Ok(s) => from_toml(&s),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StageState::default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(StageState::default()),
             Err(e) => Err(e.into()),
         }
     }
@@ -148,7 +199,9 @@ impl Studio {
         let dir = self.chat_dir(slug, stage, chat)?;
         self.checked(slug, &dir.join("thread.jsonl"))?;
         // A line must not bring back a chat that a sync removed: without `chat.toml` nobody sees it.
-        if let Some(id) = chat.filter(|id| *id != MAIN_CHAT && !dir.join("chat.toml").is_file()) {
+        if let Some(id) = chat.filter(|id| *id != MAIN_CHAT)
+            && !dir.join("chat.toml").try_exists()?
+        {
             return Err(StoreError::NoChat(id.to_string()));
         }
         fs::create_dir_all(&dir)?;
@@ -172,7 +225,7 @@ impl Studio {
         self.checked(slug, &path)?;
         let raw = match fs::read_to_string(path) {
             Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -206,7 +259,7 @@ impl Studio {
         let path = self.chat_dir(slug, stage, chat)?.join("chat.toml");
         self.checked(slug, &path)?;
         let raw = match fs::read_to_string(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NoChat(id.to_string())),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(StoreError::NoChat(id.to_string())),
             other => other?,
         };
         let meta: ChatMeta = from_toml(&raw)?;
@@ -226,7 +279,7 @@ impl Studio {
         let dir = self.stage_dir(slug, stage).join("chats");
         self.checked(slug, &dir)?;
         let (mut chats, mut damaged) = (Vec::new(), Vec::new());
-        if dir.is_dir() {
+        if dir_is_there(&dir)? {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let id = entry.file_name().to_string_lossy().into_owned();
@@ -235,7 +288,7 @@ impl Studio {
                 }
                 match self.read_chat_meta(slug, stage, Some(&id)) {
                     Ok(meta) => chats.push(meta),
-                    Err(_) if entry.path().join("chat.toml").exists() => damaged.push(id),
+                    Err(_) if entry.path().join("chat.toml").try_exists().unwrap_or(true) => damaged.push(id),
                     // Not a chat, for example a file that the Finder made.
                     Err(_) => {}
                 }
@@ -296,7 +349,7 @@ impl Studio {
         };
         let mut path = dir.join(&name);
         let mut n = 2;
-        while path.exists() {
+        while path.try_exists()? {
             path = dir.join(format!("{stem} ({n}){ext}"));
             n += 1;
         }
@@ -359,7 +412,7 @@ impl Studio {
         let base = self.stage_dir(slug, stage).join(safe_rel(sub)?);
         self.checked(slug, &base)?;
         let mut out = Vec::new();
-        if base.is_dir() {
+        if dir_is_there(&base)? {
             walk(&base, &base, &mut out)?;
         }
         out.sort();
@@ -391,7 +444,7 @@ impl Studio {
 fn found<T>(result: std::io::Result<T>) -> Result<Option<T>, StoreError> {
     match result {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -513,6 +566,66 @@ mod tests {
     use crate::ChatSource;
     use crate::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
     use chrono::Utc;
+
+    /// A folder with mode 000 gives the same kind of error as a folder that macOS refuses.
+    struct Closed(PathBuf);
+
+    impl Closed {
+        fn new(path: PathBuf) -> Closed {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            Closed(path)
+        }
+    }
+
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    /// Nothing in a refused folder looks like "not there".
+    #[test]
+    fn a_refused_folder_is_an_error_and_never_empty() {
+        let (dir, s) = studio();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        s.create_project(&ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let chat = s.create_chat(slug, stage, "Prices", Memory::Shared).unwrap();
+        s.save_input(slug, stage, "plan.md", b"x").unwrap();
+        let no = |r: Result<(), StoreError>, what: &str| {
+            let e = r.expect_err(what);
+            assert!(e.refused(), "{what}: {e:?}");
+            assert_eq!(e.to_string(), "AI-SDP has no right to use this file or folder");
+        };
+        assert!(!refused(dir.path()));
+        let macos = StoreError::from(std::io::Error::from_raw_os_error(1));
+        assert!(macos.refused() && macos.by_macos());
+        assert_eq!(macos.to_string(), "macOS does not let AI-SDP use this file or folder");
+        {
+            let _closed = Closed::new(dir.path().to_path_buf());
+            assert!(refused(dir.path()));
+            no(Studio::open(dir.path()).map(drop), "open");
+            no(s.list_projects().map(drop), "projects");
+            no(s.read_chats(slug, stage).map(drop), "chats");
+            no(s.read_chat(slug, stage, None).map(drop), "chat");
+            no(s.list_files(slug, stage, "inputs").map(drop), "files");
+            no(s.create_project(&ProjectConfig::new("Beta", "B", Track::Fixed)), "new project");
+            let entry = ThreadEntry::System { ts: Utc::now(), text: "x".into() };
+            no(s.append_chat(slug, stage, Some(&chat.id), &entry), "a line");
+            no(s.save_input(slug, stage, "plan.md", b"y").map(drop), "a file");
+            let (events, closed) = crate::events::read_events(&s.project_dir(slug));
+            assert!(events.is_empty() && closed == [s.project_dir(slug).join("events")]);
+        }
+        // Only 1 project is refused: it has a name and an error, and the others stay.
+        s.create_project(&ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        let _closed = Closed::new(s.project_dir(slug));
+        let all = s.each_project().unwrap();
+        assert!(matches!(&all[..], [(name, Err(e)), (_, Ok(_))] if name == slug && e.refused()), "{all:?}");
+        let names: Vec<String> = s.list_projects().unwrap().into_iter().map(|p| p.slug).collect();
+        assert_eq!(names, ["beta"]);
+        assert!(!refused(&dir.path().join("missing")));
+    }
 
     fn studio() -> (tempfile::TempDir, Studio) {
         let dir = tempfile::tempdir().unwrap();

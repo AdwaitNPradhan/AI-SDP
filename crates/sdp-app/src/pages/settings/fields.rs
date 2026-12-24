@@ -160,6 +160,15 @@ pub enum Folder {
     Agents,
 }
 
+impl Folder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Folder::Studio => "Studio folder",
+            Folder::Agents => "Agents folder",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Control {
     Text(Field),

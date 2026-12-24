@@ -1,6 +1,7 @@
 //! The office page of the shell: the office view, or the first step when there is no project.
 
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::office::Open;
 
@@ -13,14 +14,21 @@ pub fn render_office(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> 
     if !ws.projects.is_empty() {
         return div().size_full().child(ws.office.clone()).into_any_element();
     }
+    let unreadable = ws.home.read(cx).unreadable();
+    let text = match unreadable {
+        true => "The projects cannot be read.",
+        false => "The office shows the agents of a project.",
+    };
     v_flex()
         .debug_selector(|| "office-empty".to_string())
         .size_full()
         .items_center()
         .justify_center()
         .gap_3()
-        .child(div().text_sm().text_color(t.mute).child("The office shows the agents of a project."))
-        .child(div().debug_selector(|| "office-new-project".to_string()).child(new_project_button(cx)))
+        .child(div().text_sm().text_color(t.mute).child(text))
+        .when(!unreadable, |d| {
+            d.child(div().debug_selector(|| "office-new-project".to_string()).child(new_project_button(cx)))
+        })
         .into_any_element()
 }
 

@@ -113,6 +113,18 @@ pub enum EngineError {
     AnswersSaved(String),
 }
 
+impl EngineError {
+    /// macOS, or the permissions of the folder, keeps the app out.
+    pub fn refused(&self) -> bool {
+        matches!(self, EngineError::Store(e) if e.refused())
+    }
+
+    /// The privacy rules of macOS keep the app out, not the rights of the folder.
+    pub fn by_macos(&self) -> bool {
+        matches!(self, EngineError::Store(e) if e.by_macos())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectSummary {
     pub config: ProjectConfig,
@@ -373,27 +385,34 @@ impl Engine {
     fn mark_unsent(&self) -> Result<(), EngineError> {
         let _io = lock(&self.io);
         for p in self.studio.list_projects()? {
-            for stage in StageKind::ALL {
-                for chat in self.studio.list_chats(&p.slug, stage)? {
-                    if let Err(e) = self.studio.read_chat(&p.slug, stage, chat.place()) {
-                        self.notice(format!("Could not read the chat {} of {}: {e}", chat.title, p.name));
+            if let Err(e) = self.mark_unsent_in(&p) {
+                self.notice(format!("Could not check {} for messages that were never sent: {e}", p.name));
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_unsent_in(&self, p: &ProjectConfig) -> Result<(), EngineError> {
+        for stage in StageKind::ALL {
+            for chat in self.studio.list_chats(&p.slug, stage)? {
+                if let Err(e) = self.studio.read_chat(&p.slug, stage, chat.place()) {
+                    self.notice(format!("Could not read the chat {} of {}: {e}", chat.title, p.name));
+                }
+            }
+            for (chat, entries) in self.chat_threads(&p.slug, stage)? {
+                let mut waiting: Vec<String> = Vec::new();
+                for e in entries {
+                    let ThreadEntry::System { text, .. } = e else { continue };
+                    if let Some(agent) = notes::waiting_agent(&text) {
+                        waiting.push(agent.to_string());
+                    } else if let Some(agent) = notes::resolved_agent(&text)
+                        && let Some(i) = waiting.iter().position(|a| a == agent)
+                    {
+                        waiting.remove(i);
                     }
                 }
-                for (chat, entries) in self.chat_threads(&p.slug, stage)? {
-                    let mut waiting: Vec<String> = Vec::new();
-                    for e in entries {
-                        let ThreadEntry::System { text, .. } = e else { continue };
-                        if let Some(agent) = notes::waiting_agent(&text) {
-                            waiting.push(agent.to_string());
-                        } else if let Some(agent) = notes::resolved_agent(&text)
-                            && let Some(i) = waiting.iter().position(|a| a == agent)
-                        {
-                            waiting.remove(i);
-                        }
-                    }
-                    for agent in waiting {
-                        self.note(&p.slug, stage, chat.place(), notes::not_sent(&agent))?;
-                    }
+                for agent in waiting {
+                    self.note(&p.slug, stage, chat.place(), notes::not_sent(&agent))?;
                 }
             }
         }
@@ -923,8 +942,12 @@ impl Engine {
             let stages = StageKind::ALL
                 .iter()
                 .map(|&s| Ok((s, self.studio.read_stage(&config.slug, s)?)))
-                .collect::<Result<Vec<_>, StoreError>>()?;
-            out.push(ProjectSummary { config, stages });
+                .collect::<Result<Vec<_>, StoreError>>();
+            match stages {
+                Ok(stages) => out.push(ProjectSummary { config, stages }),
+                Err(e) if e.refused() => {} // Home names it, and the others stay
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(out)
     }

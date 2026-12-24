@@ -109,8 +109,12 @@ pub struct Workspace {
     pub shown_in_full: Option<String>,
     /// The next render takes the focus back to the window, or to the open sheet.
     pub refocus: bool,
+    /// The app may not read the studio, and an alert says it.
+    pub folder_refused: bool,
     /// XP, streak and badges; read again after each event that can change them.
     pub progress: Option<Progress>,
+    /// The last read of the progress did not work.
+    pub progress_failed: bool,
     /// Where the person was, for Back.
     pub history: History,
     /// The file in the wide pane, in place of the right panel.
@@ -129,7 +133,7 @@ impl Workspace {
         let composer = cx.new(|cx| Composer::new(engine.clone(), window, cx));
         let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
             match (ev, this.selected.clone()) {
-                (ComposerEvent::Notice(text), _) => this.notice = Some(text.clone()),
+                (ComposerEvent::Notice(text), _) => this.not_done(text, cx),
                 (ComposerEvent::Sent, _) => this.notice = None,
                 (ComposerEvent::Command(command), Some((slug, stage))) => this.run_command(command, &slug, stage, cx),
                 (ComposerEvent::Opened(chat), Some((slug, stage))) => {
@@ -142,7 +146,7 @@ impl Workspace {
         let cards = thread.read(cx).cards();
         let cards_sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
             match ev {
-                QuestionCardsEvent::Notice(text) => this.notice = Some(text.clone()),
+                QuestionCardsEvent::Notice(text) => this.not_done(text, cx),
                 QuestionCardsEvent::Sent => this.notice = None,
                 QuestionCardsEvent::Resized => return,
             }
@@ -151,7 +155,7 @@ impl Workspace {
         let table = thread.read(cx).table();
         let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
             if let FeatureTableEvent::Notice(text) = ev {
-                this.notice = Some(text.clone());
+                this.not_done(text, cx);
                 cx.notify();
             }
         });
@@ -166,7 +170,10 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         let home = cx.new(|_| HomeModel::new(engine.clone()));
-        let home_sub = cx.observe(&home, |_, _, cx| cx.notify());
+        let home_sub = cx.observe(&home, |this, _, cx| {
+            this.watch_folder(cx);
+            cx.notify();
+        });
         let office = cx.new(OfficePage::new);
         let office_sub = cx.subscribe(&office, |this, _, ev: &OfficeEvent, cx| this.on_office_event(ev, cx));
         window.focus(&focus, cx);
@@ -208,7 +215,9 @@ impl Workspace {
             sheet_focus: cx.focus_handle(),
             shown_in_full: None,
             refocus: false,
+            folder_refused: false,
             progress: None,
+            progress_failed: false,
             history: History::default(),
             viewer: None,
             seen_badges: None,
@@ -248,6 +257,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match progress {
                 Ok(progress) => this.set_progress(progress, cx),
                 Err(e) => {
+                    this.progress_failed = true;
                     this.notice = Some(format!("Could not read the achievements: {e}"));
                     cx.notify();
                 }
@@ -268,7 +278,7 @@ impl Workspace {
             }
             self.add_note(note, cx);
         }
-        self.progress = Some(progress);
+        (self.progress, self.progress_failed) = (Some(progress), false);
         cx.notify();
     }
 
@@ -299,12 +309,17 @@ impl Workspace {
         const UNREAD: &str = "This chat cannot be read.";
         let Some((slug, stage)) = self.selected.clone() else { return };
         let mut notice = None;
-        self.chats = self.engine.chats(&slug, stage).unwrap_or_else(|e| {
-            notice = Some(format!("Could not read the chats: {e}"));
-            vec![]
-        });
-        if self.chat.is_some() && self.open_meta().is_none() {
-            notice.get_or_insert_with(|| "This chat is gone. Main is open now.".to_string());
+        // Home reads the studio, and finds out if the whole folder is refused. The alert then says it.
+        let (mut refused, alert) = (false, self.folder_refused);
+        let mut failed = |what: &str, e: sdp_agents::EngineError| {
+            refused |= e.refused();
+            (!(alert && e.refused())).then(|| format!("{what}: {e}"))
+        };
+        let chats = self.engine.chats(&slug, stage).map_err(|e| notice = failed("Could not read the chats", e));
+        let read = chats.is_ok();
+        self.chats = chats.unwrap_or_default();
+        if read && self.chat.is_some() && self.open_meta().is_none() {
+            notice = Some("This chat is gone. Main is open now.".to_string());
             (self.chat, with_thread) = (None, true);
         }
         let place = Place { project: slug.clone(), stage, chat: self.chat.clone() };
@@ -315,7 +330,7 @@ impl Workspace {
                 with_thread |= self.thread.read(cx).is_empty();
                 if self.chat.is_some() {
                     view.thread = self.engine.chat_items(&slug, stage, self.chat.as_deref()).unwrap_or_else(|e| {
-                        notice = Some(format!("Could not read this chat: {e}"));
+                        notice = failed("Could not read this chat", e);
                         (closed, with_thread) = (Some(UNREAD), true);
                         vec![]
                     });
@@ -365,18 +380,21 @@ impl Workspace {
                 }
             }
             Err(e) => {
-                notice = Some(format!("Could not read {slug}: {e}"));
+                notice = failed(&format!("Could not read {slug}"), e);
                 self.view = None;
                 self.thread.update(cx, |th, cx| {
                     th.set_place(place.clone(), None, None, cx);
                     th.set_items(vec![], cx);
-                    th.set_questions(vec![], Default::default(), false, cx);
+                    th.hide_questions(cx);
                 });
                 self.composer.update(cx, |c, cx| c.set_target(Some(place), Some(UNREAD), cx));
             }
         }
         if notice.is_some() {
             self.notice = notice;
+        }
+        if refused {
+            self.home.update(cx, |home, cx| home.refresh(cx));
         }
         self.refresh_steps();
     }
@@ -796,7 +814,24 @@ impl Workspace {
     pub fn reload(&mut self) {
         match self.engine.list_projects() {
             Ok(projects) => self.projects = projects,
+            Err(e) if e.refused() && self.folder_refused => {} // the alert says it
             Err(e) => self.notice = Some(format!("Could not read the studio repo: {e}")),
+        }
+    }
+
+    /// A send or a save did not work. The cause can be a folder that macOS refuses now, and Home finds that out.
+    fn not_done(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.notice = Some(text.to_string());
+        self.home.update(cx, |home, cx| home.refresh(cx));
+    }
+
+    /// The app can read the studio folder again.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.notice = None; // it said that a read or a send did not work
+        self.reload();
+        self.refresh_view(true, cx);
+        if self.page == Page::Office {
+            self.load_office(cx);
         }
     }
 
@@ -1181,7 +1216,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Confirm, NewProjectEvent, Page, ThreadEvent, Workspace};
+    use super::{AlertId, Confirm, NewProjectEvent, Page, ThreadEvent, Workspace};
     use crate::views::thread::MessageAction;
     use gpui_kit::TestAppContext;
     use sdp_agents::{EngineUpdate, PersonMessage};
@@ -2476,6 +2511,167 @@ mod tests {
             assert_eq!((view.state.score, view.score()), (None, Some(72)));
             assert!(view.gate.checks.iter().any(|c| c.needs.contains("now 72")), "{:?}", view.gate);
         });
+    }
+
+    fn click(selector: &'static str, cx: &mut gpui_kit::VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    }
+
+    /// The folder is refused in the middle of work: all texts stay, and the page never says "no projects".
+    #[gpui_kit::test]
+    fn a_refused_studio_loses_no_text(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let review = sdp_core::PlanReview {
+            summary: "A CRM.".into(),
+            criteria: sdp_core::RUBRIC
+                .iter()
+                .map(|(id, _, _)| sdp_core::CriterionScore { id: id.to_string(), score: 72, reason: "ok".into() })
+                .collect(),
+            questions: vec![sdp_core::Question {
+                id: "r1-q1".into(),
+                text: "When?".into(),
+                criterion: "constraints".into(),
+                gain: 3,
+                options: vec![],
+                web: false,
+            }],
+            features: vec![sdp_core::FeatureBrief { name: "Login".into(), summary: "Email".into() }],
+        };
+        let file = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/plan-review.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_vec(&review).unwrap()).unwrap();
+        let chat = te.engine.new_chat("acme-crm", StageKind::Discuss, sdp_core::Memory::Shared, None).unwrap().id;
+        ws.update(cx, |ws, cx| ws.open_chat("acme-crm".into(), StageKind::Discuss, Some(chat.clone()), cx));
+        cx.run_until_parked();
+        type_in(&ws, cx, "a draft");
+        let cards = ws.read_with(cx, |ws, cx| ws.thread.read(cx).cards());
+        cx.update(|window, cx| cards.update(cx, |c, cx| c.type_for_test("r1-q1", "March", window, cx)));
+        let refused = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| ws.alerts.iter().any(|a| a.id == AlertId::StudioFolder))
+        };
+        assert!(!refused(cx));
+
+        let closed = crate::test_util::Closed::new(&te.dir.path().join("studio"));
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        assert!(refused(cx), "a send that fails");
+        assert_eq!(box_text(&ws, cx), "a draft");
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx);
+            ws.refresh_view(false, cx);
+        });
+        assert!(refused(cx));
+        ws.read_with(cx, |ws, cx| {
+            let alert = ws.alerts.first().unwrap();
+            assert!(alert.text.starts_with("AI-SDP has no right to use this folder: "), "{}", alert.text);
+            assert_eq!((ws.projects.len(), ws.chat.as_deref()), (1, Some(chat.as_str())));
+            assert!(cards.read(cx).unsent(cx).is_some());
+        });
+        assert!(cx.debug_bounds("open-privacy").is_none());
+        click("alert-action-StudioFolder", cx);
+        assert!(refused(cx), "it is still closed");
+
+        drop(closed);
+        click("alert-action-StudioFolder", cx);
+        assert!(!refused(cx));
+        assert_eq!(box_text(&ws, cx), "a draft");
+        ws.read_with(cx, |ws, cx| {
+            assert!(ws.view.is_some() && ws.composer.read(cx).enabled_for_test());
+            assert_eq!((ws.chat.as_deref(), cards.read(cx).open_ids()), (Some(chat.as_str()), vec!["r1-q1"]));
+            assert!(cards.read(cx).unsent(cx).is_some());
+        });
+    }
+
+    /// The studio opened, but its projects folder is refused.
+    #[gpui_kit::test]
+    fn refused_projects_are_not_no_projects(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio/projects"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::bind_keys(cx);
+            let file = te.dir.path().join("settings.toml");
+            cx.set_global(crate::shell::store::SettingsStore::open(file).0);
+        });
+        let engine = te.engine.clone();
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.alerts.first().map(|a| a.id), Some(AlertId::StudioFolder)));
+        assert!(cx.debug_bounds("projects-refused").is_some(), "the sidebar");
+        assert!(cx.debug_bounds("home-start").is_none());
+        ws.update(cx, |ws, cx| ws.open_page(Page::Office, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("office-new-project").is_none());
+    }
+
+    /// 1 refused project is not a refused studio: the others stay, and the person hears about it.
+    #[gpui_kit::test]
+    fn one_refused_project_hides_no_other(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        te.engine.create_project(ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio/projects/acme-crm"));
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx);
+            ws.refresh_view(false, cx);
+        });
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            let names: Vec<_> = ws.projects.iter().map(|p| p.config.slug.as_str()).collect();
+            assert_eq!(names, ["beta"]);
+            assert!(ws.notice.as_ref().is_some_and(|n| n.contains("Could not read acme-crm")), "{:?}", ws.notice);
+            assert_eq!(ws.home.read(cx).data.as_ref().unwrap().problems.len(), 1);
+            assert!(ws.alerts.iter().all(|a| a.id != AlertId::StudioFolder));
+        });
+        // It is the only one: still not "no projects".
+        std::fs::remove_dir_all(te.dir.path().join("studio/projects/beta")).unwrap();
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx);
+            ws.open_page(Page::Office, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("projects-refused").is_some() && cx.debug_bounds("office-new-project").is_none());
+    }
+
+    /// "Don't Allow" gives an error that a test cannot make, so the test sets what Home finds.
+    #[gpui_kit::test]
+    fn the_alert_of_macos_opens_system_settings(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| {
+            ws.home.update(cx, |home, cx| {
+                (home.refused, home.by_macos) = (true, true);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        click("open-privacy", cx);
+        assert!(cx.opened_url().unwrap().ends_with("?Privacy_FilesAndFolders"));
+    }
+
+    #[gpui_kit::test]
+    fn achievements_that_cannot_be_read_show_no_numbers(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio"));
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("xp-reading").is_some());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("xp-unread").is_some());
+    }
+
+    /// Only a stage folder is refused, so Home has no alert: the notice says it.
+    #[gpui_kit::test]
+    fn a_refused_stage_has_a_notice(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let _closed = crate::test_util::Closed::new(&te.engine.stage_dir("acme-crm", StageKind::Discuss));
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert!(ws.notice.is_some() || !ws.alerts.is_empty()));
     }
 
     #[gpui_kit::test]

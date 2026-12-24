@@ -145,6 +145,12 @@ impl ThreadView {
         self.cards.update(cx, |c, cx| c.set_data(place, questions, web, enabled, cx));
     }
 
+    /// The stage cannot be read. The cards go away, and their typed answers stay for the next good read.
+    pub fn hide_questions(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.cards.update(cx, |c, cx| c.set_data(None, vec![], Default::default(), false, cx));
+    }
+
     fn find_latest_score(&self) -> Option<String> {
         let scored = |item: &ThreadItem| match item {
             ThreadItem::Run(r) if r.purpose == RunPurpose::Score && r.review().is_some() => Some(r.run_id.clone()),

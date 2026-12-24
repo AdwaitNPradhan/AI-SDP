@@ -1,6 +1,6 @@
 //! Problems of the app that the person must fix, and the line that shows the most important one.
 
-use crate::shell::checks::SystemRunner;
+use crate::shell::checks::{SystemRunner, needs_privacy, refused_text};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,17 +11,18 @@ use sdp_agents::{EngineProblem, PushProblem};
 
 use super::pages::{Page, SettingsSection};
 use super::store::SettingsStore;
-use crate::pages::about::{Runner, with_commands};
+use crate::pages::about::{Runner, privacy_button, with_commands};
 use crate::theme::Tokens;
 use crate::views::workspace::Workspace;
 
 /// In order of importance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AlertId {
+    /// The cause of most other problems.
+    StudioFolder,
     Push,
     GitIdentity,
     Claude,
-    StudioFolder,
     SettingsFile,
     StudioFile,
     Limit,
@@ -35,6 +36,8 @@ pub enum AlertAction {
     ShowFile(PathBuf),
     OpenSettings(SettingsSection),
     CheckAgain,
+    /// The app cannot use the studio folder.
+    ReadAgain,
     None,
 }
 
@@ -112,6 +115,22 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+    }
+
+    /// After each read of Home: it reads the whole studio, so it knows when macOS refuses the folder, and when not.
+    pub fn watch_folder(&mut self, cx: &mut Context<Self>) {
+        let (refused, by_macos) = (self.home.read(cx).refused, self.home.read(cx).by_macos);
+        if refused == self.folder_refused {
+            return;
+        }
+        self.folder_refused = refused;
+        if refused {
+            let text = refused_text(self.engine.studio_root(), dirs::home_dir().as_deref(), by_macos);
+            let action = AlertAction::ReadAgain;
+            return self.alerts.raise(Alert { id: AlertId::StudioFolder, text, action, details: None });
+        }
+        self.alerts.clear(AlertId::StudioFolder);
+        self.read_again(cx);
     }
 
     fn show_settings_problems(&mut self, cx: &App) {
@@ -245,8 +264,8 @@ pub fn alert_text(alert: &Alert, full: Option<&str>, t: Tokens, cx: &mut Context
     }
 }
 
-/// The button that helps with an alert, when there is one.
-pub fn alert_button(alert: &Alert, cx: &mut Context<Workspace>) -> Option<Button> {
+/// The buttons that help with an alert.
+pub fn alert_buttons(alert: &Alert, cx: &mut Context<Workspace>) -> Vec<Button> {
     let action = alert.action.clone();
     let label = match &action {
         AlertAction::AddRemote => "Add remote",
@@ -255,10 +274,14 @@ pub fn alert_button(alert: &Alert, cx: &mut Context<Workspace>) -> Option<Button
         AlertAction::ShowFile(_) => "Show the file",
         AlertAction::OpenSettings(_) => "Open settings",
         AlertAction::CheckAgain => "Check again",
-        AlertAction::None => return None,
+        AlertAction::ReadAgain => "Try again",
+        AlertAction::None => return vec![],
     };
+    let privacy = needs_privacy(&alert.text).then(|| privacy_button("alert-privacy".to_string()));
     let id = SharedString::from(format!("alert-action-{:?}", alert.id));
-    Some(Button::new(id).xsmall().label(label).on_click(cx.listener(move |ws, _, _, cx| match &action {
+    let selector = id.to_string();
+    let button = Button::new(id).debug_selector(move || selector).xsmall().label(label);
+    let button = button.on_click(cx.listener(move |ws, _, _, cx| match &action {
         AlertAction::AddRemote => ws.open_page(Page::Settings(SettingsSection::Studio), cx),
         AlertAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
         AlertAction::ShowFile(path) => cx.reveal_path(path),
@@ -267,8 +290,13 @@ pub fn alert_button(alert: &Alert, cx: &mut Context<Workspace>) -> Option<Button
             ws.refocus = true; // a good answer takes this button away
             ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx);
         }
+        AlertAction::ReadAgain => {
+            ws.refocus = true;
+            ws.home.update(cx, |home, cx| home.refresh(cx));
+        }
         AlertAction::None => {}
-    })))
+    }));
+    privacy.into_iter().chain([button]).collect()
 }
 
 /// The "✕" of an alert.
@@ -295,7 +323,7 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
             .text_xs()
             .text_color(t.warn)
             .child(alert_text(alert, full, t, cx))
-            .children(alert_button(alert, cx))
+            .children(alert_buttons(alert, cx))
             .when(others > 0, |d| {
                 d.child(
                     Button::new("alert-others")

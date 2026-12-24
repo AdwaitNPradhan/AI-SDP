@@ -400,6 +400,72 @@ mod tests {
 
     const STUDIO: &str = "agents_dir = \"DIR/agents\"\nstudio_repo = \"DIR/studio\"\n";
 
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    }
+
+    fn card(root: &Entity<AppRoot>, cx: &mut VisualTestContext) -> Entity<SetupView> {
+        root.read_with(cx, |root, _| match &root.screen {
+            Screen::Setup(view) => view.clone(),
+            _ => panic!("not the first-run card"),
+        })
+    }
+
+    /// "Don't Allow": the card keeps the folder, says what to do, and opens the same studio after the change.
+    #[gpui_kit::test]
+    fn a_refused_studio_has_a_way_back(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        te.engine.create_project(sdp_core::ProjectConfig::new("Acme CRM", "A", sdp_core::Track::Fixed)).unwrap();
+        let studio = te.dir.path().join("studio");
+        let closed = crate::test_util::Closed::new(&studio);
+        let (root, cx) = app(&te, STUDIO, cx);
+        cx.run_until_parked();
+        let view = card(&root, cx);
+        let text = check(&view, CheckId::StudioFolder, cx).text;
+        assert!(text.starts_with("AI-SDP has no right to use this folder: "), "{text}");
+        assert!(text.contains(studio.to_str().unwrap()));
+        assert_eq!(check(&view, CheckId::Agents, cx).state, CheckState::Good, "the agents are not the problem");
+        view.read_with(cx, |v, _| assert_eq!(v.error, None));
+        assert!(!ready(&view, cx) && cx.debug_bounds("use-bundled").is_none());
+        assert_eq!(cx.opened_url(), None, "only a click opens System Settings");
+        assert!(cx.debug_bounds("open-privacy").is_none(), "a switch does not change the rights of a folder");
+        // "Don't Allow" gives another error, which a test cannot make.
+        view.update(cx, |v, cx| {
+            v.checks.update(cx, |checks, cx| {
+                let row = checks.results.as_mut().unwrap().iter_mut().find(|c| c.id == CheckId::StudioFolder).unwrap();
+                row.text = crate::shell::checks::refused_text(&studio, None, true);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        click("open-privacy", cx);
+        assert!(cx.opened_url().unwrap().ends_with("?Privacy_FilesAndFolders"));
+        click("try-again", cx);
+        assert!(!ready(&view, cx));
+        drop(closed);
+        click("try-again", cx);
+        assert!(ready(&view, cx) && cx.debug_bounds("open-privacy").is_none());
+        view.update(cx, |v, cx| v.save(cx));
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| match &root.screen {
+            Screen::Work(ws) => assert_eq!(ws.read(cx).projects.len(), 1),
+            _ => panic!("the studio is not open"),
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_agents_folder_says_so(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("agents"));
+        let (root, cx) = app(&te, STUDIO, cx);
+        cx.run_until_parked();
+        let text = check(&card(&root, cx), CheckId::Agents, cx).text;
+        assert!(text.starts_with("AI-SDP has no right to use this folder: "), "{text}");
+        assert!(cx.debug_bounds("try-again").is_some() && cx.debug_bounds("use-bundled").is_some());
+    }
+
     /// The card says what is wrong with the saved agents folder, and 1 click removes the setting.
     #[gpui_kit::test]
     fn a_bad_agents_folder_has_a_way_out(cx: &mut TestAppContext) {

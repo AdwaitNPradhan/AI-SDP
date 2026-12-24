@@ -36,15 +36,19 @@ pub struct StudioInfo {
     pub branch: Option<String>,
     /// The host of the remote, never its URL.
     pub remote: Option<String>,
+    /// Git could not read the studio, so no value here means nothing.
+    pub unread: bool,
 }
 
 impl StudioInfo {
     fn read(root: &Path) -> StudioInfo {
-        let remote = sdp_agents::remote_url(root).ok().flatten().map(|url| match check_remote_url(&url) {
+        let url = sdp_agents::remote_url(root);
+        let unread = url.is_err();
+        let remote = url.ok().flatten().map(|url| match check_remote_url(&url) {
             Ok(()) => sdp_agents::remote_host(&url).unwrap_or_else(|| "A folder on this Mac".to_string()),
             Err(_) => "A form that AI-SDP does not use".to_string(),
         });
-        StudioInfo { name: sdp_agents::user_name(root), branch: sdp_agents::current_branch(root), remote }
+        StudioInfo { name: sdp_agents::user_name(root), branch: sdp_agents::current_branch(root), remote, unread }
     }
 }
 
@@ -65,7 +69,9 @@ pub struct SettingsPage {
     /// The person clicked Remove. The row asks before the remote goes.
     asks_remove: bool,
     /// The number of the newest choice of an agents folder.
-    agents_read: u64,
+    folder_read: u64,
+    /// The folders that the person chose and the app still reads. No path: the agents of the app.
+    picked: Vec<(Folder, Option<PathBuf>)>,
     claude: Option<Vec<Check>>,
     cost: Option<String>,
     /// The number of the newest read of the page.
@@ -129,7 +135,8 @@ impl SettingsPage {
             remote_status: None,
             remote_busy: false,
             asks_remove: false,
-            agents_read: 0,
+            folder_read: 0,
+            picked: vec![],
             claude: None,
             cost: None,
             read: 0,
@@ -228,40 +235,54 @@ impl SettingsPage {
 
     /// `None`: the agents that ship with the app.
     pub fn use_folder(&mut self, folder: Folder, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        let label = match folder {
-            Folder::Studio => "Studio folder",
-            Folder::Agents => "Agents folder",
-        };
-        if folder == Folder::Agents {
-            self.agents_read += 1; // a check of an older choice is void
-        }
-        if self.blocked(label, cx) {
+        self.picked.retain(|(f, _)| *f != folder); // a newer choice, so the older one is void
+        if self.blocked(folder.label(), cx) || (folder == Folder::Studio && path.is_none()) {
             return;
         }
-        match (folder, path) {
-            (Folder::Studio, Some(path)) => _ = self.save(label, |s| s.studio_repo = path, cx),
-            (Folder::Studio, None) => {}
-            (Folder::Agents, None) => _ = self.save(label, |s| s.agents_dir = None, cx),
-            (Folder::Agents, Some(path)) => self.check_agents(label, path, cx),
-        }
+        self.errors.remove(folder.label());
+        self.picked.push((folder, path));
+        self.check_folders(cx);
     }
 
-    /// The engine does not open with a bad agents folder, so the app reads the folder before it saves it.
-    fn check_agents(&mut self, label: &'static str, path: PathBuf, cx: &mut Context<Self>) {
-        self.errors.remove(label);
-        let (read, dir) = (self.agents_read, path.clone());
-        let work = cx.background_spawn(async move { crate::agents::check_folder(&dir) });
+    /// The engine does not open with a bad agents folder or a refused studio, so the app reads the folders
+    /// before it saves them. A save starts the engine again and ends this page, so 1 check takes all choices.
+    fn check_folders(&mut self, cx: &mut Context<Self>) {
+        self.folder_read += 1;
+        let (read, picked) = (self.folder_read, self.picked.clone());
+        let work = cx.background_spawn(async move {
+            let check = |(folder, path): (Folder, Option<PathBuf>)| {
+                let checked = match (folder, &path) {
+                    (Folder::Studio, Some(dir)) => checks::refusal(dir).map_or(Ok(()), Err),
+                    (Folder::Agents, Some(dir)) => crate::agents::check_folder(dir),
+                    (_, None) => Ok(()),
+                };
+                (folder, path, checked)
+            };
+            picked.into_iter().map(check).collect::<Vec<_>>()
+        });
         cx.spawn(async move |this, cx| {
             let checked = work.await;
             let _ = this.update(cx, |this, cx| {
-                if read != this.agents_read {
+                if read != this.folder_read {
                     return;
                 }
-                match checked {
-                    Err(why) => _ = this.errors.insert(label, why),
-                    // A run or typed work can be new since the check started.
-                    Ok(()) if this.blocked(label, cx) => {}
-                    Ok(()) => _ = this.save(label, |s| s.agents_dir = Some(path), cx),
+                let picked = std::mem::take(&mut this.picked);
+                for (folder, path, checked) in checked {
+                    let label = folder.label();
+                    match checked {
+                        _ if !picked.contains(&(folder, path.clone())) => {}
+                        Err(why) => _ = this.errors.insert(label, why),
+                        // A run or typed work can be new since the check started.
+                        Ok(()) if this.blocked(label, cx) => {}
+                        Ok(()) => {
+                            let set = |s: &mut Settings| match (folder, path) {
+                                (Folder::Studio, Some(path)) => s.studio_repo = path,
+                                (Folder::Studio, None) => {}
+                                (Folder::Agents, path) => s.agents_dir = path,
+                            };
+                            this.save(label, set, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -271,11 +292,7 @@ impl SettingsPage {
 
     /// Asks for a folder, or with `None` for the Claude program.
     fn pick(&mut self, folder: Option<Folder>, cx: &mut Context<Self>) {
-        let label = match folder {
-            Some(Folder::Studio) => "Studio folder",
-            Some(Folder::Agents) => "Agents folder",
-            None => Field::Claude.label(),
-        };
+        let label = folder.map_or(Field::Claude.label(), Folder::label);
         if self.blocked(label, cx) {
             return;
         }

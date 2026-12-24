@@ -4,6 +4,22 @@ use std::sync::Arc;
 
 use sdp_agents::{Engine, EngineConfig, EngineUpdate, RunLimits};
 
+/// A folder with mode 000 gives the same kind of error as a folder that macOS refuses. It opens again at the end.
+pub struct Closed(std::path::PathBuf);
+
+impl Closed {
+    pub fn new(path: &std::path::Path) -> Closed {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        Closed(path.to_path_buf())
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    }
+}
+
 pub struct TestEngine {
     pub engine: Arc<Engine>,
     pub dir: tempfile::TempDir,
