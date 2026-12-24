@@ -3,10 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use sdp_core::{
     EventKind, FeatureBrief, MachineCtx, PlanReview, RUBRIC, RunPurpose, RunStatus, StageAction, StageKind,
-    StageStatus, ThreadEntry, apply, research_file,
+    StageStatus, apply, research_file,
 };
 use serde_json::{Value, json};
 
@@ -79,8 +78,7 @@ pub(super) fn after_score(
             );
         }
         Err(e) => {
-            let entry = ThreadEntry::System { ts: Utc::now(), text: format!("Plan review failed: {e}") };
-            engine.append(project, stage, entry)?;
+            engine.note(project, stage, None, format!("Plan review failed: {e}"))?;
             return score_round_failed(engine, project, stage);
         }
     };
@@ -122,6 +120,8 @@ fn start_research(
         run_id: new_run_id(),
         project: project.to_string(),
         stage,
+        chat: None,
+        keeper: None,
         agent: RESEARCHER.to_string(),
         purpose,
         session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
@@ -232,7 +232,7 @@ pub(super) fn after_question_research(
         }
         Err(e) => {
             let text = format!("Question research failed for {question_id}: {}", clip(&e, 300));
-            return engine.append(project, stage, ThreadEntry::System { ts: Utc::now(), text });
+            return engine.note(project, stage, None, text);
         }
     };
     let pretty = serde_json::to_string_pretty(&answer).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;

@@ -109,18 +109,14 @@ impl Harness {
     pub async fn pass_gate(&mut self) {
         let plan = self.dir.path().join("plan.md");
         std::fs::write(&plan, "# Plan\n\nA CRM.").unwrap();
-        let msg = PersonMessage { text: "Here is the plan".into(), attachments: vec![plan], model: None };
+        let msg = PersonMessage { text: "Here is the plan".into(), attachments: vec![plan], ..Default::default() };
         self.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
         self.until_runs_end(3).await;
         eventually(|| self.state().status == StageStatus::GatePassed).await;
     }
 
     pub fn send(&self, text: &str) -> Result<(), EngineError> {
-        self.engine.send_message(
-            SLUG,
-            StageKind::Discuss,
-            PersonMessage { text: text.into(), attachments: vec![], model: None },
-        )
+        self.engine.send_message(SLUG, StageKind::Discuss, PersonMessage { text: text.into(), ..Default::default() })
     }
 
     /// Collects thread entries until `n` runs have ended.

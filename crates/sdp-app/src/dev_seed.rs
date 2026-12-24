@@ -157,7 +157,7 @@ pub fn show_live_runs(
     for (id, feature) in [("live-1", "Reports"), ("live-2", "Search"), ("live-3", "Payments")] {
         let purpose = RunPurpose::Research { feature: feature.into() };
         let entry = ThreadEntry::run_started(Utc::now(), id, "product-trend-researcher", purpose);
-        updates.push(EngineUpdate::Thread { project: project.clone(), stage, entry });
+        updates.push(EngineUpdate::Thread { project: project.clone(), stage, chat: None, entry });
     }
     let event = AgentEvent::Spawned { pid: 0 };
     updates.push(EngineUpdate::Run { project, stage, run_id: "live-1".into(), event });

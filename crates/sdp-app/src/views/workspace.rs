@@ -277,9 +277,9 @@ impl Workspace {
                     refresh |= self.is_selected(&project, stage);
                 }
                 EngineUpdate::Notice(text) => self.notice = Some(text),
-                EngineUpdate::Thread { project, stage, entry } => {
+                EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
-                    if self.is_selected(&project, stage) {
+                    if chat.is_none() && self.is_selected(&project, stage) {
                         refresh |= matches!(entry, ThreadEntry::RunEnded { .. });
                         self.thread.update(cx, |th, cx| th.on_entry(entry, cx));
                     } else if let ThreadEntry::RunEnded { run_id, status, text, .. } = entry {
@@ -603,7 +603,8 @@ mod tests {
         let ts = chrono::Utc::now();
         let research = || RunPurpose::Research { feature: "Login".into() };
         let send = |cx: &mut gpui_kit::VisualTestContext, entry: ThreadEntry| {
-            let update = EngineUpdate::Thread { project: "acme-crm".into(), stage: StageKind::Discuss, entry };
+            let update =
+                EngineUpdate::Thread { project: "acme-crm".into(), stage: StageKind::Discuss, chat: None, entry };
             ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
         };
         let offered = |cx: &mut gpui_kit::VisualTestContext| -> Vec<bool> {

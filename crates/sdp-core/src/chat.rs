@@ -59,6 +59,16 @@ impl ChatMeta {
     pub fn is_main(&self) -> bool {
         self.id == MAIN_CHAT
     }
+
+    /// The chat id as the store and the thread lines have it: None is Main.
+    pub fn place(&self) -> Option<&str> {
+        (!self.is_main()).then_some(self.id.as_str())
+    }
+
+    /// The chat that keeps its own sessions. None: the stage keeps them.
+    pub fn keeper(&self) -> Option<String> {
+        (self.memory == Memory::Separate && !self.is_main()).then(|| self.id.clone())
+    }
 }
 
 /// `main`, or `c-` and a uuid. Chat ids name folders and come from a shared repo.

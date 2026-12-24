@@ -73,7 +73,8 @@ impl Composer {
     /// The first word of the message decides who gets it, and so whether the level is fixed.
     fn update_fixed(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
-        let fixed = self.target.as_ref().and_then(|(slug, stage)| self.engine.fixed_level(slug, *stage, text.trim()));
+        let fixed =
+            self.target.as_ref().and_then(|(slug, stage)| self.engine.fixed_level(slug, *stage, None, text.trim()));
         if fixed != self.fixed {
             self.fixed = fixed;
             cx.notify();
@@ -123,7 +124,7 @@ impl Composer {
         }
         self.update_fixed(cx);
         // Auto goes as None, so a model set per agent in project.toml still applies.
-        let msg = PersonMessage { text, attachments: self.attachments.clone(), model: self.asked_model() };
+        let msg = PersonMessage { text, attachments: self.attachments.clone(), model: self.asked_model(), chat: None };
         match self.engine.send_message(&slug, stage, msg) {
             Ok(()) => {
                 let pasted = pasted_dir();

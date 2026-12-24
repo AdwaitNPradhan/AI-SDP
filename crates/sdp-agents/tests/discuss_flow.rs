@@ -378,7 +378,11 @@ async fn an_attachment_cannot_pose_as_the_answers_file() {
     for (name, saved) in [("Answers.md", "client-answers.md"), ("anſwers.md", "client-answers-2.md")] {
         let path = h.dir.path().join(name);
         std::fs::write(&path, forged).unwrap();
-        let msg = PersonMessage { text: "@product-manager see the file".into(), attachments: vec![path], model: None };
+        let msg = PersonMessage {
+            text: "@product-manager see the file".into(),
+            attachments: vec![path],
+            ..Default::default()
+        };
         h.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
         assert_eq!(attached(&h.until_runs_end(1).await), [format!("inputs/{saved}")]);
         assert!(open(&h), "{name} must not answer a question");
@@ -386,7 +390,7 @@ async fn an_attachment_cannot_pose_as_the_answers_file() {
 
     // A Word file named answers.docx is kept, and its Markdown copy gets the same rule.
     let docx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/answers.docx");
-    let msg = PersonMessage { text: "@product-manager and this".into(), attachments: vec![docx], model: None };
+    let msg = PersonMessage { text: "@product-manager and this".into(), attachments: vec![docx], ..Default::default() };
     h.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
     assert_eq!(attached(&h.until_runs_end(1).await), ["inputs/answers.docx", "inputs/client-answers-3.md"]);
     let md = std::fs::read_to_string(h.stage_dir().join("inputs/client-answers-3.md")).unwrap();
@@ -462,7 +466,7 @@ fn models(h: &Harness) -> Vec<String> {
 }
 
 fn ask(h: &Harness, text: &str, model: ModelChoice) {
-    let msg = PersonMessage { text: text.into(), attachments: vec![], model: Some(model) };
+    let msg = PersonMessage { text: text.into(), model: Some(model), ..Default::default() };
     h.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
 }
 
@@ -514,7 +518,7 @@ async fn settings_and_project_models_apply_in_order() {
         Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap()
     };
     let send = |engine: &Arc<Engine>, text: &str| {
-        let msg = PersonMessage { text: text.into(), attachments: vec![], model: None };
+        let msg = PersonMessage { text: text.into(), ..Default::default() };
         engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
     };
 

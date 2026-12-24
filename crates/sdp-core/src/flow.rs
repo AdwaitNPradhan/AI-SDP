@@ -42,6 +42,8 @@ pub enum RunDot {
 pub struct RunBrief {
     pub run_id: String,
     pub stage: StageKind,
+    /// None is Main.
+    pub chat: Option<String>,
     pub agent: String,
     pub purpose: RunPurpose,
     pub state: RunDot,
@@ -471,6 +473,7 @@ mod tests {
         RunBrief {
             run_id: id.into(),
             stage: StageKind::Discuss,
+            chat: None,
             agent: "product-trend-researcher".into(),
             purpose,
             state,

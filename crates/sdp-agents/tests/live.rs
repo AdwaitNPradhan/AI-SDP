@@ -234,7 +234,7 @@ async fn live_discuss_flow() {
          Not in scope: payments, recipes.\nConstraints: 2 weeks, web app.\n",
     )
     .unwrap();
-    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], model: None };
+    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(900);
@@ -253,11 +253,8 @@ async fn live_discuss_flow() {
     let lead = "specialized-master-plan-architect";
     let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
     let session = view.state.sessions.get(lead).cloned().expect("critic session");
-    let msg = PersonMessage {
-        text: "One change: the budget is fixed. Score the plan again.".into(),
-        attachments: vec![],
-        model: None,
-    };
+    let msg =
+        PersonMessage { text: "One change: the budget is fixed. Score the plan again.".into(), ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
     let scores = |v: &sdp_agents::StageView| -> Vec<RunView> {
         v.thread
