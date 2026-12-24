@@ -2,6 +2,7 @@
 //! Pure: no files, no clock, no UI. The input types are plain, so an adapter in the app fills them.
 
 mod hue;
+pub mod map;
 
 pub use hue::{Hue, hue};
 
