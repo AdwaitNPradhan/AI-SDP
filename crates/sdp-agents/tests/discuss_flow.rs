@@ -922,7 +922,7 @@ async fn pass_copies_artifacts_and_starts_next() {
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
-    assert!(thread.contains("Inputs from Discuss copied: 5 files."), "{thread}");
+    assert!(thread.contains("Inputs from Discuss copied: 6 files."), "{thread}");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
 }

@@ -3,6 +3,7 @@
 
 mod chats;
 mod discuss;
+mod feature_lock;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -110,6 +111,8 @@ pub struct StageView {
     pub gate: GateReport,
     pub thread: Vec<ThreadItem>,
     pub review: Option<PlanReview>,
+    /// The feature list; Feature Lock only.
+    pub estimate: Option<sdp_core::Estimate>,
     /// Suggested answers from question research, by question id (Discuss only).
     pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
     /// The question ids that `inputs/answers.md` answers (Discuss only).
@@ -635,7 +638,9 @@ impl Engine {
             RunPurpose::ChatBrief => {
                 self.start_brief(project, stage, &self.studio.read_chat_meta(project, stage, chat)?)
             }
-            RunPurpose::FeatureList => Err(EngineError::NotAllowed("This run cannot start again on its own.".into())),
+            RunPurpose::FeatureList => {
+                feature_lock::start_feature_list(self, project, run.asked.as_deref().unwrap_or_default())
+            }
         }
     }
 
@@ -657,15 +662,15 @@ impl Engine {
                 })
                 .collect();
             // The last message to each agent: a second try after a bad reply has none of its own.
-            let mut last_asked: HashMap<&str, &str> = HashMap::new();
+            let mut last_asked: HashMap<(&str, &str), &str> = HashMap::new();
             for entry in entries {
                 let ThreadEntry::RunStarted { run_id: id, agent, purpose, asked, .. } = entry else { continue };
                 if let Some(text) = asked {
-                    last_asked.insert(agent, text);
+                    last_asked.insert((agent, purpose.key()), text);
                 }
                 if id == run_id {
                     // Only a message that a chat shows to the person, whole and to this agent, is sent again.
-                    let asked = last_asked.get(agent.as_str()).copied();
+                    let asked = last_asked.get(&(agent.as_str(), purpose.key())).copied();
                     let asked = asked.filter(|a| !a.trim().is_empty() && shown.contains(&(agent.as_str(), a)));
                     found.push(RunToRetry {
                         chat: chat.place().map(str::to_string),
@@ -736,7 +741,7 @@ impl Engine {
             stages,
             review,
             researched,
-            estimate: None,
+            estimate: feature_lock::read_estimate(self, project)?,
             answered: discuss::answered(self, project, StageKind::Discuss)?,
             web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
             runs: self.runs(project)?,
@@ -803,6 +808,7 @@ impl Engine {
         let thread = fold_thread(&self.studio.read_thread(project, stage)?, &self.live_run_ids());
         let flow = self.flow_data(project)?;
         let gate = sdp_core::gate(stage, &flow.input());
+        let estimate = flow.estimate.clone().filter(|_| stage == StageKind::FeatureLock);
         let (review, web_answers, answered) = if stage == StageKind::Discuss {
             (flow.review, flow.web_answers, flow.answered)
         } else {
@@ -813,6 +819,7 @@ impl Engine {
             gate,
             thread,
             review,
+            estimate,
             web_answers,
             answered,
             inputs: self.studio.list_files(project, stage, "inputs")?,
@@ -904,8 +911,9 @@ impl Engine {
         Ok(self.studio.read_stage(project, stage)?)
     }
 
-    /// Carries a locked stage's artifacts into the next stage and starts it. No agent run starts.
-    pub fn pass_to_next(&self, project: &str, stage: StageKind) -> Result<StageKind, EngineError> {
+    /// Carries the files of a locked stage into the next stage and starts it. In Feature Lock an
+    /// agent then writes the feature list by itself.
+    pub fn pass_to_next(self: &Arc<Self>, project: &str, stage: StageKind) -> Result<StageKind, EngineError> {
         let _io = lock(&self.io);
         if self.studio.read_stage(project, stage)?.status != StageStatus::Locked {
             return Err(EngineError::NotAllowed(format!("Lock {} before you pass it on.", stage.label())));
@@ -916,19 +924,37 @@ impl Engine {
         if !matches!(next_before.status, StageStatus::NotStarted | StageStatus::Stale) {
             return Err(EngineError::NotAllowed(format!("{} has already started.", next.label())));
         }
+        // A run that still reads the earlier inputs would write over the new list.
+        if self.purpose_live(project, next, None, &RunPurpose::FeatureList) {
+            let text = "The earlier feature list is still being written. Wait for it, or stop the run.";
+            return Err(EngineError::NotAllowed(text.to_string()));
+        }
+        let from = format!("from-{}", stage.dir_name());
         let files = self.studio.list_files(project, stage, "artifacts")?;
         for f in &files {
             let bytes = self.studio.read_artifact(project, stage, f)?.unwrap_or_default();
-            self.studio.write_input(project, next, &format!("from-{}/{f}", stage.dir_name()), &bytes)?;
+            self.studio.write_input(project, next, &format!("{from}/{f}"), &bytes)?;
+        }
+        // The plan and the answers are inputs; the next stage needs them as much as the results.
+        let inputs = self.studio.list_files(project, stage, "inputs")?;
+        for f in &inputs {
+            let bytes = self.studio.read_input(project, stage, f)?.unwrap_or_default();
+            self.studio.write_input(project, next, &format!("{from}/inputs/{f}"), &bytes)?;
         }
         let next_after = apply(&next_before, StageAction::Start, &NO_CTX)?;
         self.set_stage(project, next, &next_after)?;
         self.event(project, next, None, EventKind::StageEntered, json!({ "from": stage.dir_name() }));
-        let text = format!("Inputs from {} copied: {} files.", stage.label(), files.len());
+        let text = format!("Inputs from {} copied: {} files.", stage.label(), files.len() + inputs.len());
         self.note(project, next, None, text)?;
         self.note(project, stage, None, sdp_core::passed_note(next))?;
         let message = format!("Pass {} → {} ({project})", stage.dir_name(), next.dir_name());
         self.commit(&Path::new("projects").join(project), &message);
+        if next == StageKind::FeatureLock
+            && let Err(e) = feature_lock::start_feature_list(self, project, "")
+        {
+            // The stage is open all the same; the next step offers to start the run.
+            self.note(project, next, None, format!("The feature list could not start: {e}"))?;
+        }
         Ok(next)
     }
 
@@ -1013,8 +1039,8 @@ impl Engine {
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
             RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
             RunPurpose::ChatBrief => include_str!("../prompts/chat_brief.md").to_string(),
-            // No run has the last purpose yet; it gets its own prompt with its feature.
-            RunPurpose::Chat | RunPurpose::FeatureList => {
+            RunPurpose::FeatureList => include_str!("../prompts/feature_list.md").to_string(),
+            RunPurpose::Chat => {
                 let gate = sdp_core::gate(info.stage, &self.flow_data(&info.project)?.input());
                 format!("{}\n{}", include_str!("../prompts/chat.md"), sdp_core::gate_brief(info.stage, &gate))
             }
@@ -1031,9 +1057,8 @@ impl Engine {
             json_schema: match info.purpose {
                 RunPurpose::Score => Some(sdp_core::plan_review_schema()),
                 RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
-                RunPurpose::Research { .. } | RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
-                    None
-                }
+                RunPurpose::FeatureList => Some(sdp_core::estimate_schema()),
+                RunPurpose::Research { .. } | RunPurpose::Chat | RunPurpose::ChatBrief => None,
             },
             session: info.session.clone(),
             run_dir,
@@ -1210,7 +1235,8 @@ impl Engine {
                 discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
             }
             RunPurpose::ChatBrief => self.after_brief(info, status, text),
-            RunPurpose::Chat | RunPurpose::FeatureList => Ok(()),
+            RunPurpose::FeatureList => feature_lock::after_feature_list(self, info, status, text, structured.as_ref()),
+            RunPurpose::Chat => Ok(()),
         }
     }
 

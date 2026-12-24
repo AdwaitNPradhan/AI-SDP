@@ -22,7 +22,7 @@ pub(super) fn score_instructions() -> String {
 }
 
 /// Structured output first; else the reply text, with a Markdown code fence removed.
-fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&Value>) -> Result<T, String> {
+pub(super) fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&Value>) -> Result<T, String> {
     match structured {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string()),
         None => {
@@ -41,7 +41,7 @@ fn parse_review(text: &str, structured: Option<&Value>) -> Result<PlanReview, St
 
 /// The message for a run whose reply did not match its schema. The error text is cut short:
 /// it can quote the reply.
-fn schema_retry_message(error: &str) -> String {
+pub(super) fn schema_retry_message(error: &str) -> String {
     format!("Your last reply did not match the schema: {}. Reply again with JSON only.", clip(error, 300))
 }
 

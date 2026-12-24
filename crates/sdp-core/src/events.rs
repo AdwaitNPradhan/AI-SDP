@@ -31,6 +31,8 @@ pub enum EventKind {
     AnswersSubmitted,
     /// The person accepted or edited a web answer. Data: `{ "question_id": id }`.
     WebAnswerChecked,
+    /// The feature list was saved, by an agent run or by the person. Data: `{ "version": n }`.
+    FeatureListSaved,
 }
 
 /// One line of an event file. The visualizer and productivity numbers read only these.
