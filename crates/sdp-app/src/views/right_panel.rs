@@ -27,7 +27,9 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .px_1()
                     .rounded_sm()
                     .cursor_pointer()
+                    .tab_index(0)
                     .hover(|d| d.bg(t.soft))
+                    .focus_visible(move |d| d.bg(t.wash))
                     .truncate()
                     .child(shown)
                     .on_click(move |_, _, cx| {

@@ -137,6 +137,8 @@ fn theme_config(base: &ThemeConfig, t: Tokens) -> Rc<ThemeConfig> {
         ("popover.foreground", t.ink),
         ("list.hover.background", t.soft),
         ("list.active.background", t.wash),
+        ("table.head.background", t.soft),
+        ("table.head.foreground", t.mute),
         ("sidebar.background", t.side),
         ("sidebar.border", t.side),
         ("title_bar.background", t.side),
@@ -202,6 +204,23 @@ mod tests {
         assert_eq!(cfg.font_family.as_deref(), Some(SANS));
         let dark = theme_config(&ThemeConfig::default(), Tokens::dark());
         assert_eq!(dark.colors.primary_foreground.as_deref(), Some("#0a201b"));
+    }
+
+    /// The heading row of a table in a result file.
+    #[test]
+    fn table_headings_can_be_read() {
+        let light = |c: Hsla| {
+            let c = Rgba::from(c);
+            let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+        };
+        for t in [Tokens::light(), Tokens::dark()] {
+            let cfg = theme_config(&ThemeConfig::default(), t);
+            assert_eq!(cfg.colors.table_head.as_deref(), Some(hex(t.soft).as_str()));
+            assert_eq!(cfg.colors.table_head_foreground.as_deref(), Some(hex(t.mute).as_str()));
+            let (a, b) = (light(t.soft), light(t.mute));
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+        }
     }
 
     /// The test platform has no real text system, so check the files instead: a family name that

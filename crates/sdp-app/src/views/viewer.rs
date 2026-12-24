@@ -114,6 +114,12 @@ pub fn sources(md: &str) -> Vec<(String, String)> {
     out
 }
 
+/// "## Sources" or "## 4. References:", with at least 1 link.
+fn lists_sources(part: &Section) -> bool {
+    let title = part.title.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+    ["sources", "references"].contains(&title.as_str()) && !sources(&part.text).is_empty()
+}
+
 /// What the pane draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
@@ -156,7 +162,7 @@ pub struct Viewer {
     pub text: String,
     pub body: Body,
     pub sources: Vec<(String, String)>,
-    scroll: ScrollHandle,
+    pub scroll: ScrollHandle,
     copied: bool,
 }
 
@@ -166,7 +172,9 @@ impl Viewer {
         let (text, sources) = match &body {
             Body::Document(_) => {
                 let text = String::from_utf8_lossy(bytes).into_owned();
-                let links = sources(&text);
+                // A report with a list of its own shows it once.
+                let has_list = matches!(&body, Body::Document(parts) if parts.iter().any(lists_sources));
+                let links = if has_list { vec![] } else { sources(&text) };
                 (text, links)
             }
             Body::Answer { text, links, .. } => (text.clone(), links.clone()),
@@ -279,7 +287,7 @@ pub fn render_viewer(v: &Viewer, t: Tokens, cx: &mut Context<Workspace>) -> Div 
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, ask_text, body_of, outline, sections, sources};
+    use super::{Body, Viewer, ask_text, body_of, outline, sections, sources};
 
     #[test]
     fn outline_skips_code() {
@@ -348,6 +356,16 @@ mod tests {
         assert!(body_of("plan-review.json", b"{}").is_none());
         assert!(body_of("research/x.md", b"\xff\xfe").is_none(), "not text");
         assert!(body_of("research/x.md", &vec![b'x'; 600_000]).is_none(), "too long to draw");
+    }
+
+    #[test]
+    fn a_report_with_its_own_sources_shows_them_once() {
+        let shown = |md: &str| Viewer::new("artifacts", "research/x.md", "X", md.as_bytes()).unwrap().sources.len();
+        assert_eq!(shown("# A\nUse [S](https://a.io)."), 1);
+        assert_eq!(shown("# A\nUse [S](https://a.io).\n## Sources\n- https://a.io"), 0);
+        assert_eq!(shown("# A\nUse [S](https://a.io).\n## 4. References:\n- https://a.io"), 0);
+        assert_eq!(shown("# A\nUse [S](https://a.io).\n## Sources\nSee above."), 1, "a section with no link");
+        assert_eq!(shown("# A\n## Source code\n[S](https://a.io)"), 1);
     }
 
     #[test]

@@ -186,16 +186,19 @@ async fn run(
                 _ => break,
             },
             _ = &mut deadline => {
+                flush(&mut raw).await;
                 kill_group(&mut child, pid).await;
                 return AgentEvent::Error(format!("timed out after {:?}", spec.timeout));
             }
             _ = cancel.cancelled() => {
+                flush(&mut raw).await;
                 kill_group(&mut child, pid).await;
                 return AgentEvent::Error("cancelled".into());
             }
         }
     }
 
+    flush(&mut raw).await;
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = &mut deadline => {
@@ -227,6 +230,13 @@ async fn run(
             let code = status.and_then(|s| s.code()).map_or("none".to_string(), |c| c.to_string());
             AgentEvent::Error(format!("CLI exited with code {code}: {tail}"))
         }
+    }
+}
+
+/// The file writes in the background: without this the last line can come after the end of the run.
+async fn flush(raw: &mut Option<tokio::fs::File>) {
+    if let Some(f) = raw {
+        let _ = f.flush().await;
     }
 }
 
