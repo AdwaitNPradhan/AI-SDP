@@ -174,6 +174,11 @@ impl ThreadView {
         }
     }
 
+    #[cfg(test)]
+    pub fn hint(&self) -> Option<&'static str> {
+        self.hint
+    }
+
     pub fn set_place(&mut self, place: Place, keeper: Option<String>, hint: Option<&'static str>, cx: &App) {
         (self.keeper, self.hint) = (keeper, hint);
         if self.place.as_ref() == Some(&place) {
@@ -769,7 +774,12 @@ impl Render for ThreadView {
             .min_h_0()
             .relative()
             .when_some(hint, |d, hint| {
-                d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint)
+                d.flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(t.mute)
+                    .child(div().max_w(px(480.)).px_6().text_center().child(hint))
             })
             .when(hint.is_none(), |d| d.child(rows))
             .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)));

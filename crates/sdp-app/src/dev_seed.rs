@@ -192,12 +192,16 @@ pub fn show_stage(
     }
 }
 
-/// `SDP_SEED_PAGE=home|office|agents|settings` opens that page.
+/// `SDP_SEED_PAGE=home|office|agents|settings` opens that page, `=prototype` that stage.
 pub fn show_page(
     ws: &mut crate::views::workspace::Workspace,
     cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
 ) {
     let page = match std::env::var("SDP_SEED_PAGE").as_deref() {
+        Ok("prototype") => {
+            let Some((slug, _)) = ws.selected.clone() else { return };
+            return ws.select(slug, StageKind::Prototype, cx);
+        }
         Ok("home") => Page::Home,
         Ok("office") => Page::Office,
         Ok("agents") => Page::Agents,

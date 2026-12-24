@@ -101,7 +101,7 @@ pub fn gate(stage: StageKind, input: &FlowInput) -> GateReport {
         StageKind::Discuss => discuss_checks(input),
         StageKind::FeatureLock => crate::feature_lock_checks(input.estimate),
         // The later stages have no checks yet.
-        _ => vec![check("No gate in this version", false, "")],
+        _ => vec![check("Gate comes later", false, "")],
     };
     let passed = checks.iter().all(|c| c.ok);
     checks.sort_by_key(|c| c.ok);
@@ -597,7 +597,7 @@ pub(crate) mod tests {
         for s in [StageKind::Prototype, StageKind::PrototypeLock, StageKind::Build, StageKind::Ship] {
             let r = gate(s, &Fx::new(None, 0, false).input());
             assert!(!r.passed);
-            assert_eq!(r.checks[0].label, "No gate in this version");
+            assert_eq!(r.checks[0].label, "Gate comes later");
         }
     }
 

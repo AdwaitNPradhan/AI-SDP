@@ -1322,7 +1322,7 @@ async fn stage_view_reports_gate_and_lists() {
     assert_eq!(view.next_state.unwrap().status, StageStatus::NotStarted);
     let other = h.engine.stage_view(SLUG, StageKind::Build).unwrap();
     assert!(!other.gate.passed);
-    assert_eq!(other.gate.checks[0].label, "No gate in this version");
+    assert_eq!(other.gate.checks[0].label, "Gate comes later");
     let projects = h.engine.list_projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].stages.len(), 6);
