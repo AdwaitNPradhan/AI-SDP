@@ -645,6 +645,23 @@ impl Engine {
         }
     }
 
+    /// A locked stage starts no run: a held run would change the files that the lock keeps.
+    fn drop_held(&self, project: &str, stage: StageKind) -> Result<(), EngineError> {
+        let dropped = {
+            let mut inner = lock(&self.inner);
+            let all = std::mem::take(&mut inner.held).into_iter();
+            let (dropped, kept): (VecDeque<Held>, _) =
+                all.partition(|h| h.info.project == project && h.info.stage == stage);
+            inner.held = kept;
+            dropped
+        };
+        for h in dropped {
+            let text = format!("The stage is locked. The waiting run of {} does not start.", h.info.agent);
+            self.note(project, stage, h.info.chat.as_deref(), text)?;
+        }
+        Ok(())
+    }
+
     /// Starts an ended run again: the same purpose, with the same input. A run of the person's
     /// message sends that message again, in the same conversation.
     pub fn retry_run(self: &Arc<Self>, project: &str, stage: StageKind, run_id: &str) -> Result<(), EngineError> {
@@ -930,6 +947,7 @@ impl Engine {
             data["web_answers"] = json!(flow.web_answers.keys().filter(known).collect::<Vec<_>>());
         }
         self.set_stage(project, stage, &after)?;
+        self.drop_held(project, stage)?;
         self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
         self.event(project, stage, None, EventKind::StageLocked, data);
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));

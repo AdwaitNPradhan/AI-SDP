@@ -635,6 +635,26 @@ async fn rejected_limit_holds_runs_until_reset() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lock_drops_the_runs_that_wait_for_the_limit() {
+    let fakes = ["schema-v2.jsonl", "research.jsonl", "research.jsonl", "limit-rejected.jsonl", "text.jsonl"];
+    let mut h = Harness::new(&fakes, &[]);
+    h.pass_gate().await;
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let reset = h.engine.limit().unwrap().resets_at.unwrap();
+    h.send("@product-manager again").unwrap();
+    assert_eq!(h.engine.summary(SLUG).unwrap().runs.len(), 1, "1 run waits for the reset");
+
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert!(h.engine.summary(SLUG).unwrap().runs.is_empty());
+    let told = |e: &ThreadEntry| matches!(e, ThreadEntry::System { text, .. } if text == "The stage is locked. The waiting run of product-manager does not start.");
+    assert_eq!(h.thread().iter().filter(|e| told(e)).count(), 1);
+    let wait = (reset - chrono::Utc::now()).to_std().unwrap_or_default() + std::time::Duration::from_millis(800);
+    tokio::time::sleep(wait).await;
+    assert_eq!(started(&h.thread()).len(), 4, "nothing starts in a locked stage");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lock_checks_the_gate_again() {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
     h.pass_gate().await;
