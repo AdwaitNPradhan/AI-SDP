@@ -184,7 +184,9 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// A resumed run that failed because the CLI no longer has that conversation.
 fn lost_session(info: &RunInfo, status: RunStatus, text: &str) -> bool {
-    matches!(info.session, SessionMode::Resume(_)) && status == RunStatus::Failed && text.contains(LOST_SESSION)
+    matches!(info.session, SessionMode::Resume(_) | SessionMode::Fork { .. })
+        && status == RunStatus::Failed
+        && text.contains(LOST_SESSION)
 }
 
 struct LiveRun {
@@ -220,6 +222,7 @@ struct Held {
 #[derive(Default)]
 struct RunFacts {
     model: Option<String>,
+    session: Option<String>,
     usage: Option<RunUsage>,
 }
 
@@ -1038,7 +1041,9 @@ impl Engine {
                         live.spawned = true;
                     }
                 }
-                AgentEvent::Init { model } => facts.model = Some(model.clone()),
+                AgentEvent::Init { model, session } => {
+                    (facts.model, facts.session) = (Some(model.clone()), session.clone())
+                }
                 AgentEvent::Limit(limit) => lock(&self.inner).limit = Some(limit.clone()),
                 AgentEvent::Text(t) => {
                     self.event(&info.project, info.stage, run, EventKind::AgentText, json!({ "text": t }))
@@ -1143,9 +1148,16 @@ impl Engine {
         {
             self.forget_session(info, id)?;
         }
+        // A failed fork is tried again from the same point.
+        if matches!(info.session, SessionMode::Fork { .. })
+            && status != RunStatus::Failed
+            && let Some(id) = &facts.session
+        {
+            self.keep_fork(info, id)?;
+        }
         // A conversation the CLI no longer has can never be resumed: forget it, so the next run starts fresh.
         if lost_session(info, status, text)
-            && let SessionMode::Resume(id) = &info.session
+            && let SessionMode::Resume(id) | SessionMode::Fork { from: id } = &info.session
         {
             self.forget_session(info, id)?;
             let next = if info.person.is_some() {

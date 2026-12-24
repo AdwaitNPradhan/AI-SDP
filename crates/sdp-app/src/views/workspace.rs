@@ -6,7 +6,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_agents::{AgentEvent, Engine, EngineUpdate, ProjectSummary, StageView};
+use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
 use sdp_core::{ChatMeta, Memory, StageKind, Step, StepAction, Summary, ThreadEntry};
 
 use super::composer::{Composer, ComposerEvent};
@@ -77,8 +77,13 @@ impl Workspace {
         let thread = cx.new(|cx| ThreadView::new(engine.clone(), cx));
         let composer = cx.new(|cx| Composer::new(engine.clone(), window, cx));
         let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
-            let ComposerEvent::Notice(text) = ev;
-            this.notice = Some(text.clone());
+            match (ev, this.selected.clone()) {
+                (ComposerEvent::Notice(text), _) => this.notice = Some(text.clone()),
+                (ComposerEvent::Opened(chat), Some((slug, stage))) => {
+                    this.open_chat(slug, stage, Some(chat.clone()), cx)
+                }
+                _ => {}
+            }
             cx.notify();
         });
         let cards = thread.read(cx).cards();
@@ -88,9 +93,14 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let thread_sub = cx.subscribe(&thread, |this, _, ev: &ThreadEvent, cx| {
-            let ThreadEvent::Retry(run_id) = ev;
-            this.retry_run(run_id, cx);
+        let thread_sub = cx.subscribe_in(&thread, window, |this, _, ev: &ThreadEvent, window, cx| match ev {
+            ThreadEvent::Retry(run_id) => this.retry_run(run_id, cx),
+            ThreadEvent::Resend(text) => this.resend(text, cx),
+            ThreadEvent::Edit { at, text } => this.composer.update(cx, |c, cx| {
+                c.begin_edit(*at, text.clone(), cx);
+                c.focus(window, cx);
+            }),
+            ThreadEvent::Fork(at) => this.fork(*at, cx),
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -294,6 +304,25 @@ impl Workspace {
         let Some((slug, stage)) = &self.selected else { return };
         if let Err(e) = self.engine.retry_run(slug, *stage, run_id) {
             self.notice = Some(format!("The run did not start again: {e}"));
+        }
+        cx.notify();
+    }
+
+    /// The same text goes to the same agent in the same chat.
+    fn resend(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = &self.selected else { return };
+        let msg = PersonMessage { text: text.to_string(), chat: self.chat.clone(), ..Default::default() };
+        if let Err(e) = self.engine.send_message(slug, *stage, msg) {
+            self.notice = Some(format!("Message not sent: {e}"));
+        }
+        cx.notify();
+    }
+
+    fn fork(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        match self.engine.fork_chat(&slug, stage, self.chat.clone(), at, None) {
+            Ok(chat) => self.open_chat(slug, stage, Some(chat.id), cx),
+            Err(e) => self.notice = Some(format!("No new chat: {e}")),
         }
         cx.notify();
     }
@@ -570,6 +599,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 Some(_) => this.set_summary_open(false, cx),
                 None if this.picked.is_some() => this.close_picker(cx),
+                None if this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
                 None => cx.propagate(),
             }))
             .bg(t.bg)
@@ -590,7 +620,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Confirm, NewProjectEvent, Workspace};
+    use super::{Confirm, NewProjectEvent, ThreadEvent, Workspace};
     use gpui_kit::TestAppContext;
     use sdp_agents::EngineUpdate;
     use sdp_core::{ChatMeta, Memory, ProjectConfig, RunPurpose, StageKind, StageStatus, StepAction};
@@ -933,6 +963,119 @@ mod tests {
         ws.update(cx, |ws, cx| ws.new_chat(Memory::Shared, None, cx));
         open(&ws, cx, None);
         assert_eq!(top(cx), 7);
+    }
+
+    /// Main with 2 messages to the product manager. The test engine has no CLI, so each run failed.
+    fn with_2_messages(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) {
+        for text in ["@product-manager frist", "@product-manager second"] {
+            type_in(ws, cx, text);
+            let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+            cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+            let engine = ws.read_with(cx, |ws, _| ws.engine.clone());
+            for _ in 0..500 {
+                if engine.live_run_ids().is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        open(ws, cx, None);
+    }
+
+    fn person_rows(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Vec<usize> {
+        ws.read_with(cx, |ws, cx| ws.thread.read(cx).person_rows_for_test())
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_opens_a_new_chat_and_keeps_the_draft(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        with_2_messages(&ws, cx);
+        let rows = person_rows(&ws, cx);
+        let thread = ws.read_with(cx, |ws, _| ws.thread.clone());
+        let start_edit = |cx: &mut gpui_kit::VisualTestContext, at: usize, text: &str| {
+            thread.update(cx, |_, cx| cx.emit(ThreadEvent::Edit { at, text: text.into() }));
+        };
+        type_in(&ws, cx, "my draft");
+        start_edit(cx, rows[0], "@product-manager frist");
+        assert_eq!(box_text(&ws, cx), "@product-manager frist");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(box_text(&ws, cx), "my draft", "escape stops the edit");
+        // The first message: the new chat starts with the edited text.
+        start_edit(cx, rows[0], "@product-manager frist");
+        type_in(&ws, cx, "@product-manager first");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        let id = ws.read_with(cx, |ws, _| ws.chat.clone().expect("the new chat is open"));
+        let lines = te.engine.chat_items("acme-crm", StageKind::Discuss, Some(&id)).unwrap();
+        assert!(matches!(&lines[0], ThreadItem::Person { text, .. } if text == "@product-manager first"));
+        assert_eq!(box_text(&ws, cx), "");
+        open(&ws, cx, None);
+        assert_eq!(box_text(&ws, cx), "my draft");
+        // A later message: a brief is on its way, and the text waits in the box of the new chat.
+        start_edit(cx, rows[1], "@product-manager second");
+        type_in(&ws, cx, "@product-manager 2nd");
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        assert_eq!(box_text(&ws, cx), "@product-manager 2nd");
+        ws.read_with(cx, |ws, _| assert!(ws.chat.is_some() && ws.chat != Some(id.clone())));
+    }
+
+    #[gpui_kit::test]
+    fn a_message_goes_out_again_and_a_fork_opens(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        with_2_messages(&ws, cx);
+        let thread = ws.read_with(cx, |ws, _| ws.thread.clone());
+        let rows = person_rows(&ws, cx);
+        thread.update(cx, |_, cx| cx.emit(ThreadEvent::Resend("@product-manager second".into())));
+        open(&ws, cx, None);
+        assert_eq!(person_rows(&ws, cx).len(), 3);
+        thread.update(cx, |_, cx| cx.emit(ThreadEvent::Fork(rows[0])));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert!(ws.chat.is_some(), "{:?}", ws.notice));
+    }
+
+    #[gpui_kit::test]
+    fn message_actions_follow_the_state(cx: &mut TestAppContext) {
+        use sdp_core::RunStatus;
+        let (_te, ws, cx) = with_project(cx);
+        let ts = chrono::Utc::now();
+        let person = |to: &str| ThreadEntry::Person {
+            ts,
+            author: "You".into(),
+            text: "Hello".into(),
+            attachments: vec![],
+            to_agent: Some(to.into()),
+        };
+        let started = |id: &str, purpose| ThreadEntry::run_started(ts, id, "a", purpose);
+        let ended = |id: &str, status| ThreadEntry::run_ended(ts, id, status, "Reply", None);
+        let entries = [
+            person("a"),
+            started("r1", RunPurpose::Chat),
+            ended("r1", RunStatus::Done),
+            started("r2", RunPurpose::ChatBrief),
+            ended("r2", RunStatus::Done),
+            person("b"),
+            started("r3", RunPurpose::Chat),
+        ];
+        for entry in entries {
+            let update =
+                EngineUpdate::Thread { project: "acme-crm".into(), stage: StageKind::Discuss, chat: None, entry };
+            ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        }
+        // Names of the actions, with "-" before one that is off.
+        let offers = |cx: &mut gpui_kit::VisualTestContext, i: usize| -> String {
+            ws.read_with(cx, |ws, cx| {
+                let acts = ws.thread.read(cx).actions(i);
+                acts.iter().map(|(a, on)| format!("{}{a:?}", if *on { "" } else { "-" })).collect::<Vec<_>>().join(" ")
+            })
+        };
+        assert_eq!(offers(cx, 0), "Copy -Retry Edit -Fork", "agent a is running");
+        assert_eq!(offers(cx, 1), "Copy -Retry -Fork");
+        assert_eq!(offers(cx, 2), "Copy", "a brief is for its own chat");
+        assert_eq!(offers(cx, 3), "Copy Retry Edit Fork", "agent b is free");
+        assert_eq!(offers(cx, 4), "", "a run that is not over");
+        ws.update(cx, |ws, cx| ws.thread.update(cx, |th, cx| th.set_questions(vec![], Default::default(), false, cx)));
+        assert_eq!(offers(cx, 3), "Copy -Retry -Edit -Fork", "a locked stage");
     }
 
     #[gpui_kit::test]

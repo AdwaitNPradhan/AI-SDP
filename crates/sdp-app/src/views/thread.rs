@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
@@ -16,7 +17,7 @@ use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, T
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 
 use crate::state::is_image;
-use crate::state::{CardStatus, LiveRun, Place, apply_run_event, purpose_label, score_rows};
+use crate::state::{CardStatus, LiveRun, Place, apply_run_event, purpose_label, score_rows, time_label};
 use crate::theme::{MONO, Tokens};
 
 pub struct ThreadView {
@@ -38,12 +39,30 @@ pub struct ThreadView {
     cards: Entity<QuestionCards>,
     /// The run id of the latest score card that holds a valid review.
     latest_score: Option<String>,
+    /// False when the stage is locked.
+    open: bool,
+    /// The row whose text was copied last.
+    copied: Option<usize>,
     _subs: Vec<Subscription>,
 }
 
 pub enum ThreadEvent {
     /// The person wants an ended run to start again.
     Retry(String),
+    /// The person sends the same message again.
+    Resend(String),
+    /// The person changes the message at this place; the new text goes to a new chat.
+    Edit { at: usize, text: String },
+    /// A new chat goes on from the message at this place.
+    Fork(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAction {
+    Copy,
+    Retry,
+    Edit,
+    Fork,
 }
 
 impl EventEmitter<ThreadEvent> for ThreadView {}
@@ -69,6 +88,8 @@ impl ThreadView {
             hint: None,
             cards,
             latest_score: None,
+            open: true,
+            copied: None,
             _subs: vec![sub],
         }
     }
@@ -85,6 +106,7 @@ impl ThreadView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
+        self.open = enabled;
         // The questions belong to the stage: typed answers stay while the person looks at another chat.
         let place = self.place.as_ref().map(|p| (p.project.clone(), p.stage));
         self.cards.update(cx, |c, cx| c.set_data(place, questions, web, enabled, cx));
@@ -133,6 +155,7 @@ impl ThreadView {
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
         self.latest_score = self.find_latest_score();
+        self.copied = None;
         let n = self.items.len();
         let top = self.place.as_ref().and_then(|p| self.tops.remove(p));
         self.scroller.update(cx, |s, cx| {
@@ -231,6 +254,99 @@ impl ThreadView {
         matches!(run.state, RunState::Ended(RunStatus::Failed | RunStatus::Interrupted)) && self.is_latest(run)
     }
 
+    /// The actions under a message, and whether each is on. A run that is not over has none.
+    pub fn actions(&self, i: usize) -> Vec<(MessageAction, bool)> {
+        use MessageAction::*;
+        let free = |agent: &str| self.open && !self.runs().any(|r| r.agent == agent && r.state == RunState::Running);
+        match self.items.get(i) {
+            Some(ThreadItem::Person { to_agent, .. }) => {
+                let free = to_agent.as_deref().map_or(self.open, free);
+                vec![(Copy, true), (Retry, free), (Edit, self.open), (Fork, free)]
+            }
+            Some(ThreadItem::Run(r)) if r.state != RunState::Running => {
+                let mut acts = vec![(Copy, true)];
+                if r.purpose != RunPurpose::ChatBrief {
+                    // A failed run has its Retry at the top of the card.
+                    acts.extend((!self.can_retry(r)).then(|| (Retry, free(&r.agent))));
+                    acts.push((Fork, free(&r.agent)));
+                }
+                acts
+            }
+            _ => vec![],
+        }
+    }
+
+    fn act(&mut self, i: usize, action: MessageAction, cx: &mut Context<Self>) {
+        let (text, run_id) = match self.items.get(i) {
+            Some(ThreadItem::Person { text, .. }) => (text.clone(), None),
+            // The source text, not the drawn one.
+            Some(ThreadItem::Run(r)) => {
+                (valid_review(r).map_or_else(|| r.text.clone(), |v| v.to_markdown()), Some(r.run_id.clone()))
+            }
+            _ => return,
+        };
+        match (action, run_id) {
+            (MessageAction::Copy, _) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.copied = Some(i);
+                cx.notify();
+            }
+            (MessageAction::Retry, Some(id)) => cx.emit(ThreadEvent::Retry(id)),
+            (MessageAction::Retry, None) => cx.emit(ThreadEvent::Resend(text)),
+            (MessageAction::Edit, _) => cx.emit(ThreadEvent::Edit { at: i, text }),
+            (MessageAction::Fork, _) => cx.emit(ThreadEvent::Fork(i)),
+        }
+    }
+
+    /// The time and the actions of a message. The row keeps its height; the text shows on hover.
+    fn render_actions(&self, i: usize, ts: DateTime<Utc>, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
+        let group = SharedString::from(format!("row-{i}"));
+        // Look checks: SDP_SEED_ACTS=1 shows the row without the mouse.
+        let seen = cfg!(feature = "dev-seed") && std::env::var_os("SDP_SEED_ACTS").is_some();
+        let rest = if seen { 1. } else { 0. };
+        let shy = |d: Div| d.opacity(rest).group_hover(group.clone(), |s| s.opacity(1.));
+        let mut row = h_flex()
+            .h(px(20.))
+            .gap_1p5()
+            .text_xs()
+            .text_color(t.mute)
+            .child(shy(div()).child(time_label(ts, Utc::now())));
+        for (action, on) in self.actions(i) {
+            let me = me.clone();
+            let label = match action {
+                MessageAction::Copy if self.copied == Some(i) => "Copied",
+                MessageAction::Copy => "Copy",
+                MessageAction::Retry => "Retry",
+                MessageAction::Edit => "Edit",
+                MessageAction::Fork => "Fork",
+            };
+            let button = div()
+                .id(SharedString::from(format!("act-{i}-{action:?}")))
+                .px_0p5()
+                .rounded_sm()
+                .opacity(if on { rest } else { rest * 0.45 })
+                .group_hover(group.clone(), move |s| s.opacity(if on { 1. } else { 0.45 }))
+                .child(label)
+                .when(on, |d| {
+                    d.cursor_pointer()
+                        .tab_index(0)
+                        .hover(move |s| s.text_color(t.ink))
+                        .focus_visible(move |s| s.opacity(1.).bg(t.wash))
+                        .on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |v, cx| v.act(i, action, cx));
+                        })
+                });
+            row = row.child(shy(div()).child("·")).child(button);
+        }
+        row
+    }
+
+    #[cfg(test)]
+    pub fn person_rows_for_test(&self) -> Vec<usize> {
+        let person = |(i, item): (usize, &ThreadItem)| matches!(item, ThreadItem::Person { .. }).then_some(i);
+        self.items.iter().enumerate().filter_map(person).collect()
+    }
+
     /// The latest run of each research.
     pub fn research_runs(&self) -> impl Iterator<Item = &RunView> {
         let research =
@@ -299,33 +415,41 @@ impl ThreadView {
         let t = Tokens::get(cx);
         let Some(item) = self.items.get(i) else { return div().into_any_element() };
         let row = match item {
-            ThreadItem::Person { author, text, attachments, to_agent, .. } => {
+            ThreadItem::Person { ts, author, text, attachments, to_agent } => {
                 let to = to_agent.as_ref().map(|a| format!(" → {}", self.engine.agent_name(a))).unwrap_or_default();
-                h_flex().justify_end().child(
-                    v_flex()
-                        .max_w(px(560.))
-                        .gap_1()
-                        .px_4()
-                        .py_2p5()
-                        .rounded(t.radius_card)
-                        .bg(t.soft)
-                        .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
-                        .child(div().text_sm().child(text.clone()))
-                        .when_some(self.place.as_ref(), |d, place| {
-                            // Thread files can come from teammates: draw only plain files inside this stage.
-                            let images = attachments
-                                .iter()
-                                .filter(|a| is_image(a))
-                                .filter_map(|a| self.engine.input_path(&place.project, place.stage, a))
-                                .map(|p| img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md());
-                            d.child(h_flex().gap_2().flex_wrap().children(images))
-                        })
-                        .when(attachments.iter().any(|a| !is_image(a)), |d| {
-                            let files: Vec<&str> =
-                                attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
-                            d.child(div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))))
-                        }),
-                )
+                v_flex()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        v_flex()
+                            .max_w(px(560.))
+                            .gap_1()
+                            .px_4()
+                            .py_2p5()
+                            .rounded(t.radius_card)
+                            .bg(t.soft)
+                            .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
+                            .child(div().text_sm().child(text.clone()))
+                            .when_some(self.place.as_ref(), |d, place| {
+                                // Thread files can come from teammates: draw only plain files inside this stage.
+                                let images = attachments
+                                    .iter()
+                                    .filter(|a| is_image(a))
+                                    .filter_map(|a| self.engine.input_path(&place.project, place.stage, a))
+                                    .map(|p| {
+                                        img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md()
+                                    });
+                                d.child(h_flex().gap_2().flex_wrap().children(images))
+                            })
+                            .when(attachments.iter().any(|a| !is_image(a)), |d| {
+                                let files: Vec<&str> =
+                                    attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
+                                d.child(
+                                    div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))),
+                                )
+                            }),
+                    )
+                    .child(self.render_actions(i, *ts, me, t))
             }
             ThreadItem::System { text, .. } => {
                 h_flex().justify_center().child(div().text_xs().text_color(t.mute).child(text.clone()))
@@ -333,11 +457,16 @@ impl ThreadView {
             ThreadItem::Run(run) => {
                 let latest = self.latest_score.as_deref() == Some(run.run_id.as_str());
                 let cards = (latest && !self.cards.read(cx).is_empty()).then(|| self.cards.clone());
-                h_flex().child(self.render_card(run, cards, me, t))
+                let over = run.state != RunState::Running;
+                v_flex()
+                    .gap_1()
+                    .child(self.render_card(run, cards, me, t))
+                    .children(over.then(|| self.render_actions(i, run.started, me, t)))
             }
         };
         // One centred reading column, at most 760 px wide.
-        h_flex().justify_center().px_6().py_2().child(row.w_full().max_w(px(760.))).into_any_element()
+        let group = SharedString::from(format!("row-{i}"));
+        h_flex().group(group).justify_center().px_6().py_1().child(row.w_full().max_w(px(760.))).into_any_element()
     }
 
     fn render_card(

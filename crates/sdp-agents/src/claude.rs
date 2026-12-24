@@ -59,8 +59,11 @@ impl Backend for ClaudeBackend {
         // One token per flag, so an id can never be read as another flag.
         cmd.arg(match &spec.session {
             SessionMode::New(id) => format!("--session-id={id}"),
-            SessionMode::Resume(id) => format!("--resume={id}"),
+            SessionMode::Resume(id) | SessionMode::Fork { from: id } => format!("--resume={id}"),
         });
+        if matches!(spec.session, SessionMode::Fork { .. }) {
+            cmd.arg("--fork-session");
+        }
         if let Some(schema) = &spec.json_schema {
             cmd.arg("--json-schema").arg(schema.to_string());
         }
@@ -101,7 +104,8 @@ impl LineParser for ClaudeParser {
         match v["type"].as_str() {
             Some("system") if v["subtype"] == "init" => {
                 if let Some(model) = v["model"].as_str() {
-                    out.push(AgentEvent::Init { model: model.to_string() });
+                    let session = v["session_id"].as_str().map(str::to_string);
+                    out.push(AgentEvent::Init { model: model.to_string(), session });
                 }
             }
             // The usage limit refused a call and the CLI tries again: the same news as a "rejected"
@@ -223,7 +227,11 @@ mod tests {
         use chrono::TimeZone as _;
         use sdp_core::{LimitState, LimitStatus};
         let ev = parse_all("init-limit.jsonl");
-        assert_eq!(ev[0], AgentEvent::Init { model: "claude-haiku-4-5".into() });
+        assert!(
+            matches!(&ev[0], AgentEvent::Init { model, session: Some(_) } if model == "claude-haiku-4-5"),
+            "{:?}",
+            ev[0]
+        );
         let limit = LimitStatus {
             status: LimitState::Warning,
             resets_at: Some(chrono::Utc.timestamp_opt(1_798_761_600, 0).unwrap()),
@@ -469,10 +477,22 @@ mod tests {
     }
 
     #[test]
+    fn fork_args() {
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::Fork { from: U1.into() }, None));
+        assert!(a.contains(&format!("--resume={U1}")) && a.contains(&"--fork-session".to_string()), "{a:?}");
+        assert!(!a.iter().any(|x| x.starts_with("--session-id")));
+        let d = tempfile::tempdir().unwrap();
+        let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::Resume(U1.into()), None));
+        assert!(!a.contains(&"--fork-session".to_string()));
+    }
+
+    #[test]
     fn rejects_session_ids_that_are_not_uuids() {
         let d = tempfile::tempdir().unwrap();
         for bad in ["--dangerously-skip-permissions", "u1", ""] {
-            for s in [SessionMode::Resume(bad.into()), SessionMode::New(bad.into())] {
+            let fork = SessionMode::Fork { from: bad.into() };
+            for s in [SessionMode::Resume(bad.into()), SessionMode::New(bad.into()), fork] {
                 let r = ClaudeBackend::default().command(&spec(d.path(), ToolPolicy::ReadOnly, s, None));
                 assert!(matches!(r, Err(BackendError::InvalidSession(_))), "{bad}");
             }

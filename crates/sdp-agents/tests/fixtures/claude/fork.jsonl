@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"0193f1d2-6c8e-7a00-8000-0000000000f0","model":"claude-opus","tools":["Read","Glob","Grep"]}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"session_id":"0193f1d2-6c8e-7a00-8000-0000000000f0"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}},"session_id":"0193f1d2-6c8e-7a00-8000-0000000000f0"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"session_id":"0193f1d2-6c8e-7a00-8000-0000000000f0"}
+{"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"0193f1d2-6c8e-7a00-8000-0000000000f0","total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":2}}

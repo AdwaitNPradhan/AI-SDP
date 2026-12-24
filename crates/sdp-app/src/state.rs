@@ -1,5 +1,6 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
+use chrono::{DateTime, Local, Utc};
 use sdp_agents::{AgentEvent, EngineUpdate};
 use sdp_core::{Level, LimitState, LimitStatus, RunDot, RunUsage, RunView};
 use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
@@ -146,6 +147,18 @@ pub fn dot_of(card: &CardStatus) -> RunDot {
         CardStatus::Failed(_) => RunDot::Failed,
         CardStatus::Cancelled => RunDot::Cancelled,
         CardStatus::Interrupted => RunDot::Interrupted,
+    }
+}
+
+/// When a message was sent, in the time zone of this computer: "Just now", "10:42" or "24 Dec".
+pub fn time_label(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (at, today) = (ts.with_timezone(&Local), now.with_timezone(&Local));
+    if (now - ts).num_seconds() < 60 {
+        "Just now".to_string()
+    } else if at.date_naive() == today.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%-d %b").to_string()
     }
 }
 
@@ -322,6 +335,25 @@ mod tests {
         (run.level, run.model) = (Some(Level::Fast), Some("haiku".into()));
         let hint = run_hint("Researcher", &run, &CardStatus::Running);
         assert_eq!(hint, "Researcher · Research: Login · Running · fast · haiku");
+    }
+
+    #[test]
+    fn time_labels() {
+        use chrono::{Duration, Local, NaiveDate, TimeZone as _, Utc};
+        let day = |d: u32, h: u32, m: u32| {
+            let naive = NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+            Local.from_local_datetime(&naive).earliest().unwrap().with_timezone(&Utc)
+        };
+        let now = day(24, 12, 0);
+        assert_eq!(time_label(now - Duration::seconds(59), now), "Just now");
+        assert_eq!(time_label(now - Duration::seconds(60), now), "11:59");
+        assert_eq!(time_label(day(24, 0, 0), now), "00:00");
+        assert_eq!(time_label(day(23, 23, 59), now), "23 Dec");
+        assert_eq!(time_label(day(4, 10, 42), now), "4 Dec");
+        // Midnight is no border for a message of a moment ago.
+        assert_eq!(time_label(day(23, 23, 59) + Duration::seconds(30), day(24, 0, 0)), "Just now");
+        // The clock of a teammate can be ahead.
+        assert_eq!(time_label(now + Duration::seconds(90), now), "Just now");
     }
 
     #[test]

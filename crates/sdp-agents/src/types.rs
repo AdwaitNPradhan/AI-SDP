@@ -23,12 +23,18 @@ pub enum ToolPolicy {
 pub enum SessionMode {
     New(String),
     Resume(String),
+    /// A copy of a conversation, up to its end. CLI 2.1.357 (`--help`): `--fork-session` works with
+    /// `--resume` and makes a new session id, which the init line gives. No flag resumes at an
+    /// earlier message, so a fork at such a point opens with a brief instead (`Engine::fork_chat`).
+    Fork {
+        from: String,
+    },
 }
 
 impl SessionMode {
     pub fn id(&self) -> &str {
         match self {
-            SessionMode::New(id) | SessionMode::Resume(id) => id,
+            SessionMode::New(id) | SessionMode::Resume(id) | SessionMode::Fork { from: id } => id,
         }
     }
 }
@@ -64,9 +70,10 @@ pub enum AgentEvent {
     Spawned {
         pid: u32,
     },
-    /// The CLI named the model that serves the run.
+    /// The CLI named the model that serves the run, and the conversation it is in.
     Init {
         model: String,
+        session: Option<String>,
     },
     /// The CLI reported where the subscription stands against its usage limit.
     Limit(LimitStatus),

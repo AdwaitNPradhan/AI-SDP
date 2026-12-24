@@ -382,6 +382,118 @@ async fn a_brief_needs_2_chats_with_messages() {
     assert_eq!(h.engine.chats(SLUG, StageKind::Discuss).unwrap().len(), 2, "no empty chat stays behind");
 }
 
+const FORKED: &str = "0193f1d2-6c8e-7a00-8000-0000000000f0";
+
+fn fork(h: &Harness, chat: Option<&ChatMeta>, at: usize, text: Option<&str>) -> Result<ChatMeta, EngineError> {
+    let then_send = text.map(|t| PersonMessage { text: t.into(), ..Default::default() });
+    h.engine.fork_chat(SLUG, StageKind::Discuss, chat.map(|c| c.id.clone()), at, then_send)
+}
+
+fn main_file(h: &Harness) -> Vec<u8> {
+    std::fs::read(h.stage_dir().join("thread.jsonl")).unwrap()
+}
+
+/// The last CLI call: its session argument, and whether it forks.
+fn last_session(h: &Harness) -> (&'static str, String, bool) {
+    let (mode, id) = sessions(h).pop().unwrap();
+    (mode, id, h.calls().pop().unwrap().contains(&"--fork-session".to_string()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_makes_separate_chat_from_session() {
+    let mut h = Harness::new(&["text.jsonl", "fork.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let (id, before) = (h.state().sessions[PM].clone(), main_file(&h));
+    let c = fork(&h, None, 1, None).unwrap();
+    assert_eq!((c.title.as_str(), c.memory), ("Fork of Main", Memory::Separate));
+    assert_eq!(notes(&h.lines(&c)), ["Continues from Main. The agents remember it up to this point."]);
+    // The first message forks; from then on the chat has a conversation of its own.
+    h.send_in(&c, "@product-manager two").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(last_session(&h), ("resume", id.clone(), true));
+    eventually(|| h.meta(&c.id).sessions.get(PM).is_some_and(|s| s == FORKED)).await;
+    h.send_in(&c, "@product-manager three").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(last_session(&h), ("resume", FORKED.into(), false));
+    assert_eq!((h.state().sessions[PM].clone(), main_file(&h)), (id, before), "Main stays as it was");
+    // A second fork gets its own title.
+    assert_eq!(fork(&h, None, 1, None).unwrap().title, "Fork of Main 2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_forks_and_sends_edited_text() {
+    let mut h = Harness::new(&["text.jsonl"; 2], &[]);
+    h.send("@product-manager frist").unwrap();
+    h.until_runs_end(1).await;
+    let before = main_file(&h);
+    // Nothing stands before the first message, so the agent starts fresh.
+    let c = fork(&h, None, 0, Some("@product-manager first")).unwrap();
+    h.until_runs_end(1).await;
+    assert!(matches!(&h.lines(&c)[0], ThreadEntry::Person { text, .. } if text == "@product-manager first"));
+    assert_eq!(last_session(&h).0, "new");
+    assert_eq!(main_file(&h), before);
+    // A text that nobody can get leaves no chat behind.
+    assert!(fork(&h, None, 0, Some("@nobody first")).is_err());
+    assert_eq!(h.engine.chats(SLUG, StageKind::Discuss).unwrap().len(), 2);
+}
+
+/// The CLI cannot go back inside a conversation: a brief of the part before the point opens the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_at_an_earlier_message_opens_with_a_brief() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "brief.jsonl", "brief.jsonl"], &[]);
+    for text in ["@product-manager alpha", "@product-manager beta"] {
+        h.send(text).unwrap();
+        h.until_runs_end(1).await;
+    }
+    let before = main_file(&h);
+    let edited = fork(&h, None, 2, Some("@product-manager gamma")).unwrap();
+    h.until_runs_end(1).await;
+    assert!(!edited.from.is_empty(), "the app keeps the text: the person sends it with the brief");
+    let message = messages(&h).pop().unwrap();
+    assert!(message.contains("alpha") && !message.contains("beta") && !message.contains("gamma"), "{message}");
+    assert!(!h.lines(&edited).iter().any(|e| matches!(e, ThreadEntry::Person { .. })));
+    eventually(|| h.meta(&edited.id).brief.is_some()).await;
+    // Fork at the first reply: that reply is part of it.
+    let c = fork(&h, None, 1, None).unwrap();
+    h.until_runs_end(1).await;
+    let message = messages(&h).pop().unwrap();
+    assert!(message.contains("alpha") && message.contains("Hello") && !message.contains("beta"), "{message}");
+    assert!(!c.from.is_empty());
+    assert_eq!(main_file(&h), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_waits_for_its_agent_and_an_open_stage() {
+    let mut h = Harness::new(&["text.jsonl", "schema.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_DELAY=0.1"]);
+    h.send("@product-manager one").unwrap();
+    let err = fork(&h, None, 1, None).unwrap_err();
+    assert!(err.to_string().contains("still working"), "{err}");
+    h.until_runs_end(1).await;
+    assert!(fork(&h, None, 99, None).is_err());
+    h.pass_gate().await;
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    let err = fork(&h, None, 1, None).unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+}
+
+/// The first run of a fork fails: the next message forks again. The CLI lost the conversation: it starts new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_that_fails_is_tried_again() {
+    let mut h = Harness::new(&["text.jsonl", "error.jsonl", "no-session.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let c = fork(&h, None, 1, None).unwrap();
+    for _ in 0..2 {
+        h.send_in(&c, "@product-manager two").unwrap();
+        h.until_runs_end(1).await;
+        assert!(h.calls().iter().rev().take(2).any(|call| call.contains(&"--fork-session".to_string())));
+    }
+    h.until_runs_end(1).await;
+    assert_eq!(last_session(&h).0, "new", "the message went out again without the lost conversation");
+    assert!(h.meta(&c.id).forks.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_to_an_unknown_chat_leaves_no_trace() {
     let h = Harness::new(&["text.jsonl"], &[]);

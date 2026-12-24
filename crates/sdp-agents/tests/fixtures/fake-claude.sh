@@ -10,13 +10,16 @@
 #   FAKE_CWD_OUT   file that collects this run's working folder, one line per run
 #   FAKE_RESET_IN  seconds from now that replace __RESET_AT__ in a fixture line (default 3)
 # In a fixture, a line "#stderr <text>" goes to stderr and "#exit <n>" sets the exit code.
+# Runs can be parallel: each record goes to a file of its own first, and then out in 1 append.
 if [ -n "$FAKE_STDIN_OUT" ]; then
-  { cat; printf -- '\n---\n'; } >> "$FAKE_STDIN_OUT"
+  { cat; printf -- '\n---\n'; } > "$FAKE_STDIN_OUT.$$"
+  cat "$FAKE_STDIN_OUT.$$" >> "$FAKE_STDIN_OUT"
 else
   cat > /dev/null
 fi
 if [ -n "$FAKE_ARGS_OUT" ]; then
-  { for a in "$@"; do printf '%s\n' "$a"; done; printf -- '---\n'; } >> "$FAKE_ARGS_OUT"
+  { for a in "$@"; do printf '%s\n' "$a"; done; printf -- '---\n'; } > "$FAKE_ARGS_OUT.$$"
+  cat "$FAKE_ARGS_OUT.$$" >> "$FAKE_ARGS_OUT"
 fi
 if [ -n "$FAKE_CWD_OUT" ]; then pwd >> "$FAKE_CWD_OUT"; fi
 fixture="$FAKE_FIXTURE"

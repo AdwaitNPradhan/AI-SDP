@@ -37,6 +37,9 @@ pub struct ChatMeta {
     /// The text that the first message starts from, until the person sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The conversations that the agents of a fork continue, by agent, until their first run here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forks: BTreeMap<String, String>,
     /// The chats that the brief sums up, so that its run can start again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ChatSource>,
@@ -53,6 +56,7 @@ impl ChatMeta {
             memory: Memory::Shared,
             created: DateTime::UNIX_EPOCH,
             brief: None,
+            forks: BTreeMap::new(),
             from: vec![],
             sessions: BTreeMap::new(),
         }

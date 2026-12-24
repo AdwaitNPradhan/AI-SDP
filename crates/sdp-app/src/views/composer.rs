@@ -31,14 +31,24 @@ fn pasted_dir() -> PathBuf {
 
 pub enum ComposerEvent {
     Notice(String),
+    /// The sent text is in a new chat, with this id.
+    Opened(String),
 }
 
-/// What the person typed and attached in a chat that is not on screen now.
+/// What the person typed and attached, while something else is in the box.
 #[derive(Default)]
 struct Draft {
     text: String,
     attachments: Vec<PathBuf>,
     model: ModelChoice,
+    edit: Option<Box<Edit>>,
+}
+
+/// The box holds an earlier message. Send puts the new text in a new chat; the old chat stays.
+struct Edit {
+    /// The place of that message in the thread.
+    at: usize,
+    before: Draft,
 }
 
 pub struct Composer {
@@ -47,6 +57,7 @@ pub struct Composer {
     attachments: Vec<PathBuf>,
     /// The person's choice for the next message. It goes back to Auto after a send.
     model: ModelChoice,
+    edit: Option<Box<Edit>>,
     /// Some when the typed message goes to the critic: its level, which the person cannot change.
     fixed: Option<Level>,
     target: Option<Place>,
@@ -77,6 +88,7 @@ impl Composer {
             input,
             attachments: vec![],
             model: ModelChoice::Auto,
+            edit: None,
             fixed: None,
             target: None,
             drafts: HashMap::new(),
@@ -91,7 +103,8 @@ impl Composer {
     fn update_fixed(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
         let level = |p: &Place| self.engine.fixed_level(&p.project, p.stage, p.chat.as_deref(), text.trim());
-        let fixed = self.target.as_ref().and_then(level);
+        // An edit goes to a separate chat, and no message there is a score.
+        let fixed = self.target.as_ref().filter(|_| self.edit.is_none()).and_then(level);
         if fixed != self.fixed {
             self.fixed = fixed;
             cx.notify();
@@ -100,6 +113,36 @@ impl Composer {
 
     fn text(&self, cx: &App) -> String {
         self.load.clone().unwrap_or_else(|| self.input.read(cx).value().to_string())
+    }
+
+    /// Puts a draft in the box and gives back what was there.
+    fn swap(&mut self, next: Draft, cx: &App) -> Draft {
+        let text = self.text(cx);
+        self.load = Some(next.text);
+        Draft {
+            text,
+            attachments: std::mem::replace(&mut self.attachments, next.attachments),
+            model: std::mem::replace(&mut self.model, next.model),
+            edit: std::mem::replace(&mut self.edit, next.edit),
+        }
+    }
+
+    /// The person changes the message at a place in the thread. Their draft waits.
+    pub fn begin_edit(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        let before = self.swap(Draft { text, ..Default::default() }, cx);
+        self.edit = Some(Box::new(Edit { at, before }));
+        self.update_fixed(cx);
+        cx.notify();
+    }
+
+    /// False when no edit is open.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.edit.take() else { return false };
+        self.swap(edit.before, cx);
+        self.update_fixed(cx);
+        cx.notify();
+        true
     }
 
     /// Writes a waiting text into the box. Every use of the box with a window starts here.
@@ -157,13 +200,7 @@ impl Composer {
     pub fn set_target(&mut self, target: Option<Place>, enabled: bool, cx: &mut Context<Self>) {
         if self.target != target {
             let next = target.as_ref().and_then(|t| self.drafts.remove(t)).unwrap_or_default();
-            let text = self.text(cx);
-            let left = Draft {
-                text,
-                attachments: std::mem::replace(&mut self.attachments, next.attachments),
-                model: std::mem::replace(&mut self.model, next.model),
-            };
-            self.load = Some(next.text);
+            let left = self.swap(next, cx);
             if let Some(place) = self.target.take() {
                 self.drafts.insert(place, left);
             }
@@ -186,17 +223,31 @@ impl Composer {
         self.update_fixed(cx);
         // Auto goes as None, so a model set per agent in project.toml still applies.
         let (attachments, model) = (self.attachments.clone(), self.asked_model());
-        let msg = PersonMessage { text, attachments, model, chat: place.chat };
-        match self.engine.send_message(&place.project, place.stage, msg) {
-            Ok(()) => {
-                let pasted = pasted_dir();
-                for p in self.attachments.drain(..) {
-                    if p.starts_with(&pasted) {
-                        let _ = std::fs::remove_file(&p);
+        let msg = PersonMessage { text, attachments, model, chat: place.chat.clone() };
+        let (project, stage) = (place.project.as_str(), place.stage);
+        let done = match &self.edit {
+            None => self.engine.send_message(project, stage, msg).map(|()| None),
+            Some(edit) => self.engine.fork_chat(project, stage, place.chat.clone(), edit.at, Some(msg)).map(Some),
+        };
+        match done {
+            Ok(fork) => {
+                let before = self.edit.take().map(|e| e.before).unwrap_or_default();
+                let sent = self.swap(before, cx);
+                self.settle(window, cx);
+                if let Some(fork) = &fork
+                    && !fork.from.is_empty()
+                {
+                    // A brief of the earlier messages is on its way: the person sends the text with it.
+                    self.drafts.insert(Place { chat: Some(fork.id.clone()), ..place }, sent);
+                } else {
+                    let pasted = pasted_dir();
+                    for p in sent.attachments.iter().filter(|p| p.starts_with(&pasted)) {
+                        let _ = std::fs::remove_file(p);
                     }
                 }
-                self.model = ModelChoice::Auto;
-                self.set_text("", window, cx);
+                if let Some(fork) = fork {
+                    cx.emit(ComposerEvent::Opened(fork.id));
+                }
             }
             Err(e) => cx.emit(ComposerEvent::Notice(format!("Message not sent: {e}"))),
         }
@@ -340,6 +391,22 @@ impl Render for Composer {
                 this.add_paths(paths.paths());
                 cx.notify();
             }))
+            .when(self.edit.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .text_xs()
+                        .text_color(t.mute)
+                        .child("You edit an earlier message. Send puts it in a new chat; this chat stays as it is.")
+                        .child(div().flex_1())
+                        .child(Button::new("cancel-edit").xsmall().ghost().label("Cancel").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cancel_edit(cx);
+                            },
+                        ))),
+                )
+            })
             .when(!self.attachments.is_empty(), |d| d.child(chips))
             .child(if enabled {
                 div().child(Textarea::new(&self.input).appearance(false).h(px(72.)))
