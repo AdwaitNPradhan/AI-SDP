@@ -12,7 +12,9 @@ pub mod stage_dots;
 pub use badge::badge;
 #[allow(unused_imports)]
 pub use chip::chip;
-pub use gate_line::{gate_line, gate_text};
+pub use gate_line::gate_line;
+#[cfg(test)]
+pub use gate_line::gate_text;
 #[allow(unused_imports)]
 pub use run_dots::{DotState, DotStyle, dot_style, run_dot};
 pub use score_ring::score_ring;

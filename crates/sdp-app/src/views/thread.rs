@@ -298,9 +298,9 @@ impl ThreadView {
             });
 
         // Level, model, time, tokens and cost of the run, as far as they are known.
-        let parts = crate::state::readout_parts(run.level, run.model.as_deref(), run.usage.as_ref());
-        let readout = (!parts.is_empty())
-            .then(|| div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(parts.join(" · ")));
+        let line = crate::state::readout(run.level, run.model.as_deref(), run.usage.as_ref());
+        let readout =
+            (!line.is_empty()).then(|| div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(line));
 
         let body: AnyElement = match &status {
             CardStatus::Waiting => div().text_sm().text_color(t.mute).child("Waiting to start…").into_any_element(),

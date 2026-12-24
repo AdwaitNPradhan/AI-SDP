@@ -1,4 +1,5 @@
 //! One 10 px dot per run. Only a running dot moves: its arc turns once each second.
+#![allow(dead_code)] // No view uses this part yet.
 
 use std::time::Duration;
 

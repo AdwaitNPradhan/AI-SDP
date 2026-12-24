@@ -175,7 +175,7 @@ fn short_model(model: &str) -> &str {
 
 /// The parts of the small line under a run's name: level, model, time, tokens, cost. A part that is
 /// not known, or is 0, is left out.
-pub fn readout_parts(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> Vec<String> {
+fn readout_parts(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> Vec<String> {
     let mut parts: Vec<String> = level.map(|l| l.as_str().to_string()).into_iter().collect();
     parts.extend(model.map(|m| short_model(m).to_string()));
     if let Some(u) = usage {

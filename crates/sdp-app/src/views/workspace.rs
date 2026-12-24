@@ -134,6 +134,7 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
     pub fn right_panel_open(&self) -> bool {
         self.show_right
     }
@@ -144,6 +145,7 @@ impl Workspace {
     }
 
     /// What the header says about the gate of the shown stage.
+    #[cfg(test)]
     pub fn gate_text(&self) -> Option<String> {
         self.view.as_ref().filter(|v| !v.gate.checks.is_empty()).map(|v| super::parts::gate_text(&v.gate))
     }
