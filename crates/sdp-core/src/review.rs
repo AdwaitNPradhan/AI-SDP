@@ -16,6 +16,9 @@ pub const RUBRIC: [(&str, &str, u8); 8] = [
     ("integrations", "Integrations and data", 5),
 ];
 
+/// The most features that a review may list. One research run starts for each feature.
+pub const MAX_FEATURES: usize = 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CriterionScore {
     pub id: String,
@@ -101,6 +104,8 @@ pub enum ReviewError {
     ScoreOutOfRange(String, u8),
     #[error("the review lists no features")]
     NoFeatures,
+    #[error("more than {max} features; group small items", max = MAX_FEATURES)]
+    TooManyFeatures,
     #[error("question `{0}` has gain {1}; gain runs from 0 to 20")]
     BadGain(String, u8),
     #[error("question `{0}` has more than 4 options")]
@@ -130,6 +135,9 @@ impl PlanReview {
         }
         if self.features.is_empty() {
             return Err(ReviewError::NoFeatures);
+        }
+        if self.features.len() > MAX_FEATURES {
+            return Err(ReviewError::TooManyFeatures);
         }
         let mut ids = BTreeSet::new();
         for q in &self.questions {
@@ -231,6 +239,7 @@ pub fn plan_review_schema() -> Value {
             },
             "features": {
                 "type": "array",
+                "maxItems": MAX_FEATURES,
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -419,6 +428,19 @@ mod tests {
         let mut twice = with_question(q("goal", 5, 2));
         twice.questions.push(q("users", 1, 0));
         assert!(matches!(twice.validate(), Err(ReviewError::DuplicateQuestion(_))));
+    }
+
+    #[test]
+    fn at_most_60_features() {
+        let with = |n: usize| {
+            let mut r = review_with(|_| 80);
+            r.features = (0..n).map(|i| FeatureBrief { name: format!("Feature {i}"), summary: "s".into() }).collect();
+            r
+        };
+        assert_eq!(with(60).validate(), Ok(()));
+        let refused = with(61).validate().unwrap_err();
+        assert_eq!(refused.to_string(), "more than 60 features; group small items");
+        assert_eq!(plan_review_schema()["properties"]["features"]["maxItems"], 60);
     }
 
     #[test]
