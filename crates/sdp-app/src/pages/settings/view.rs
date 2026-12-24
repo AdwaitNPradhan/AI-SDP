@@ -327,7 +327,9 @@ impl SettingsPage {
         match self.macos(cx) {
             (false, _) => "macOS notifications need the installed app, AI-SDP.app in Applications.".to_string(),
             (_, Permission::Unknown) => "Checking…".to_string(),
-            (_, Permission::NotAsked) => format!("macOS asks you 1 time. {help}"),
+            (_, Permission::NotAsked) => {
+                format!("Off. macOS shows nothing until you allow it. It asks you 1 time. {help}")
+            }
             (_, Permission::Refused) => {
                 "macOS does not allow notifications of AI-SDP. Turn them on in System Settings › \
                 Notifications › AI-SDP. The notes in the app still work."
@@ -367,9 +369,12 @@ impl SettingsPage {
     }
 
     fn note_control(&mut self, kind: NoteKind, cx: &mut Context<Self>) -> AnyElement {
+        // Without the permission no macOS note comes, so its switch must not look on.
+        let (_, permission) = self.macos(cx);
+        let allowed = !matches!(permission, Permission::NotAsked | Permission::Refused);
         let prefs = &SettingsStore::settings(cx).prefs.notifications;
         let in_app = kind.has_in_app().then(|| ("In app", !prefs.in_app_off.contains(&kind)));
-        let macos = kind.has_system().then(|| ("macOS", !prefs.system_off.contains(&kind)));
+        let macos = kind.has_system().then(|| ("macOS", allowed && !prefs.system_off.contains(&kind)));
         let switch = |(place, on): (&'static str, bool)| {
             let id = SharedString::from(format!("note-{kind:?}-{place}"));
             let selector = id.to_string();

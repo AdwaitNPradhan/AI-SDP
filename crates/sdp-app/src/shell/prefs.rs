@@ -73,6 +73,8 @@ pub struct ShellPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub day_warned_on: Option<NaiveDate>,
     pub day_pause_usd: Option<f64>,
+    /// The person used or closed the hint about the notifications.
+    pub notes_hint_done: bool,
     pub question_research_max: u8,
     pub lower_level_near_limit: bool,
     // The table values are last: TOML writes plain keys before tables.
@@ -95,6 +97,7 @@ impl Default for ShellPrefs {
             day_warn_usd: None,
             day_warned_on: None,
             day_pause_usd: None,
+            notes_hint_done: false,
             question_research_max: 5,
             lower_level_near_limit: true,
             level_models: LevelModels::default(),

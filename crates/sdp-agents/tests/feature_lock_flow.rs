@@ -73,7 +73,7 @@ async fn pass_starts_feature_list_and_gate_passes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_reply_retries_once() {
     let mut h = in_feature_lock(&["feature-list-bad.jsonl", "feature-list.jsonl"]).await;
-    h.until_runs_end(1).await;
+    assert_eq!(h.runs_again(1).await, [sdp_core::RunStatus::Done]);
     ready(&h).await;
     assert!(messages(&h).pop().unwrap().contains("did not match the schema"));
     assert_eq!(versions(&h), [1]);

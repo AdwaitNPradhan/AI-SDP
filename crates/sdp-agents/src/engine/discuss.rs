@@ -86,8 +86,9 @@ pub(super) fn after_score(
             };
             let dir = engine.studio.stage_dir(project, stage);
             let started = engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(dir));
-            if started.is_err() {
-                score_round_failed(engine, project, stage)?;
+            match started {
+                Ok(()) => engine.tell_again(info, RunStatus::Done),
+                Err(_) => score_round_failed(engine, project, stage)?,
             }
             return started;
         }
@@ -348,7 +349,9 @@ pub(super) fn after_question_research(
             // The CLI keeps a conversation under the folder it ran in, so the retry runs there.
             let first_dir = engine.studio.project_dir(project).join("runs").join(&info.run_id);
             // The agent only writes its answer again: no web tools.
-            return engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(first_dir));
+            engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(first_dir))?;
+            engine.tell_again(info, RunStatus::Done);
+            return Ok(());
         }
         Err(e) => {
             let text = format!("Question research failed for {question_id}: {}", clip(&e, 300));

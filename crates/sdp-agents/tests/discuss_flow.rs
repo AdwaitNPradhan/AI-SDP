@@ -1026,6 +1026,25 @@ async fn invalid_review_retries_once_then_reports() {
     assert_eq!(h.state().score, None);
 }
 
+/// The app does not count the first result of a run that it starts again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_starts_again_by_itself_is_told() {
+    let mut h = Harness::new(&["bad.jsonl", "bad.jsonl"], &[]);
+    h.send("Here is the plan").unwrap();
+    assert_eq!(h.runs_again(2).await, [RunStatus::Done], "the second try is the last one");
+
+    let bad = "question-research-bad.jsonl";
+    let mut h = Harness::new(&["low-v2.jsonl", bad, bad], &[]);
+    h.send("plan").unwrap();
+    assert_eq!(h.runs_again(3).await, [RunStatus::Done]);
+
+    let mut h = Harness::new(&["text.jsonl", "no-session.jsonl", "text.jsonl"], &[]);
+    h.send("@product-manager hi").unwrap();
+    assert_eq!(h.runs_again(1).await, []);
+    h.send("@product-manager again").unwrap();
+    assert_eq!(h.runs_again(2).await, [RunStatus::Failed]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn message_during_live_run_is_queued() {
     let mut h = Harness::new(&["low.jsonl", "low.jsonl"], &["FAKE_DELAY=0.3"]);

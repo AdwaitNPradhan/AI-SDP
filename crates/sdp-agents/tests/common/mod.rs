@@ -139,6 +139,20 @@ impl Harness {
         out
     }
 
+    /// How the runs ended that the app started again by itself. Reads the updates until `n` runs have ended.
+    pub async fn runs_again(&mut self, n: usize) -> Vec<RunStatus> {
+        let (mut again, mut ended) = (vec![], 0);
+        while ended < n {
+            let up = tokio::time::timeout(Duration::from_secs(20), self.rx.recv()).await.expect("timed out").unwrap();
+            match up {
+                EngineUpdate::RunAgain { status, .. } => again.push(status),
+                EngineUpdate::Thread { entry: ThreadEntry::RunEnded { .. }, .. } => ended += 1,
+                _ => {}
+            }
+        }
+        again
+    }
+
     pub fn submit(&self, answers: Vec<sdp_core::Answer>) -> Result<(), EngineError> {
         self.engine.submit_answers(SLUG, StageKind::Discuss, answers)
     }

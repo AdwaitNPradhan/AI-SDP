@@ -1,14 +1,14 @@
 # AI-SDP: Status
 
-Last update: 2026-12-25 01:03
+Last update: 2026-12-25 01:44
 
-**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page and the office view with real data followed on 25 December. Not on `main`: notifications, Agents page, the owner's own person in the office ("You"), and the stages from Prototype on.
+**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page, the office view with real data, "You" in the office, and the notifications followed on 25 December. Not on `main`: Agents page, command palette, and the stages from Prototype on.
 
-| Part | State at 01:03 |
+| Part | State at 01:44 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
-| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 773 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Not built:** notifications (in work), agent tuning, Agents page, command palette. Until then, Agents says in plain words that it is not in this build, and what works today. The empty stages from Prototype on say it too. |
-| Office view | **On `main` since 01:03, with real projects and agents.** The map is pixel art, all of it our own (a script in the repository draws it): 6 furnished rooms, one for each stage, and small people who walk in, sit down, type and leave. Drag, zoom, a card for each person, a list view, keys, a project menu, and the setting "Office motion". A click on a person opens the chat; Back returns to the same project, view and zoom. A full review by the strongest model found no critical fault; its 2 important faults (too many reads, a lost place after an engine restart) are fixed. 1 read of a project with 50 chats and 501 runs takes 8 ms. **Nobody has seen the page with real data on a screen yet** (the Mac was locked). In work: "You", the owner's own person |
+| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 823 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Notifications are on `main` since 01:44:** toasts, macOS notes, mute, the Dock number, a daily cost warning. The real macOS question and the notes were never seen on a screen. **Not built:** agent tuning, Agents page, command palette. Until then, Agents says in plain words that it is not in this build, and what works today. The empty stages from Prototype on say it too. |
+| Office view | **On `main` since 01:03, with real projects and agents.** The map is pixel art, all of it our own (a script in the repository draws it): 6 furnished rooms, one for each stage, and small people who walk in, sit down, type and leave. Drag, zoom, a card for each person, a list view, keys, a project menu, and the setting "Office motion". A click on a person opens the chat; Back returns to the same project, view and zoom. A full review by the strongest model found no critical fault; its 2 important faults (too many reads, a lost place after an engine restart) are fixed. 1 read of a project with 50 chats and 501 runs takes 8 ms. **Nobody has seen the page with real data on a screen yet** (the Mac was locked). "You", the owner's own person, walks with the arrow keys, W A S D or a double click |
 | Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 to 6 of 30 (A1 to A6) are built and reviewed one by one on their branch, and the whole workspace is green there (`14d9c52`, 734 tests, run by the builder); task 7 (A7) is in work. A full review comes before the landing. With the yes of the owner, 1 test at 16:38 showed that a sandboxed run did not find a test item in the macOS Keychain, so the work on agents that write code goes on. The cause of the protection is not proven yet: the program `security` did start in the sandbox. The sandbox also lets a run write to the temporary folder of the CLI. Task B1 examines both. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
 
 **Usage of the account at 00:03 (read from the app):** the 5-hour allowance is 0% used and resets at 04:30; the weekly limit is 0% used and resets on 31 December. Extra usage stays off (the owner keeps the limit). The Mac restarted at about 18:30 on 24 December, so nobody worked until 00:02.
@@ -17,10 +17,10 @@ Last update: 2026-12-25 01:03
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `build-a7`, `12b76da` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | A7 is built (770 tests) and in review. Then: the fix round of A1 to A6 (17 points, in work), the sandbox exits test (needs an open screen), B2 to B4 |
-| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design has 14 points from its check to fix; then the plan |
-| App shell | `claude/app-shell-design-8caf6c`, `3b27769` | Notifications are built and in review. Next: the agent catalog in the engine, the Agents page, agent tuning, command palette |
-| Office view | `office-view` | "You" is built (782 tests); 2 important and 7 small review points get fixed, then it lands together with the notifications |
+| Build stages | `build-a7` and `build-b4` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | A7 is built and reviewed; its 9 points and the 17 points of A1 to A6 get fixed. B4 (safe git layer) is in work. Then the sandbox exits test (needs an open screen), B2, B3 |
+| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design is written, checked by a second reader (14 points) and corrected. 4 questions for the owner are in its section 14. Next: the plan, when phase B of the build stages shows the real engine code |
+| App shell | `claude/app-shell-design-8caf6c`, `db8c62c` | The agent catalog in the engine, then the Agents page, agent tuning, command palette |
+| Release safety | `build-ui`, `148f070` | A clear text when macOS refuses the studio folder, and the view of code changes with notes (task C5): built, in review |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
 ## 1. Where the product stands
@@ -40,11 +40,12 @@ Last update: 2026-12-25 01:03
 | The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
 | Home page, first run, logo, script for the `.app` bundle | Done | App shell part 1, on `main` |
 | Settings page | Done | App shell, on `main` |
-| Notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
+| Notifications | Done | App shell, on `main` |
+| Agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, tasks 1 to 6 of 30 built | Milestone 3 (section 4) |
-| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design follows milestone 3 | Milestone 4 |
+| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design is written | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
-| **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Done with real data, except "You"; not looked at on a screen yet | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); on `main` |
+| **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Done with real data and "You"; not looked at on a screen yet | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); on `main` |
 | **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Done: it goes back to the exact place before, and to Home when there is no earlier place; text that is not sent stays. Tested by program; nobody pressed it with a real mouse yet. The office view gets it too | On `main` |
 | Productivity numbers and the 3D studio | Not started | Later. The events that they need are recorded since milestone 1. |
 | Signing and notarization | Left to the owner | Needs the owner's Apple Developer ID |
@@ -214,11 +215,11 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `96897bb` (milestone 2, app shell part 1, Settings page, office view) |
+| Check | `main` at the code of `e421854` (milestone 2, app shell part 1, Settings page, office view, notifications) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 773 passed, 0 failed, 7 ignored (1 is a speed test; 5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 823 passed, 0 failed, 7 ignored (1 is a speed test; 5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 

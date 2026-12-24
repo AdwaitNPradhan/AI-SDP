@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
 use sdp_agents::{EngineUpdate, HomeData, ProjectSummary, PushProblem};
 use sdp_core::{
@@ -15,7 +17,7 @@ use sdp_core::{
     reset_text,
 };
 
-use super::alerts::{Alert, AlertAction, AlertId};
+use super::alerts::{Alert, AlertAction, AlertId, close_button};
 use super::deliver::{Deliver, MacOs, OpenPlace, Permission};
 use super::pages::{Page, SettingsSection};
 use super::store::SettingsStore;
@@ -28,7 +30,17 @@ const TOAST: Duration = Duration::from_secs(4);
 /// The toasts that wait behind the one on the screen.
 const QUEUE: usize = 3;
 
+/// The rows of "Needs you" that `flow` takes away while any run is live (`NeedId::action`). Questions are not here: a
+/// score can bring new ones. "Re-score" and "Make the feature list" go away only for their own run, so their return
+/// says that this run brought nothing.
+const HIDDEN_BY_A_RUN: [&str; 2] = ["lock", "fill_features"];
+
 type StageKey = (String, StageKind);
+
+/// The workspace on the screen. A note can be older than it: a restart of the engine makes a new one.
+struct Current(WeakEntity<Workspace>);
+
+impl Global for Current {}
 
 pub struct Notifier {
     pub deliver: Rc<dyn Deliver>,
@@ -47,6 +59,8 @@ pub struct Notifier {
     toasts: VecDeque<Note>,
     toast_timer: Option<Task<()>>,
     mute_timer: Option<Task<()>>,
+    /// A mute is on. Its end shows the badges that came during it.
+    pub muted: bool,
     /// The usage limit is reached; the time of its reset, when that is known.
     limit: Option<Option<DateTime<Utc>>>,
     limit_timer: Option<Task<()>>,
@@ -71,6 +85,7 @@ impl Notifier {
             toasts: VecDeque::new(),
             toast_timer: None,
             mute_timer: None,
+            muted: false,
             limit: None,
             limit_timer: None,
             warned_on: None,
@@ -88,22 +103,23 @@ impl Notifier {
                     runs.started();
                     // The burst goes on, for example with research after a score: its counts are not sent yet.
                     if let Some(report) = self.reports.remove(&key) {
-                        let done = std::iter::repeat_n(RunEnd::Done, report.done);
-                        for end in done.chain(std::iter::repeat_n(RunEnd::Failed, report.failed)) {
-                            runs.started();
-                            runs.ended(end);
-                        }
+                        runs.resume(report);
                     }
                 }
                 EngineUpdate::Thread { project, stage, entry: ThreadEntry::RunEnded { status, .. }, .. } => {
                     let key = (project.clone(), *stage);
-                    let end = match status {
-                        RunStatus::Done => RunEnd::Done,
-                        RunStatus::Failed => RunEnd::Failed,
-                        RunStatus::Cancelled | RunStatus::Interrupted => RunEnd::Cancelled,
-                    };
-                    if let Some(report) = self.runs.entry(key.clone()).or_default().ended(end) {
+                    if let Some(report) = self.runs.entry(key.clone()).or_default().ended(run_end(*status)) {
                         self.reports.insert(key, report);
+                    }
+                }
+                EngineUpdate::RunAgain { project, stage, status } => {
+                    let key = (project.clone(), *stage);
+                    let end = run_end(*status);
+                    // The new run waits for its start, or it is over already.
+                    if let Some(report) = self.reports.remove(&key) {
+                        self.reports.extend(report.without(end).map(|report| (key, report)));
+                    } else if let Some(runs) = self.runs.get_mut(&key) {
+                        runs.again(end);
                     }
                 }
                 EngineUpdate::Stage { project, stage, state } => {
@@ -121,9 +137,13 @@ impl Notifier {
     pub fn on_needs(&mut self, data: &HomeData) {
         let counts = |need: &&NeedItem| !matches!(need.action, StepAction::RetryRun(_));
         let mut now: BTreeSet<NeedId> = data.needs.iter().filter(counts).map(NeedItem::id).collect();
-        // A project that cannot be read this time keeps its rows: they are not new when it comes back.
-        let gone = |id: &&NeedId| !data.projects.iter().any(|p| p.slug == id.project);
-        now.extend(self.needs.iter().flatten().filter(gone).cloned());
+        // Some rows only go away for a time, and they are not new when they come back: all rows of a project that
+        // cannot be read, and the rows that a live run hides.
+        let hidden = |id: &&NeedId| match data.projects.iter().find(|p| p.slug == id.project) {
+            Some(project) => !project.runs.is_empty() && HIDDEN_BY_A_RUN.contains(&id.action.as_str()),
+            None => true,
+        };
+        now.extend(self.needs.iter().flatten().filter(hidden).cloned());
         let new = new_needs(self.needs.as_ref(), &now);
         // The first row of a stage is the most important one, and `coalesce` keeps the last note.
         for need in data.needs.iter().rev().filter(|need| new.contains(&need.id())) {
@@ -185,6 +205,14 @@ impl Notifier {
 
     pub fn toast(&self) -> Option<&Note> {
         self.toasts.front()
+    }
+}
+
+fn run_end(status: RunStatus) -> RunEnd {
+    match status {
+        RunStatus::Done => RunEnd::Done,
+        RunStatus::Failed => RunEnd::Failed,
+        RunStatus::Cancelled | RunStatus::Interrupted => RunEnd::Cancelled,
     }
 }
 
@@ -287,6 +315,7 @@ impl Workspace {
                 self.notifier.statuses.insert((project.config.slug.clone(), *stage), state.status);
             }
         }
+        cx.set_global(Current(cx.weak_entity()));
         self.read_permission(false, cx);
         self.watch_mute(cx);
         let home = self.home.clone();
@@ -303,6 +332,12 @@ impl Workspace {
                     // The person can come from System Settings, and a timer can be late after a sleep.
                     ws.read_permission(false, cx);
                     ws.watch_limit(Utc::now(), cx);
+                    ws.watch_mute(cx);
+                    // The alert is about the cost of 1 day.
+                    let today = Local::now().date_naive();
+                    if ws.notifier.warned_on.take_if(|day| *day != today).is_some() {
+                        ws.alerts.clear(AlertId::Budget);
+                    }
                     ws.show_missed_badges(cx);
                     cx.notify();
                 }
@@ -343,7 +378,7 @@ impl Workspace {
             };
             let _ = window.update(cx, |_, window, cx| {
                 for note in notes {
-                    let open = open_place(this.clone(), note.clone());
+                    let open = open_place(note.clone());
                     deliver.send(&note, open, window, cx);
                 }
             });
@@ -385,7 +420,13 @@ impl Workspace {
         match (&note.project, note.stage) {
             (Some(project), Some(stage)) => {
                 self.sheet_open = false;
-                self.select(project.clone(), stage, cx);
+                self.reload(); // the note can be older than a change of the studio folder
+                if self.projects.iter().any(|p| p.config.slug == *project) {
+                    self.select(project.clone(), stage, cx);
+                } else {
+                    self.open_page(Page::Home, cx);
+                    self.notice = Some("This project is not in the studio any more.".to_string());
+                }
             }
             _ if note.kind == NoteKind::Badge => self.show_achievements(true, cx),
             _ => self.open_page(Page::Home, cx),
@@ -412,10 +453,18 @@ impl Workspace {
         .detach();
     }
 
+    /// The hint never comes back.
+    fn end_notes_hint(&mut self, cx: &mut Context<Self>) {
+        let saved = SettingsStore::change(cx, |s| s.prefs.notes_hint_done = true);
+        self.notice = saved.err().or(self.notice.take());
+        self.refocus = true; // the button with the focus goes away
+        cx.notify();
+    }
+
     pub fn send_test_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.notifier.deliver.bundled() && self.notifier.permission == Permission::Allowed {
             let note = app_note(NoteKind::WaitsOnYou, "AI-SDP", "This is a test notification.");
-            let open = open_place(cx.weak_entity(), note.clone());
+            let open = open_place(note.clone());
             self.notifier.deliver.send(&note, open, window, cx);
         }
     }
@@ -424,16 +473,23 @@ impl Workspace {
     fn watch_mute(&mut self, cx: &mut Context<Self>) {
         let mute = prefs(cx).mute;
         self.notifier.mute_timer = None;
-        if mute.is_muted(Utc::now()) {
+        let was_muted = std::mem::replace(&mut self.notifier.muted, mute.is_muted(Utc::now()));
+        if self.notifier.muted {
             self.notifier.toasts.clear();
             self.time_toast(cx);
+        } else if was_muted {
+            self.show_missed_badges(cx);
         }
         if let Mute::Until(at) = mute
             && let Ok(wait) = (at - Utc::now()).to_std()
         {
             self.notifier.mute_timer = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |ws, cx| {
+                    if Notifier::mute(Mute::Off, cx).is_err() {
+                        ws.watch_mute(cx); // the time of the mute is over, also when the file cannot be saved
+                    }
+                });
             }));
         }
         cx.notify();
@@ -484,8 +540,7 @@ impl Workspace {
         self.notifier.limit_timer = None;
         let Some(resets_at) = reached else {
             self.alerts.clear(AlertId::Limit);
-            return self
-                .add_note(app_note(NoteKind::Limit, "The subscription limit is over", "Runs can start again."), cx);
+            return self.add_note(app_note(NoteKind::Limit, "Runs can start again", ""), cx);
         };
         let start = resets_at.map(|at| format!("Runs start again {}.", reset_text(at, &Local::now())));
         let title = "The subscription limit is reached";
@@ -542,8 +597,11 @@ impl Workspace {
     }
 }
 
-fn open_place(ws: WeakEntity<Workspace>, note: Note) -> OpenPlace {
-    Rc::new(move |_, cx| _ = ws.update(cx, |ws, cx| ws.open_note(&note, cx)))
+fn open_place(note: Note) -> OpenPlace {
+    Rc::new(move |_, cx| {
+        let ws = cx.global::<Current>().0.clone();
+        let _ = ws.update(cx, |ws, cx| ws.open_note(&note, cx));
+    })
 }
 
 /// A click target of the top bar.
@@ -583,9 +641,48 @@ pub fn render_toast(ws: &Entity<Workspace>, t: Tokens, cx: &App) -> Option<AnyEl
     Some(toast.with_animation(id, fade, |d, at| d.opacity(at)).into_any_element())
 }
 
+/// 1 line for a person with a studio from before the notifications: the first-run card did not ask them. It is no
+/// alert, so it does not count on the Dock icon.
+pub fn render_notes_hint(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> Option<Stateful<Div>> {
+    let can_ask = ws.notifier.deliver.bundled() && ws.notifier.permission == Permission::NotAsked;
+    let done = cx.try_global::<SettingsStore>().is_none_or(|store| store.settings.prefs.notes_hint_done);
+    if done || !can_ask {
+        return None;
+    }
+    let open = Button::new("notes-hint-open")
+        .debug_selector(|| "notes-hint-open".to_string())
+        .xsmall()
+        .label("Set up notifications")
+        .on_click(cx.listener(|ws, _, _, cx| {
+            ws.end_notes_hint(cx);
+            ws.open_page(Page::Settings(SettingsSection::Notifications), cx);
+        }));
+    let close = close_button("notes-hint-close")
+        .debug_selector(|| "notes-hint-close".to_string())
+        .on_click(cx.listener(|ws, _, _, cx| ws.end_notes_hint(cx)));
+    let line = h_flex()
+        .id("notes-hint")
+        .debug_selector(|| "notes-hint".to_string())
+        .flex_none()
+        .px_6()
+        .py_1p5()
+        .gap_3()
+        .bg(t.wash)
+        .text_xs()
+        .child(div().flex_1().min_w_0().child("AI-SDP can tell you when an agent needs you."))
+        .child(open)
+        .child(close);
+    Some(line)
+}
+
+/// What "Muted" says. None: not muted.
+fn muted_tip(cx: &App) -> Option<String> {
+    Some(format!("{}. Click to turn the notifications on.", mute_text(prefs(cx).mute)?))
+}
+
 /// "Muted" in the top bar. A click ends it.
 pub fn render_muted(ws: &Entity<Workspace>, t: Tokens, cx: &App) -> Option<Stateful<Div>> {
-    let tip = format!("{}. Click to turn the notifications on.", mute_text(prefs(cx).mute)?);
+    let tip = muted_tip(cx)?;
     let (ws, name) = (ws.clone(), tip.clone());
     Some(
         bar_button("muted", name, t)

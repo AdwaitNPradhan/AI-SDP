@@ -35,7 +35,7 @@ use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
 use crate::shell::history::History;
 use crate::shell::home_model::HomeModel;
-use crate::shell::notifier::{Notifier, badge_note, push_note};
+use crate::shell::notifier::{Notifier, badge_note, push_note, render_notes_hint};
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::shell::store::SettingsStore;
 use crate::state::{LATER_STAGE, Place, header_actions, is_complete, open_args};
@@ -262,8 +262,9 @@ impl Workspace {
     }
 
     pub fn set_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
-        // A badge has no macOS notification: its toast waits until the window is in front.
-        let seen = self.seen_badges.as_ref().filter(|_| self.notifier.window_active);
+        // A badge has no macOS notification: its toast waits until the window is in front and no mute is on.
+        let can_show = self.notifier.window_active && !self.notifier.muted;
+        let seen = self.seen_badges.as_ref().filter(|_| can_show);
         let new = seen.map(|seen| new_badges(&progress.badges, seen)).unwrap_or_default();
         if let Some(seen) = self.seen_badges.as_mut().filter(|_| !new.is_empty()) {
             let note = badge_note(toast_text(&new));
@@ -277,7 +278,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A badge that came while the window was not in front.
+    /// A badge that came while the window was not in front, or during a mute.
     pub fn show_missed_badges(&mut self, cx: &mut Context<Self>) {
         if self.seen_badges.is_some() {
             self.read_progress(cx);
@@ -806,7 +807,7 @@ impl Workspace {
         self.selected.as_ref().is_some_and(|(s, k)| s == project && *k == stage)
     }
 
-    fn reload(&mut self) {
+    pub fn reload(&mut self) {
         match self.engine.list_projects() {
             Ok(projects) => self.projects = projects,
             Err(e) if e.refused() => {} // Home reads the studio too, and the alert says it
@@ -855,7 +856,7 @@ impl Workspace {
             EngineUpdate::Thread { project, .. }
             | EngineUpdate::Stage { project, .. }
             | EngineUpdate::ChatBrief { project, .. } => in_office == Some(project),
-            EngineUpdate::Notice(_) | EngineUpdate::Problem(_) => false,
+            EngineUpdate::RunAgain { .. } | EngineUpdate::Notice(_) | EngineUpdate::Problem(_) => false,
         };
         let mut read_office = updates.iter().any(of_office);
         if !updates.iter().all(only_text) {
@@ -874,6 +875,7 @@ impl Workspace {
                     // For example, a run that could not start waits for a click now.
                     steps = true;
                 }
+                EngineUpdate::RunAgain { .. } => {} // only the notes count runs
                 EngineUpdate::Problem(p) => self.alerts.raise(engine_alert(p, self.engine.studio_root())),
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
@@ -1192,6 +1194,7 @@ impl Render for Workspace {
             .bg(t.bg)
             .text_color(t.ink)
             .children(alert)
+            .children(render_notes_hint(self, t, cx))
             .child(
                 div()
                     .flex()
@@ -1966,6 +1969,44 @@ mod tests {
         again.update(cx, |ws, cx| ws.watch_badges(cx));
         wait(cx, 1000);
         again.read_with(cx, |ws, _| assert!(toast(ws).is_none() && ws.progress.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_badge_earned_while_muted_shows_when_the_mute_ends(cx: &mut TestAppContext) {
+        use crate::shell::notifier::MuteChoice;
+        use crate::shell::store::SettingsStore;
+        let (mut te, ws, cx) = with_features(cx);
+        let path = te.dir.path().join("settings.toml");
+        std::fs::write(&path, "studio_repo = \"/s\"\n").unwrap();
+        cx.update(|_, cx| cx.set_global(SettingsStore::open(path.clone()).0));
+        cx.update(|window, _| window.activate_window());
+        let toast = |ws: &Workspace| ws.notifier.toast().map(|note| note.title.clone());
+        ws.update(cx, |ws, cx| ws.watch_badges(cx));
+        wait(cx, 1000);
+        ws.update(cx, |ws, cx| ws.set_mute(MuteChoice::Hour.mute(), cx));
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, crate::views::feature_table::Column::Size, "M", cx));
+        table.update(cx, |t, cx| t.save(cx));
+        pump(&mut te, &ws, cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        pump(&mut te, &ws, cx);
+        wait(cx, 1000);
+        wait(cx, 3000);
+        ws.read_with(cx, |ws, _| assert_eq!(toast(ws), None));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("first-lock"), "it is not seen yet");
+        // The mute ends by itself.
+        wait(cx, 3_595_000);
+        ws.read_with(cx, |ws, _| assert_eq!(toast(ws), None));
+        wait(cx, 1000);
+        wait(cx, 1000);
+        wait(cx, 2000);
+        ws.read_with(cx, |ws, _| assert_eq!(toast(ws).as_deref(), Some("Badge unlocked: First Lock")));
+        wait(cx, 4000);
+        ws.update(cx, |ws, cx| ws.set_mute(MuteChoice::On.mute(), cx));
+        ws.update(cx, |ws, cx| ws.set_mute(MuteChoice::Off.mute(), cx));
+        wait(cx, 1000);
+        wait(cx, 2000);
+        ws.read_with(cx, |ws, _| assert_eq!(toast(ws), None, "1 time"));
     }
 
     #[gpui_kit::test]

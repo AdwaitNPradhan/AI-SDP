@@ -73,6 +73,13 @@ pub enum EngineUpdate {
         stage: StageKind,
         state: StageState,
     },
+    /// The app runs the run that just ended again by itself, so that result does not count.
+    RunAgain {
+        project: String,
+        stage: StageKind,
+        /// How the run ended.
+        status: RunStatus,
+    },
     ProjectsChanged,
     Notice(String),
     /// The person must fix it outside the app.
@@ -1464,10 +1471,11 @@ impl Engine {
         self.commit(&path, &format!("Run {} {word} ({})", info.agent, info.project));
         if lost_session(&info, status, &text)
             && let Some((text, model)) = info.person.clone()
-            && let Err(e) =
-                self.start_person_run(&info.project, info.stage, info.chat.as_deref(), &info.agent, text, model)
         {
-            self.notice(format!("Could not send the message to {} again: {e}", info.agent));
+            match self.start_person_run(&info.project, info.stage, info.chat.as_deref(), &info.agent, text, model) {
+                Ok(_) => self.tell_again(&info, status),
+                Err(e) => self.notice(format!("Could not send the message to {} again: {e}", info.agent)),
+            }
         }
         self.start_waiting(&info.key());
     }
@@ -1662,6 +1670,11 @@ impl Engine {
     fn tell(&self, project: &str, stage: StageKind, chat: Option<&str>, entry: ThreadEntry) {
         let chat = chat.map(str::to_string);
         let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, chat, entry });
+    }
+
+    /// Say it when the new run has its start or its place in the queue. When that fails, the first result counts.
+    fn tell_again(&self, info: &RunInfo, status: RunStatus) {
+        let _ = self.updates.send(EngineUpdate::RunAgain { project: info.project.clone(), stage: info.stage, status });
     }
 
     fn set_stage(&self, project: &str, stage: StageKind, state: &StageState) -> Result<(), EngineError> {
