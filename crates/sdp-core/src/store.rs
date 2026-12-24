@@ -371,6 +371,10 @@ fn check_slug(slug: &str) -> Result<(), StoreError> {
 fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), StoreError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        // Hidden names (`.DS_Store`, a temp file after a crash) are not files of the stage.
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let kind = entry.file_type()?; // does not follow symlinks
         let path = entry.path();
         if kind.is_dir() {
@@ -698,6 +702,12 @@ mod tests {
             vec!["plan-review.json".to_string(), "research/login.md".to_string()]
         );
         assert!(s.list_files("acme-crm", StageKind::Discuss, "inputs").unwrap().is_empty());
+        // A hidden file is not listed: `read_artifact` refuses its name, and Pass would stop.
+        let dir = s.stage_dir("acme-crm", StageKind::Discuss).join("artifacts");
+        for hidden in [".DS_Store", ".plan-review.json.tmp-1-2", "research/.DS_Store"] {
+            fs::write(dir.join(hidden), b"x").unwrap();
+        }
+        assert_eq!(s.list_files("acme-crm", StageKind::Discuss, "artifacts").unwrap().len(), 2);
     }
 
     #[test]
