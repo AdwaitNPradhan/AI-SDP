@@ -1,10 +1,10 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 11:20
+Last update: 2026-12-24 11:15
 
 **The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
 
-| Part | State at 11:20 |
+| Part | State at 11:15 |
 |---|---|
 | Milestone 2 | 12 of 23 tasks are on branch `milestone-2`. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
 | App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
