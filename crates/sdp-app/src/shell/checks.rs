@@ -3,10 +3,19 @@
 use std::io::Read as _;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use super::programs::resolve_program;
+use super::store::SettingsStore;
+
+/// The Claude program of the settings, as a full path when it is found.
+pub fn claude_program(cx: &gpui_kit::App) -> PathBuf {
+    let setting = &SettingsStore::settings(cx).prefs.claude_program;
+    resolve_program(setting, std::env::var_os("PATH").as_deref(), &[]).unwrap_or_else(|| setting.into())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckId {

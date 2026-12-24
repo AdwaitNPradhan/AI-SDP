@@ -6,10 +6,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
-use crate::settings::Settings;
+use crate::shell::store::SettingsStore;
 use crate::theme::Tokens;
 
-pub struct SetupDone(pub Settings);
+/// The settings hold the chosen studio.
+pub struct SetupDone;
 
 pub struct SetupView {
     studio: Option<PathBuf>,
@@ -44,11 +45,15 @@ impl SetupView {
             cx.notify();
             return;
         };
-        let settings = Settings::new(studio);
-        match settings.save() {
-            Ok(()) => cx.emit(SetupDone(settings)),
+        let saved = SettingsStore::change(cx, |s| {
+            s.studio_repo = studio;
+            // An agents folder that is gone stops each start, and this page cannot change it.
+            s.agents_dir = s.agents_dir.take().filter(|dir| dir.is_dir());
+        });
+        match saved {
+            Ok(()) => cx.emit(SetupDone),
             Err(e) => {
-                self.error = Some(format!("Could not save settings to {}: {e}", Settings::path().display()));
+                self.error = Some(e);
                 cx.notify();
             }
         }

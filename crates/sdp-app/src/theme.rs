@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Hsla, Pixels, Rgba, px, rgb};
+
+use crate::shell::prefs::ThemeChoice;
 
 /// Text face (OFL, bundled).
 pub const SANS: &str = "Instrument Sans";
@@ -160,6 +162,15 @@ pub fn apply(cx: &mut App) {
         theme.dark_theme = dark;
     });
     Theme::change(mode, None, cx);
+}
+
+/// Shows the look that the person chose. System: the look of the Mac.
+pub fn choose(choice: ThemeChoice, cx: &mut App) {
+    match choice {
+        ThemeChoice::System => Theme::sync_system_appearance(None, cx),
+        ThemeChoice::Light => Theme::change(ThemeMode::Light, None, cx),
+        ThemeChoice::Dark => Theme::change(ThemeMode::Dark, None, cx),
+    }
 }
 
 #[cfg(test)]

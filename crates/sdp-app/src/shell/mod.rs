@@ -10,3 +10,4 @@ pub mod pages;
 pub mod prefs;
 pub mod programs;
 pub mod shortcuts;
+pub mod store;

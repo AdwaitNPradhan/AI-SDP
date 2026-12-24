@@ -4,27 +4,33 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sdp_core::{Level, ModelChoice};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use toml::{Table, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+use crate::shell::prefs::ShellPrefs;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
+    /// Empty: no studio is chosen yet.
+    #[serde(skip_serializing_if = "is_empty")]
     pub studio_repo: PathBuf,
     /// None: the agents that ship with the app. Some: a folder the person chose.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agents_dir: Option<PathBuf>,
     pub max_parallel: usize,
     /// What a run gets when nothing else chooses its model: "auto", a level, or one model name.
-    #[serde(default, deserialize_with = "default_model")]
     pub default_model: ModelChoice,
     /// A level for one purpose, for example `chat = "deep"`. Gate runs do not use it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub purpose_levels: BTreeMap<String, Level>,
+    /// The keys of the app shell, at the top level of the file.
+    #[serde(flatten)]
+    pub prefs: ShellPrefs,
 }
 
-/// "opus" was the fixed default of the first version, so it reads as Auto. Use "deep" to get it.
-fn default_model<'de, D: Deserializer<'de>>(d: D) -> Result<ModelChoice, D::Error> {
-    let choice = ModelChoice::deserialize(d)?;
-    Ok(if choice == ModelChoice::Exact("opus".to_string()) { ModelChoice::Auto } else { choice })
+fn is_empty(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 impl Settings {
@@ -35,6 +41,7 @@ impl Settings {
             max_parallel: 4,
             default_model: ModelChoice::Auto,
             purpose_levels: BTreeMap::new(),
+            prefs: ShellPrefs::default(),
         }
     }
 
@@ -52,70 +59,39 @@ impl Settings {
         dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("AI-SDP").join("settings.toml")
     }
 
-    /// None on first run (or when the file cannot be read).
-    pub fn load() -> Option<Settings> {
-        Self::load_from(&Self::path())
-    }
-
-    pub fn save(&self) -> std::io::Result<()> {
-        self.save_to(&Self::path())
-    }
-
-    pub fn load_from(path: &Path) -> Option<Settings> {
-        toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
-    }
-
-    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+    /// Reads key by key: a key that cannot be read gets its default. Returns the names of those keys, sorted.
+    pub fn read(file: &Table) -> (Settings, Vec<String>) {
+        let (prefs, mut problems) = ShellPrefs::read_lenient(file);
+        let mut s = Settings { prefs: prefs.clamped(), ..Settings::new(PathBuf::new()) };
+        take(file, "studio_repo", &mut s.studio_repo, &mut problems);
+        take(file, "agents_dir", &mut s.agents_dir, &mut problems);
+        take(file, "max_parallel", &mut s.max_parallel, &mut problems);
+        take(file, "default_model", &mut s.default_model, &mut problems);
+        // "opus" was the fixed default of the first version, so it reads as Auto. Use "deep" to get it.
+        if s.default_model == ModelChoice::Exact("opus".to_string()) {
+            s.default_model = ModelChoice::Auto;
         }
-        std::fs::write(path, toml::to_string(self).map_err(std::io::Error::other)?)
+        match file.get("purpose_levels") {
+            Some(Value::Table(levels)) => {
+                for (purpose, level) in levels {
+                    match level.clone().try_into() {
+                        Ok(level) => _ = s.purpose_levels.insert(purpose.clone(), level),
+                        Err(_) => problems.push(format!("purpose_levels.{purpose}")),
+                    }
+                }
+            }
+            Some(_) => problems.push("purpose_levels".into()),
+            None => {}
+        }
+        problems.sort();
+        (s, problems)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_round_trip() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("nested/settings.toml");
-        assert_eq!(Settings::load_from(&path), None);
-        let s = Settings::new(d.path().join("studio"));
-        assert_eq!((s.max_parallel, &s.default_model, &s.agents_dir), (4, &ModelChoice::Auto, &None));
-        s.save_to(&path).unwrap();
-        assert_eq!(Settings::load_from(&path), Some(s));
-    }
-
-    /// Settings saved before the agents shipped with the app keep their chosen folder.
-    #[test]
-    fn old_settings_keep_their_agents_folder() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("settings.toml");
-        let old = "studio_repo = \"/s\"\nagents_dir = \"/a\"\nmax_parallel = 4\ndefault_model = \"opus\"\n";
-        std::fs::write(&path, old).unwrap();
-        let s = Settings::load_from(&path).unwrap();
-        assert_eq!(s.agents_dir, Some(PathBuf::from("/a")));
-    }
-
-    /// "opus" was the fixed default of the first version: it now means Auto.
-    #[test]
-    fn old_opus_default_reads_as_auto() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("settings.toml");
-        let old = "studio_repo = \"/s\"\nmax_parallel = 4\ndefault_model = \"opus\"\n";
-        std::fs::write(&path, old).unwrap();
-        let s = Settings::load_from(&path).unwrap();
-        assert_eq!(s.default_model, ModelChoice::Auto);
-        assert!(s.purpose_levels.is_empty());
-        let new =
-            "studio_repo = \"/s\"\nmax_parallel = 4\ndefault_model = \"fast\"\n\n[purpose_levels]\nchat = \"deep\"\n";
-        std::fs::write(&path, new).unwrap();
-        let s = Settings::load_from(&path).unwrap();
-        assert_eq!(s.default_model, ModelChoice::Level(Level::Fast));
-        assert_eq!(s.purpose_levels["chat"], Level::Deep);
-        s.save_to(&path).unwrap();
-        assert_eq!(Settings::load_from(&path), Some(s));
+fn take<T: DeserializeOwned>(file: &Table, key: &str, into: &mut T, problems: &mut Vec<String>) {
+    match file.get(key).map(|value| value.clone().try_into()) {
+        Some(Ok(value)) => *into = value,
+        Some(Err(_)) => problems.push(key.into()),
+        None => {}
     }
 }

@@ -21,11 +21,12 @@ use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
 use settings::Settings;
+use shell::alerts::{Alert, AlertAction, AlertId};
 use shell::pages::Page;
+use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
+use shell::{checks, programs};
 use views::setup::{SetupDone, SetupView};
 use views::workspace::Workspace;
-
-const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 enum Screen {
     Setup(Entity<SetupView>),
@@ -39,19 +40,49 @@ struct AppRoot {
 }
 
 impl AppRoot {
-    fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
-        let mut root = AppRoot { rt, screen: Screen::Setup(cx.new(|_| SetupView::new(None))), _subs: vec![] };
-        match Settings::load() {
-            Some(settings) => root.start(settings, window, cx),
-            None => root.show_setup(None, window, cx),
+    fn new(rt: tokio::runtime::Handle, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
+        window.on_window_should_close(cx, |window, cx| {
+            keep_window(window, cx);
+            true
+        });
+        let handle = window.window_handle();
+        let quit = cx.on_app_quit(move |_, cx| {
+            // An error means that the window is closed, and the close saved its place.
+            let _ = handle.update(cx, |_, window, cx| keep_window(window, cx));
+            async {}
+        });
+        let look =
+            cx.observe_window_appearance(window, |_, _, cx| theme::choose(SettingsStore::settings(cx).prefs.theme, cx));
+        let screen = Screen::Setup(cx.new(|_| SetupView::new(None)));
+        let mut root = AppRoot { rt, screen, _subs: vec![quit, look] };
+        match loaded {
+            Loaded::Missing => root.show_setup(None, window, cx),
+            Loaded::NoStudio { .. } => {
+                let text = "The settings file could not be read. Choose the studio folder again.";
+                root.show_setup(Some(text.into()), window, cx);
+            }
+            Loaded::Read { settings, problems } => {
+                root.start(settings, window, cx);
+                if let Screen::Work(ws) = &root.screen
+                    && !problems.is_empty()
+                {
+                    let alert = Alert {
+                        id: AlertId::SettingsFile,
+                        text: "Some settings could not be read. The defaults are used for them.".into(),
+                        action: AlertAction::ShowFile(cx.global::<SettingsStore>().path().to_path_buf()),
+                        details: Some(problems.join(", ")),
+                    };
+                    ws.update(cx, |ws, _| ws.alerts.raise(alert));
+                }
+            }
         }
         root
     }
 
     fn show_setup(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let setup = cx.new(|_| SetupView::new(error));
-        let sub = cx.subscribe_in(&setup, window, |this, _, done: &SetupDone, window, cx| {
-            this.start(done.0.clone(), window, cx);
+        let sub = cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
+            this.start(SettingsStore::settings(cx).clone(), window, cx);
             cx.notify();
         });
         self._subs.push(sub);
@@ -70,8 +101,8 @@ impl AppRoot {
             max_parallel: s.max_parallel,
             default_model: s.default_model.clone(),
             purpose_levels: s.purpose_levels.clone(),
-            claude_program: "claude".into(),
-            run_timeout: RUN_TIMEOUT,
+            claude_program: checks::claude_program(cx),
+            run_timeout: Duration::from_secs(u64::from(s.prefs.run_minutes) * 60),
             rt: self.rt.clone(),
         };
         match Engine::new(cfg, tx) {
@@ -184,6 +215,10 @@ impl Render for AppRoot {
 }
 
 fn main() {
+    let extra = programs::extra_dirs(&dirs::home_dir().unwrap_or_default());
+    let path = programs::run_path(std::env::var_os("PATH").as_deref(), &extra);
+    // SAFETY: this is the start of `main`, so no other thread runs that could read the environment.
+    unsafe { std::env::set_var("PATH", path) };
     #[cfg(feature = "dev-seed")]
     dev_seed::mark_start();
     // Agent runs live on tokio; the UI stays on GPUI's own executor.
@@ -195,6 +230,11 @@ fn main() {
         gpui_kit::init(cx);
         theme::register_fonts(cx);
         theme::apply(cx);
+        let (store, loaded) = SettingsStore::open(Settings::path());
+        theme::choose(store.settings.prefs.theme, cx);
+        let screen = cx.primary_display();
+        let place = screen.as_ref().and_then(|s| usable_place(store.settings.prefs.window, s.visible_bounds()));
+        cx.set_global(store);
         // Look checks: SDP_THEME=dark shows the dark look whatever the system uses.
         #[cfg(feature = "dev-seed")]
         if std::env::var("SDP_THEME").is_ok_and(|v| v == "dark") {
@@ -209,10 +249,13 @@ fn main() {
                 traffic_light_position: Some(point(px(16.), px(16.))),
                 ..TitleBar::title_bar_options()
             }),
+            window_bounds: place.map(WindowBounds::Windowed),
+            // The place was checked against this screen.
+            display_id: place.and(screen).map(|s| s.id()),
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, window, cx)))
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, loaded, window, cx)))
             .detach_and_log_err(cx);
     });
 }
