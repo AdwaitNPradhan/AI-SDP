@@ -9,6 +9,7 @@ use crate::shell::checks::{CommandRunner, RunOutput};
 use crate::shell::pages::{Page, SettingsSection};
 use crate::shell::store::SettingsStore;
 use crate::test_util::TestEngine;
+use crate::views::office::demo;
 use crate::views::workspace::{Workspace, bind_keys};
 
 type Shown<'a> = (TestEngine, Entity<Workspace>, Entity<SettingsPage>, &'a mut VisualTestContext);
@@ -559,6 +560,31 @@ fn a_menu_saves_the_pick(cx: &mut TestAppContext) {
     assert!(limits.busy_fallback);
     pick("menu-Chat", "down enter", cx);
     assert!(ws.read_with(cx, |ws, _| ws.engine.limits().purpose_levels.is_empty()), "Auto takes the level out");
+}
+
+#[gpui_kit::test]
+fn the_office_uses_the_saved_motion_at_once(cx: &mut TestAppContext) {
+    let (te, ws, _page, cx) = start(SettingsSection::Look, cx);
+    let office = ws.read_with(cx, |ws, _| ws.office.clone());
+    // Full and Reduced say the opposite of the computer.
+    for (keys, saved_as, system, walks) in [
+        ("down down down enter", "full", true, true),
+        ("down down enter", "reduced", false, false),
+        ("down enter", "system", false, true),
+    ] {
+        cx.update(|_, cx| cx.set_reduce_motion(system));
+        ws.update(cx, |ws, cx| ws.open_page(Page::Settings(SettingsSection::Look), cx));
+        cx.run_until_parked();
+        pick("menu-Office motion", keys, cx);
+        assert!(saved(&te).contains(&format!("office_motion = \"{saved_as}\"")), "{}", saved(&te));
+        ws.update(cx, |ws, cx| ws.open_page(Page::Office, cx));
+        cx.run_until_parked();
+        // The first data shows people in their places. A new person comes in after it.
+        office.update(cx, |o, cx| o.set_input("acme-crm", demo::small(false, &[]), cx));
+        cx.run_until_parked();
+        office.update(cx, |o, cx| o.set_input("acme-crm", demo::input(), cx));
+        office.read_with(cx, |o, _| assert_eq!(o.moving(), walks, "{saved_as}"));
+    }
 }
 
 #[gpui_kit::test]

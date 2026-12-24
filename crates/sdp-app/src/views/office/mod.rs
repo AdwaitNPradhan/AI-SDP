@@ -299,6 +299,17 @@ impl OfficePage {
     }
 
     #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Somebody walks.
+    #[cfg(test)]
+    pub fn moving(&self) -> bool {
+        self.walkers.moving()
+    }
+
+    #[cfg(test)]
     pub fn mode(&self) -> Mode {
         self.mode
     }

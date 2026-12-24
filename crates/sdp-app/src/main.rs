@@ -541,6 +541,20 @@ mod tests {
         }
         assert!(waits(&first));
 
+        // The office is the last page of each restart.
+        workspace(cx).update(cx, |ws, cx| {
+            ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx);
+            ws.open_page(Page::Office, cx);
+        });
+        let office = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace(cx).read_with(cx, |ws, cx| {
+                assert_eq!(ws.page, Page::Office);
+                let office = ws.office.read(cx);
+                (office.shown_project().map(str::to_string), office.error().map(str::to_string))
+            })
+        };
+        let acme = (Some("acme-crm".to_string()), None);
+        assert_eq!(office(cx), acme);
         // A change in the app needs no notice.
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("agents-2")))).unwrap();
         let ws = workspace(cx);
@@ -548,6 +562,7 @@ mod tests {
             assert_eq!(ws.notice, None);
             assert!(waits(&ws.engine) && !Arc::ptr_eq(&ws.engine, &first));
         });
+        assert_eq!(office(cx), acme);
         // A change by hand comes in with the next change in the app.
         std::fs::write(&file, text.replace("agents\"", "agents-3\"")).unwrap();
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.max_parallel = 2)).unwrap();
@@ -561,6 +576,11 @@ mod tests {
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.studio_repo = dir.join("studio-2"))).unwrap();
         let text = notice(cx).unwrap();
         assert!(text.starts_with("2 research runs that waited for a click stay behind"), "{text}");
+        // The office shows the studio of the new engine, and it follows the news of that engine.
+        assert_eq!(office(cx), (None, None));
+        let engine = workspace(cx).read_with(cx, |ws, _| ws.engine.clone());
+        engine.create_project(ProjectConfig::new("Beta Shop", "Beta", Track::Fixed)).unwrap();
+        assert_eq!(office(cx), (Some("beta-shop".to_string()), None));
     }
 
     #[gpui_kit::test]

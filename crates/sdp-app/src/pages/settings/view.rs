@@ -15,7 +15,7 @@ use crate::pages::about::{render_about, with_commands};
 use crate::settings::Settings;
 use crate::shell::checks::{self, CheckState};
 use crate::shell::pages::{Page, SettingsSection};
-use crate::shell::prefs::ThemeChoice;
+use crate::shell::prefs::{OfficeMotion, ThemeChoice};
 use crate::shell::store::SettingsStore;
 use crate::theme::{MONO, Tokens};
 use crate::views::workspace::Workspace;
@@ -206,6 +206,14 @@ impl SettingsPage {
                 let options =
                     [(ThemeChoice::System, "System"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")];
                 choice(label, &options, settings.prefs.theme, |v, s| s.prefs.theme = v, cx)
+            }
+            Control::OfficeMotion => {
+                let options = [
+                    (OfficeMotion::System, "System"),
+                    (OfficeMotion::Reduced, "Reduced"),
+                    (OfficeMotion::Full, "Full"),
+                ];
+                choice(label, &options, settings.prefs.office_motion, |v, s| s.prefs.office_motion = v, cx)
             }
             Control::DefaultModel => {
                 let current = settings.default_model.clone();
