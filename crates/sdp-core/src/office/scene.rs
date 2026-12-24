@@ -246,7 +246,7 @@ mod tests {
             id: id.into(),
             stage: Discuss,
             agent: Some(agent.into()),
-            chat: "main".into(),
+            chat: None,
             label: format!("Research: {id}"),
             state,
             started_at: start,
@@ -269,7 +269,7 @@ mod tests {
 
     /// Discuss is active with the agents lead, b and c. The other 5 rooms are not in the input.
     fn office(runs: Vec<OfficeRun>) -> OfficeInput {
-        OfficeInput { rooms: vec![room(Discuss, StageStatus::Active, &["lead", "b", "c"])], runs, open_stage: Discuss }
+        OfficeInput { rooms: vec![room(Discuss, StageStatus::Active, &["lead", "b", "c"])], runs }
     }
 
     fn waits(mut input: OfficeInput, kind: WaitKind, text: &str) -> OfficeInput {
@@ -690,9 +690,9 @@ mod tests {
     // Rule 12
     #[test]
     fn a_person_with_a_live_run_opens_that_run_and_the_others_open_the_stage() {
-        let chat = |id: &str, start| OfficeRun { chat: format!("c-{id}"), ..run(id, "b", Dot::Running, start) };
+        let chat = |id: &str, start| OfficeRun { chat: Some(format!("c-{id}")), ..run(id, "b", Dot::Running, start) };
         let s = scene(&office(vec![chat("r1", 1), chat("r2", 2), ended("r0", "c", Dot::Done, 0, 1)]), CAP);
-        let open = |id: &str| Open::Run { stage: Discuss, chat: format!("c-{id}"), run_id: id.to_string() };
+        let open = |id: &str| Open::Run { stage: Discuss, chat: Some(format!("c-{id}")), run_id: id.to_string() };
         assert_eq!(who(&s, "01-discuss/b").open, open("r1"));
         assert_eq!(who(&s, "01-discuss/run/r2").open, open("r2"));
         assert_eq!(who(&s, "01-discuss/c").open, Open::Stage(Discuss));

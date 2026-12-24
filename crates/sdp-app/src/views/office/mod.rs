@@ -2,6 +2,7 @@
 // Used from the next office tasks on; remove this line when the page is wired.
 #![allow(dead_code)]
 
+mod adapter;
 mod art;
 pub mod camera;
 mod card;
@@ -141,7 +142,7 @@ impl EventEmitter<OfficeEvent> for OfficePage {}
 
 impl OfficePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let empty = OfficeInput { rooms: vec![], runs: vec![], open_stage: StageKind::Discuss };
+        let empty = OfficeInput { rooms: vec![], runs: vec![] };
         OfficePage {
             input: None,
             mode: Mode::Map,
@@ -980,7 +981,7 @@ mod tests {
         let (page, events, cx) = open(cx, demo::input());
         let at = page.read_with(cx, |p, _| p.person_point("03-prototype/run/r12").unwrap());
         cx.simulate_click(at, Modifiers::none());
-        let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r12".into() };
+        let run = Open::Run { stage: StageKind::Prototype, chat: None, run_id: "r12".into() };
         assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
         // A person with no live run opens its stage.
         let at = page.read_with(cx, |p, _| p.person_point("01-discuss/plan-critic").unwrap());
@@ -1160,7 +1161,7 @@ mod tests {
         cx.simulate_keystrokes("tab");
         assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
         cx.simulate_keystrokes("enter");
-        let run = Open::Run { stage: StageKind::Discuss, chat: "main".into(), run_id: "r3".into() };
+        let run = Open::Run { stage: StageKind::Discuss, chat: None, run_id: "r3".into() };
         assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
         cx.simulate_keystrokes("tab tab shift-tab enter");
         assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-critic"));
@@ -1223,7 +1224,7 @@ mod tests {
         assert!(row.size.width <= super::LIST_WIDTH && row.left() > px(0.0));
         let at = row.center();
         cx.simulate_click(at, Modifiers::none());
-        let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r12".into() };
+        let run = Open::Run { stage: StageKind::Prototype, chat: None, run_id: "r12".into() };
         assert_eq!(events.borrow()[1..], [OfficeEvent::Open(run)]);
         // The list does not draw the map, so the clock of the map stands still.
         let time = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.clock);
@@ -1404,7 +1405,7 @@ mod tests {
         page.read_with(cx, |p, _| assert_eq!(p.focused.as_deref(), Some("03-prototype/frontend-developer")));
         // After a click on the strip, the keys of the office still work.
         cx.simulate_keystrokes("enter");
-        let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r13".into() };
+        let run = Open::Run { stage: StageKind::Prototype, chat: None, run_id: "r13".into() };
         assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
         let fit = page.read_with(cx, |p, _| p.camera());
         click("office-zoom-in", cx);

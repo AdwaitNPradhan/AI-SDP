@@ -22,7 +22,7 @@ fn run(id: &str, stage: StageKind, agent: &str, label: &str, state: Dot, minute:
         id: id.into(),
         stage,
         agent: Some(agent.into()),
-        chat: "main".into(),
+        chat: None,
         label: label.into(),
         state,
         started_at: T0 + minute * MINUTE,
@@ -108,7 +108,7 @@ pub fn input() -> OfficeInput {
         model: None,
         ..run(&format!("r{n}"), Prototype, "frontend-developer", "Chat", Dot::Waiting, 3)
     }));
-    OfficeInput { rooms, runs, open_stage: FeatureLock }
+    OfficeInput { rooms, runs }
 }
 
 /// A small input for the motion tests: Discuss with the agents lead and b. `waits` puts the lead at the front.
@@ -121,7 +121,7 @@ pub fn small(waits: bool, runs: &[(&str, Dot)]) -> OfficeInput {
         let run = run(id, StageKind::Discuss, "b", "Research", *state, 0);
         if matches!(state, Dot::Waiting | Dot::Running) { run } else { ended(run, 1000, 0.0) }
     };
-    OfficeInput { rooms: vec![discuss], runs: runs.iter().map(run).collect(), open_stage: StageKind::Discuss }
+    OfficeInput { rooms: vec![discuss], runs: runs.iter().map(run).collect() }
 }
 
 #[cfg(test)]

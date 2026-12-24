@@ -150,10 +150,10 @@ One pure function builds everything that the map and the list show:
 ```rust
 pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene
 
-pub struct OfficeInput { pub rooms: Vec<RoomInput> /* 6, in stage order */, pub runs: Vec<OfficeRun> /* every run of the project, live and ended */, pub open_stage: StageKind }
+pub struct OfficeInput { pub rooms: Vec<RoomInput> /* 6, in stage order */, pub runs: Vec<OfficeRun> /* every run of the project, live and ended */ }
 pub struct RoomInput { pub stage: StageKind, pub status: StageStatus, pub score: Option<u32>, pub needs: String, pub agents: Vec<AgentFace> /* lead first */, pub wait: Option<WaitNote> }
 pub struct AgentFace { pub id: String, pub name: String, pub emoji: String, pub color: String, pub role: String }
-pub struct OfficeRun { pub id: String, pub stage: StageKind, pub agent: Option<String>, pub chat: String, pub label: String, pub state: Dot,
+pub struct OfficeRun { pub id: String, pub stage: StageKind, pub agent: Option<String>, pub chat: Option<String> /* None is Main */, pub label: String, pub state: Dot,
                        pub started_at: i64, pub ended_at: Option<i64>, pub level: Option<String>, pub model: Option<String>, pub cost_usd: Option<f64>, pub duration_ms: Option<u64> }
 pub enum Dot { Waiting, Running, Done, Failed, Cancelled, Interrupted }            // the 6 states of the M2 run dot
 pub struct WaitNote { pub kind: WaitKind, pub text: String }                       // the first next step of the stage that needs the person
@@ -168,7 +168,7 @@ pub struct Person { pub id: String, pub stage: StageKind, pub own_run: bool, pub
                     pub dots: Vec<Dot>, pub live: Option<RunInfo>, pub last: Option<RunInfo>, pub open: Open }
 pub enum Place { Desk(usize), Extra(usize), Queue(usize), Front }
 pub enum PersonState { Idle, Queued, Working, WaitsOnYou, Failed }
-pub enum Open { Run { stage: StageKind, chat: String, run_id: String }, Stage(StageKind) }
+pub enum Open { Run { stage: StageKind, chat: Option<String>, run_id: String }, Stage(StageKind) }
 pub struct Counts { pub working: u32, pub queued: u32, pub waiting_stages: u32 }
 ```
 

@@ -17,8 +17,6 @@ pub struct OfficeInput {
     pub rooms: Vec<RoomInput>,
     /// Every run of the project, live and ended.
     pub runs: Vec<OfficeRun>,
-    /// The stage that is open in the app. "You" starts in front of its room.
-    pub open_stage: StageKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +48,8 @@ pub struct OfficeRun {
     pub id: String,
     pub stage: StageKind,
     pub agent: Option<String>,
-    pub chat: String,
+    /// The chat that shows the run. None is Main.
+    pub chat: Option<String>,
     /// The text of the run on its run card, for example "Research: Billing".
     pub label: String,
     pub state: Dot,
@@ -201,7 +200,7 @@ pub enum PersonState {
 /// What a click on a person opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Open {
-    Run { stage: StageKind, chat: String, run_id: String },
+    Run { stage: StageKind, chat: Option<String>, run_id: String },
     Stage(StageKind),
 }
 
