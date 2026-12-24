@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
@@ -18,20 +19,14 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
+use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
+use crate::shell::actions::on_page_actions;
+use crate::shell::alerts::{Alerts, capped_text, render_alert_line};
+use crate::shell::pages::{Page, page_title, render_page};
 use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
 
-actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel, CloseSheet]);
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-enter", SendMessage, None),
-        KeyBinding::new("cmd-]", NextStage, None),
-        KeyBinding::new("cmd-[", PrevStage, None),
-        KeyBinding::new("cmd-i", ToggleRightPanel, None),
-        KeyBinding::new("escape", CloseSheet, None),
-    ]);
-}
+pub use crate::shell::actions::{CloseSheet, NextStage, PrevStage, SendMessage, ToggleRightPanel, bind_keys};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
@@ -68,6 +63,14 @@ pub struct Workspace {
     pub steps: Vec<Step>,
     /// Where the open project stands; read while the sheet is open.
     pub summary: Option<Summary>,
+    pub page: Page,
+    pub alerts: Alerts,
+    /// The sheet with the keyboard shortcuts is open.
+    pub sheet_open: bool,
+    /// The long text that the person opened with "Show more".
+    pub shown_in_full: Option<String>,
+    /// The next render takes the focus back to the window.
+    pub refocus: bool,
     pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -128,6 +131,11 @@ impl Workspace {
             today_cost: 0.0,
             steps: vec![],
             summary: None,
+            page: Page::Home,
+            alerts: Alerts::default(),
+            sheet_open: false,
+            shown_in_full: None,
+            refocus: false,
             focus,
             me: cx.weak_entity(),
             _subs: vec![sub, cards_sub, thread_sub],
@@ -136,6 +144,8 @@ impl Workspace {
         if let Some(p) = ws.projects.first() {
             ws.select(p.config.slug.clone(), StageKind::Discuss, cx);
         }
+        // The project is ready behind Home.
+        ws.open_page(Page::Home, cx);
         ws
     }
 
@@ -279,7 +289,10 @@ impl Workspace {
 
     pub fn set_summary_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.summary = None;
-        if open && let Some((slug, _)) = &self.selected {
+        if open
+            && self.page == Page::Stage
+            && let Some((slug, _)) = &self.selected
+        {
             match self.engine.summary(slug) {
                 Ok(s) => self.summary = Some(s),
                 Err(e) => self.notice = Some(format!("Could not read the summary: {e}")),
@@ -392,7 +405,7 @@ impl Workspace {
     /// Opens the chat of a run and scrolls to its card.
     pub fn show_run(&mut self, project: &str, stage: StageKind, run_id: &str, cx: &mut Context<Self>) {
         self.summary = None;
-        let here = self.is_selected(project, stage);
+        let here = self.page == Page::Stage && self.is_selected(project, stage);
         // A run that just started can be on screen and not on disk yet.
         if !(here && self.thread.update(cx, |th, cx| th.scroll_to_run(run_id, cx))) {
             let chat = self.chat_of(project, stage, run_id);
@@ -409,14 +422,14 @@ impl Workspace {
     }
 
     fn go_to(&mut self, project: &str, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
-        if !(self.is_selected(project, stage) && self.chat == chat) {
+        if !(self.page == Page::Stage && self.is_selected(project, stage) && self.chat == chat) {
             self.open_chat(project.to_string(), stage, chat, cx);
         }
     }
 
     /// Stays in the open chat when its stage is the right one.
     fn go_to_stage(&mut self, project: &str, stage: StageKind, cx: &mut Context<Self>) {
-        if !self.is_selected(project, stage) {
+        if !(self.page == Page::Stage && self.is_selected(project, stage)) {
             self.select(project.to_string(), stage, cx);
         }
     }
@@ -426,7 +439,17 @@ impl Workspace {
         self.show_right
     }
 
+    pub fn set_sheet_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.sheet_open = open;
+        // Escape must reach the window, and a box under the sheet must not keep the focus.
+        self.refocus = true;
+        cx.notify();
+    }
+
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Stage {
+            return;
+        }
         self.show_right = !self.show_right;
         cx.notify();
     }
@@ -437,8 +460,14 @@ impl Workspace {
         self.view.as_ref().filter(|v| !v.gate.checks.is_empty()).map(|v| super::parts::gate_text(&v.gate))
     }
 
-    /// "Project · Stage" for the top bar.
+    /// The top bar: "Project · Stage" on a stage, else the name of the page.
     pub fn title(&self) -> Option<String> {
+        if self.new_project.is_some() {
+            return Some("New project".to_string());
+        }
+        if self.page != Page::Stage {
+            return Some(page_title(&self.page).to_string());
+        }
         let (slug, stage) = self.selected.as_ref()?;
         let name = self.projects.iter().find(|p| &p.config.slug == slug).map_or(slug.as_str(), |p| &p.config.name);
         Some(format!("{name} · {}", stage.label()))
@@ -572,7 +601,7 @@ impl Workspace {
     }
 
     fn step_stage(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = self.selected.clone() else { return };
+        let Some((slug, stage)) = self.selected.clone().filter(|_| self.page == Page::Stage) else { return };
         if let Some(next) = if forward { stage.next() } else { stage.prev() } {
             self.select(slug, next, cx);
         }
@@ -588,6 +617,9 @@ impl Workspace {
         self.confirm = None;
         self.summary = None;
         self.picked = None;
+        // The focus can sit on a part of the page that goes away.
+        self.refocus |= self.page != Page::Stage;
+        self.page = Page::Stage;
         (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
         cx.notify();
@@ -598,6 +630,7 @@ impl Workspace {
         let sub = cx.subscribe(&form, |this, form, event: &NewProjectEvent, cx| match event {
             NewProjectEvent::Cancel => {
                 this.new_project = None;
+                this.refocus = true;
                 cx.notify();
             }
             NewProjectEvent::Create(cfg) => match this.engine.create_project(cfg.clone()) {
@@ -610,13 +643,11 @@ impl Workspace {
         });
         self._subs.push(sub);
         self.new_project = Some(form);
+        self.refocus = true;
         cx.notify();
     }
 
-    fn render_main(&mut self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(form) = &self.new_project {
-            return div().size_full().child(form.clone()).into_any_element();
-        }
+    pub fn render_main(&mut self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let Some((slug, stage)) = &self.selected else {
             return v_flex()
                 .size_full()
@@ -650,26 +681,57 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
         let t = Tokens::get(cx);
-        let main = self.render_main(t, cx);
-        v_flex()
+        let main = render_page(self, t, window, cx);
+        // Home lists every alert itself.
+        let alert = (self.page != Page::Home)
+            .then(|| render_alert_line(&self.alerts, self.shown_in_full.as_deref(), t, cx))
+            .flatten();
+        let notice = self.notice.clone().map(|n| {
+            h_flex()
+                .px_6()
+                .py_1p5()
+                .gap_3()
+                .items_start()
+                .bg(t.warn_bg)
+                .text_xs()
+                .text_color(t.warn)
+                .child(capped_text("notice-more", &n, None, self.shown_in_full.as_deref(), cx))
+                .child(Button::new("notice-close").xsmall().ghost().label("✕").tooltip("Close").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    },
+                )))
+        });
+        let sheet = self.sheet_open.then(|| render_shortcuts_sheet(t, cx));
+        let root = v_flex()
+            .relative()
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
-                this.composer.update(cx, |c, cx| c.send(window, cx));
+                // A box that is not on the screen must not send.
+                if this.page == Page::Stage && !this.sheet_open {
+                    this.composer.update(cx, |c, cx| c.send(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
+                _ if this.sheet_open => this.set_sheet_open(false, cx),
                 Some(_) => this.set_summary_open(false, cx),
                 None if this.picked.is_some() => this.close_picker(cx),
-                None if this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
+                None if this.page == Page::Stage && this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
                 None => cx.propagate(),
             }))
             .bg(t.bg)
             .text_color(t.ink)
+            .children(alert)
             .child(
                 div()
                     .flex()
@@ -678,9 +740,9 @@ impl Render for Workspace {
                     .child(render_sidebar(self, t, cx))
                     .child(div().flex_1().min_w_0().child(main)),
             )
-            .children(
-                self.notice.clone().map(|n| div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)),
-            )
+            .children(notice)
+            .children(sheet);
+        on_page_actions(root, cx)
     }
 }
 
@@ -730,6 +792,8 @@ mod tests {
         te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
         let engine = te.engine.clone();
         let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        cx.run_until_parked();
         (te, ws, cx)
     }
 

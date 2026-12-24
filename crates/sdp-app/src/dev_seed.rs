@@ -10,6 +10,8 @@ use chrono::Utc;
 use sdp_agents::Engine;
 use sdp_core::{ProjectConfig, RunPurpose, RunStatus, StageKind, ThreadEntry, Track};
 
+use crate::shell::pages::{Page, SettingsSection};
+
 static START: OnceLock<Instant> = OnceLock::new();
 static FIRST_FRAME: OnceLock<()> = OnceLock::new();
 
@@ -100,6 +102,33 @@ fn seed_chats(stage: &std::path::Path, slug: &str) {
     for e in &entries {
         studio.append_chat(slug, StageKind::Discuss, pricing.place(), e).expect("chat line");
     }
+}
+
+/// The look checks of this file are about a stage.
+pub fn show_stage(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("SDP_SEED_")) {
+        ws.open_page(Page::Stage, cx);
+        // The box can take the focus for SDP_SEED_TYPE.
+        ws.refocus = false;
+    }
+}
+
+/// `SDP_SEED_PAGE=home|office|agents|settings` opens that page.
+pub fn show_page(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    let page = match std::env::var("SDP_SEED_PAGE").as_deref() {
+        Ok("home") => Page::Home,
+        Ok("office") => Page::Office,
+        Ok("agents") => Page::Agents,
+        Ok("settings") => Page::Settings(SettingsSection::General),
+        _ => return,
+    };
+    ws.open_page(page, cx);
 }
 
 /// Look checks: `SDP_SEED_CHAT=1` opens the second chat (0 is Main), `SDP_SEED_PICK=1` opens the picker.

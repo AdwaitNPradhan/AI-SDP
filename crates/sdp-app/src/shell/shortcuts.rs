@@ -18,6 +18,7 @@ pub enum ShortcutId {
     RightPanel,
     KeyboardShortcuts,
     SendMessage,
+    Close,
 }
 
 /// A section of the shortcuts sheet.
@@ -64,6 +65,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     row(ShortcutId::PushToTeam, None, "Push to team", ShortcutGroup::General),
     row(ShortcutId::Hide, Some("cmd-h"), "Hide AI-SDP", ShortcutGroup::General),
     row(ShortcutId::Quit, Some("cmd-q"), "Quit AI-SDP", ShortcutGroup::General),
+    row(ShortcutId::Close, Some("escape"), "Close", ShortcutGroup::General),
     row(ShortcutId::Home, Some("cmd-1"), "Home", ShortcutGroup::GoTo),
     row(ShortcutId::Office, Some("cmd-2"), "Office", ShortcutGroup::GoTo),
     row(ShortcutId::Agents, Some("cmd-3"), "Agents", ShortcutGroup::GoTo),
@@ -93,6 +95,7 @@ pub fn display_keys(keys: &str) -> String {
     }
     match key {
         "enter" => out.push('↩'),
+        "escape" => out.push_str("Esc"),
         // Upper case changes a letter only. A digit or a sign stays.
         k if k.chars().count() == 1 => out.push_str(&k.to_uppercase()),
         k => out.push_str(k),
@@ -108,10 +111,10 @@ mod tests {
     fn every_id_once_and_no_key_twice() {
         use std::collections::HashSet;
         let ids: HashSet<ShortcutId> = SHORTCUTS.iter().map(|s| s.id).collect();
-        assert_eq!((ids.len(), SHORTCUTS.len()), (15, 15));
+        assert_eq!((ids.len(), SHORTCUTS.len()), (16, 16));
         let keys: Vec<&str> = SHORTCUTS.iter().filter_map(|s| s.keys).collect();
         assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len(), "a key is used twice");
-        assert_eq!(keys.len(), 14);
+        assert_eq!(keys.len(), 15);
         assert_eq!(
             (shortcut(ShortcutId::Office).keys, shortcut(ShortcutId::Agents).keys),
             (Some("cmd-2"), Some("cmd-3"))

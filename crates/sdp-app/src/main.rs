@@ -4,6 +4,7 @@ mod agents;
 mod bridge;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
+mod pages;
 mod settings;
 mod shell;
 mod state;
@@ -20,6 +21,7 @@ use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
 use settings::Settings;
+use shell::pages::Page;
 use views::setup::{SetupDone, SetupView};
 use views::workspace::Workspace;
 
@@ -87,6 +89,9 @@ impl AppRoot {
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                // Look checks show a stage; SDP_SEED_PAGE picks another page at the end.
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_stage);
                 // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
                 #[cfg(feature = "dev-seed")]
                 if std::env::var_os("SDP_SEED_PANEL").is_some() {
@@ -105,6 +110,8 @@ impl AppRoot {
                     let composer = ws.read(cx).composer.clone();
                     composer.update(cx, |c, cx| c.type_for_look(&text, window, cx));
                 }
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_page);
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {
@@ -112,6 +119,29 @@ impl AppRoot {
                 self.show_setup(Some(error), window, cx);
             }
         }
+    }
+}
+
+impl AppRoot {
+    /// The mark in the top bar; it opens Home.
+    fn mark(&self, t: theme::Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("mark")
+            .role(Role::Button)
+            .aria_label("AI-SDP, open Home")
+            .tab_index(0)
+            .px_1()
+            .rounded(t.radius_btn)
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .focus_visible(move |s| s.bg(t.wash))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Screen::Work(ws) = &this.screen {
+                    ws.update(cx, |ws, cx| ws.open_page(Page::Home, cx));
+                }
+            }))
+            .child("AI-SDP")
     }
 }
 
@@ -130,7 +160,7 @@ impl Render for AppRoot {
         });
         let summary =
             match &self.screen {
-                Screen::Work(ws) if ws.read(cx).selected.is_some() => {
+                Screen::Work(ws) if ws.read(cx).page == Page::Stage && ws.read(cx).selected.is_some() => {
                     let ws = ws.clone();
                     Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
                         ws.update(cx, |ws, cx| ws.set_summary_open(ws.summary.is_none(), cx))
@@ -143,7 +173,7 @@ impl Render for AppRoot {
                 .flex_1()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
+                .child(self.mark(t, cx))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
                 .child(div().flex_1())
                 .children(summary)
@@ -171,6 +201,7 @@ fn main() {
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         }
         views::workspace::bind_keys(cx);
+        shell::actions::set_up_menu_bar(cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("AI-SDP".into()),

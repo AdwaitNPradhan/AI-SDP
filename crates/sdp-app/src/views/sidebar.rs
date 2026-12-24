@@ -11,10 +11,12 @@ use sdp_core::{Memory, StageKind};
 
 use super::parts::stage_dots;
 use super::workspace::Workspace;
+use crate::shell::pages::{Page, SettingsSection, page_title};
 use crate::state::{current_stage, stage_mark, status_name};
 use crate::theme::{MONO, Tokens};
 
 pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let on_stage = ws.page == Page::Stage;
     let mut list = v_flex().gap_2();
     for p in &ws.projects {
         let slug = p.config.slug.clone();
@@ -59,8 +61,8 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                         .rounded(t.radius_btn)
                         .cursor_pointer()
                         .text_sm()
-                        .text_color(if selected { t.ink } else { t.mute })
-                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if selected && on_stage { t.ink } else { t.mute })
+                        .when(selected && on_stage, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .hover(|d| d.bg(t.soft))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(row_slug.clone(), row_stage, cx)))
                         .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
@@ -85,6 +87,7 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         .bg(t.side)
         .p_3()
         .gap_3()
+        .child(v_flex().gap_px().child(page_row(ws, Page::Home, t, cx)).child(page_row(ws, Page::Office, t, cx)))
         .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
         .child(
             Button::new("new-project")
@@ -93,6 +96,34 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                 .label("+ Project")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
         )
+        .child(v_flex().gap_px().child(page_row(ws, Page::Agents, t, cx)).child(page_row(
+            ws,
+            Page::Settings(SettingsSection::General),
+            t,
+            cx,
+        )))
+}
+
+/// A row that opens a page; the open page looks like the open chat.
+fn page_row(ws: &Workspace, page: Page, t: Tokens, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let label = page_title(&page);
+    let open = ws.new_project.is_none() && std::mem::discriminant(&ws.page) == std::mem::discriminant(&page);
+    h_flex()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .px_2()
+        .py_1p5()
+        .rounded(t.radius_btn)
+        .cursor_pointer()
+        .text_sm()
+        .text_color(if open { t.ink } else { t.mute })
+        .hover(move |s| s.bg(t.soft))
+        .focus_visible(move |s| s.bg(t.wash))
+        .when(open, |d| d.bg(t.card).shadow_xs().font_weight(FontWeight::MEDIUM))
+        .child(label)
+        .on_click(cx.listener(move |this, _, _, cx| this.open_page(page.clone(), cx)))
 }
 
 /// The chats of the shown stage, and how to start another one.
@@ -125,7 +156,7 @@ fn render_chats(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mu
             );
             continue;
         }
-        let open = ws.chat == place;
+        let open = ws.page == Page::Stage && ws.chat == place;
         let slug = slug.to_string();
         let memory = match chat.memory {
             Memory::Shared => "Shared memory",
