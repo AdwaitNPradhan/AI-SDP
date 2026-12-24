@@ -4,14 +4,14 @@ Last update: 2026-12-24 11:15
 
 **The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
 
-| Part | State at 11:41 |
+| Part | State at 11:54 |
 |---|---|
 | Milestone 2 | 12 of 23 tasks are on branch `milestone-2`, formatted and free of lint warnings. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
 | App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
-| Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built on branch `office-view`: 4 tasks, 39 tests pass, each task reviewed; the review of the last task runs. Nothing shows in the app yet. The plan for the map page itself is in work. |
+| Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built and reviewed on branch `office-view`: 5 tasks, 49 tests. Phase B (the map page) is planned in 5 tasks; task 1 (camera and colours) is built, 9 tests. Nothing shows in the app yet; the first screen comes with task 2 of phase B. The plan for the list, the keys and the real data is in work. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
-**Usage of the account at 11:46 (read from the app):** the 5-hour allowance was 71% used, 36 minutes after the restart. It resets at 16:10. At that rate every session stops again at about 12:00 and stands still for 4 hours. The weekly allowance was 69% used; it resets at 19:30. Extra usage is off. **The owner can end these stops with 1 action: turn on extra usage for the account** (section 7, first point). Until then the governor spends the allowance in this order: milestone 2, then the office view, then the app shell (decision 26).
+**Usage of the account (read from the app):** the 5-hour allowance was 71% used at 11:46 and 81% at 11:53, less than 45 minutes after the restart. It resets at 16:10. **So every session stops again at about 12:05 and stands still until 16:10.** The governor set a timer for 16:14 (and a second one for 16:47): it then continues its own work and tells both builders to continue. The timer works only while the app is open. If nothing moved by 17:00, open the governor session and write "continue". The weekly allowance was 69% used; it resets at 19:30. Extra usage is off. **The owner can end these stops with 1 action: turn on extra usage for the account** (section 7, first point). Until then the governor spends the allowance in this order: milestone 2, then the office view, then the app shell (decision 26).
 
 The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
 
@@ -65,6 +65,7 @@ The owner has 1 decision to make before anything else: how to use the allowance 
 | 11:30 | Office view: phase A of the plan is written (4 tasks, the pure rules). The first builder works on it. |
 | 11:41 | Office view: the 4 tasks of phase A are built (39 tests). The review of task 3 found 1 fault (2 runs with the same start time could change places); it is fixed. Look check of milestone 2 in light and dark: it works; 3 small findings went to its builder. |
 | 11:47 | Usage read from the app: 71% of the 5-hour allowance is used (resets 16:10). New rules for the builders (decision 26). The app shell builder pauses after its task in hand. Office view: a clean-up task added 10 tests (49 pass). |
+| 11:54 | Usage: 81%. Office view: phase A is complete and reviewed (49 tests); the branch now holds milestone 2 up to its formatted, lint-clean commit `a8196cc`; task 1 of phase B is built. A timer is set for 16:14 to continue after the allowance comes back. |
 
 Sessions that work now:
 
