@@ -174,7 +174,9 @@ pub fn classify_push_error(stderr: &str) -> PushProblem {
         "Host key verification failed",
     ];
     const BEHIND: [&str; 3] = ["[rejected]", "fetch first", "non-fast-forward"];
-    if SIGN_IN.iter().any(|text| stderr.contains(text)) {
+    // The refusal of GitHub over ssh. It names the login, so it must not reach `Other`.
+    let refused = stderr.lines().any(|line| line.contains("Permission to ") && line.contains(" denied to "));
+    if refused || SIGN_IN.iter().any(|text| stderr.contains(text)) {
         return PushProblem::SignIn;
     }
     if BEHIND.iter().any(|text| stderr.contains(text)) {
@@ -575,6 +577,13 @@ mod tests {
         assert_eq!(problem, PushProblem::SignIn);
         let shown = problem.to_string();
         assert!(!shown.contains("someone") && !shown.contains("https"), "{shown}");
+    }
+
+    #[test]
+    fn a_refused_ssh_push_is_a_sign_in_problem() {
+        let refused = "ERROR: Permission to acme/studio.git denied to someone.\n\
+                       fatal: Could not read from remote repository.";
+        assert_eq!(classify_push_error(refused), PushProblem::SignIn);
     }
 
     #[test]
