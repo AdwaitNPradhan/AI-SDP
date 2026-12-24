@@ -66,7 +66,11 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
                 Confirm::Unlock => "Unlock",
             };
             row.child(div().text_sm().child(ask))
-                .when(c == Confirm::Unlock, |r| r.child(div().w(px(300.)).child(Input::new(&ws.unlock_reason).small())))
+                .children(
+                    ws.unlock_reason()
+                        .filter(|_| c == Confirm::Unlock)
+                        .map(|reason| div().w(px(300.)).child(Input::new(reason).small())),
+                )
                 .child(
                     Button::new("confirm-no")
                         .small()
@@ -85,7 +89,7 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
             Button::new("unlock")
                 .small()
                 .label("Unlock")
-                .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Unlock), cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.ask_unlock(window, cx))),
         ),
         None => row.child(
             Button::new("lock")

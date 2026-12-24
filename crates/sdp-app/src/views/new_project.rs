@@ -36,9 +36,13 @@ impl NewProjectForm {
         }
     }
 
-    #[cfg(test)]
     pub fn focus_name(&self, window: &mut Window, cx: &mut App) {
         self.name.update(cx, |name, cx| name.focus(window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn name_text(&self, cx: &App) -> String {
+        self.name.read(cx).value().to_string()
     }
 
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {

@@ -1,6 +1,6 @@
 //! The main window: sidebar on the left, the selected stage on the right.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,15 +57,18 @@ pub struct Workspace {
     pub chats: Vec<ChatMeta>,
     /// "From 2 chats…" is open: the picked chats, in the order of the clicks.
     pub picked: Option<Vec<String>>,
+    /// The New project form on the screen.
     pub new_project: Option<Entity<NewProjectForm>>,
+    /// The same form, also while it is closed. Only Create and Cancel empty it.
+    kept_form: Option<Entity<NewProjectForm>>,
     pub notice: Option<String>,
     pub view: Option<StageView>,
     pub thread: Entity<ThreadView>,
     pub composer: Entity<Composer>,
     pub show_right: bool,
     pub confirm: Option<Confirm>,
-    /// Why the person unlocks a stage; asked for before Unlock.
-    pub unlock_reason: Entity<InputState>,
+    /// Why the person unlocks a stage, for each project and stage; asked for before Unlock.
+    unlock_reasons: HashMap<(String, StageKind), Entity<InputState>>,
     pub push_status: Option<String>,
     /// The latest usage limit that the CLI reported, for the top bar.
     limit: Option<sdp_core::LimitStatus>,
@@ -159,15 +162,14 @@ impl Workspace {
             chats: vec![],
             picked: None,
             new_project: None,
+            kept_form: None,
             notice: None,
             view: None,
             thread,
             composer,
             show_right: false,
             confirm: None,
-            unlock_reason: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Why unlock? For example: the client added a feature.")
-            }),
+            unlock_reasons: HashMap::new(),
             push_status: None,
             limit: None,
             today_cost: 0.0,
@@ -826,6 +828,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Asks why, with the reason that the person typed for this stage before.
+    pub fn ask_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.selected.clone() else { return };
+        let new = || {
+            let hint = "Why unlock? For example: the client added a feature.";
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+        };
+        let reason = self.unlock_reasons.entry(place).or_insert_with(new).clone();
+        reason.update(cx, |s, cx| s.focus(window, cx));
+        self.refocus = false;
+        self.set_confirm(Some(Confirm::Unlock), cx);
+    }
+
+    /// The box of the shown stage. None: nobody asked to unlock it.
+    pub fn unlock_reason(&self) -> Option<&Entity<InputState>> {
+        self.unlock_reasons.get(self.selected.as_ref()?)
+    }
+
     /// The person said yes to Lock, Pass or Unlock.
     pub fn confirmed(&mut self, what: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm = None;
@@ -844,16 +864,16 @@ impl Workspace {
                 Err(e) => self.notice = Some(format!("Could not pass on: {e}")),
             },
             Confirm::Unlock => {
-                let reason = self.unlock_reason.read(cx).value().to_string();
+                let reason = self.unlock_reason().map(|r| r.read(cx).value().to_string()).unwrap_or_default();
                 match self.engine.reopen(&slug, stage, &reason) {
                     Ok(_) => {
-                        self.unlock_reason.update(cx, |s, cx| s.set_value("", window, cx));
+                        self.unlock_reasons.remove(&(slug, stage));
                         self.reload();
                         self.refresh_view(false, cx);
                     }
                     Err(e) => {
                         // Keep the question open so the person can fix the reason.
-                        self.confirm = Some(Confirm::Unlock);
+                        self.ask_unlock(window, cx);
                         self.notice = Some(format!("Could not unlock: {e}"));
                     }
                 }
@@ -917,15 +937,28 @@ impl Workspace {
     }
 
     pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_project.is_some() && !self.sheet_open {
+            return; // The person types in it.
+        }
+        let form = self.kept_form.clone().unwrap_or_else(|| self.make_form(window, cx));
+        form.update(cx, |form, cx| form.focus_name(window, cx));
+        self.new_project = Some(form);
+        self.sheet_open = false;
+        self.refocus = false;
+        cx.notify();
+    }
+
+    fn make_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<NewProjectForm> {
         let form = cx.new(|cx| NewProjectForm::new(window, cx));
         let sub = cx.subscribe(&form, |this, form, event: &NewProjectEvent, cx| match event {
             NewProjectEvent::Cancel => {
-                this.new_project = None;
+                (this.new_project, this.kept_form) = (None, None);
                 this.refocus = true;
                 cx.notify();
             }
             NewProjectEvent::Create(cfg) => match this.engine.create_project(cfg.clone()) {
                 Ok(()) => {
+                    this.kept_form = None;
                     this.reload();
                     this.select(cfg.slug.clone(), StageKind::Discuss, cx);
                 }
@@ -933,10 +966,8 @@ impl Workspace {
             },
         });
         self._subs.push(sub);
-        self.new_project = Some(form);
-        self.sheet_open = false;
-        self.refocus = true;
-        cx.notify();
+        self.kept_form = Some(form.clone());
+        form
     }
 
     pub fn render_main(&mut self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
@@ -1115,6 +1146,81 @@ mod tests {
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
         cx.dispatch_action(super::ToggleRightPanel);
         ws.read_with(cx, |ws, _| assert!(ws.right_panel_open()));
+    }
+
+    /// Each way off the form keeps it. Only Create and Cancel empty it. The keys go to the name field at once.
+    #[gpui_kit::test]
+    fn the_new_project_form_keeps_its_text(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        let name = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_keystrokes("cmd-n");
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, cx| ws.new_project.as_ref().unwrap().read(cx).name_text(cx))
+        };
+        assert_eq!(name(cx), "");
+        cx.simulate_input("Gamma Works");
+        assert_eq!(name(cx), "Gamma Works", "a second cmd-n");
+        cx.simulate_keystrokes("cmd-alt-left");
+        ws.read_with(cx, |ws, _| assert!(ws.new_project.is_none()));
+        assert_eq!(name(cx), "Gamma Works", "Back");
+        cx.simulate_keystrokes("cmd-3");
+        assert_eq!(name(cx), "Gamma Works", "a page key");
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        assert_eq!(name(cx), "Gamma Works", "a click in the sidebar");
+        cx.simulate_keystrokes("cmd-/ cmd-n");
+        ws.read_with(cx, |ws, _| assert!(!ws.sheet_open));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Delta");
+        assert_eq!(name(cx), "Delta", "the field has the focus again after the sheet");
+        for end in [NewProjectEvent::Cancel, NewProjectEvent::Create(ProjectConfig::new("Delta", "D", Track::Fixed))] {
+            let form = ws.read_with(cx, |ws, _| ws.new_project.clone().unwrap());
+            form.update(cx, |_, cx| cx.emit(end));
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| assert!(ws.new_project.is_none()));
+            assert_eq!(name(cx), "");
+            cx.simulate_input("Delta");
+        }
+    }
+
+    /// The question has the focus when it opens, and each stage of each project has its own reason.
+    #[gpui_kit::test]
+    fn an_unlock_reason_belongs_to_its_stage(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        te.engine.create_project(ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let locked = sdp_core::StageState { status: StageStatus::Locked, version: 1, ..Default::default() };
+        let places =
+            [("acme-crm", StageKind::Discuss), ("acme-crm", StageKind::FeatureLock), ("beta", StageKind::Discuss)];
+        for (slug, stage) in places {
+            studio.write_stage(slug, stage, &locked).unwrap();
+        }
+        let ask = |cx: &mut gpui_kit::VisualTestContext, (slug, stage): (&str, StageKind)| {
+            ws.update(cx, |ws, cx| ws.select(slug.into(), stage, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| ws.update(cx, |ws, cx| ws.ask_unlock(window, cx)));
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, cx| ws.unlock_reason().unwrap().read(cx).value().to_string())
+        };
+        for (i, place) in places.into_iter().enumerate() {
+            assert_eq!(ask(cx, place), "", "{place:?}");
+            cx.simulate_input(&format!("Reason {i}"));
+        }
+        for (i, place) in places.into_iter().enumerate() {
+            assert_eq!(ask(cx, place), format!("Reason {i}"));
+        }
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Unlock, window, cx)));
+        ws.read_with(cx, |ws, _| assert_eq!((ws.confirm, ws.notice.clone()), (None, None)));
+        studio.write_stage("beta", StageKind::Discuss, &locked).unwrap();
+        assert_eq!(ask(cx, places[2]), "", "the reason was used");
+        // With no reason the question stays open, and the person can type at once.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Unlock, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("Now");
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.confirm, Some(Confirm::Unlock));
+            assert_eq!(ws.unlock_reason().unwrap().read(cx).value().as_ref(), "Now");
+        });
     }
 
     #[gpui_kit::test]
@@ -1766,6 +1872,76 @@ mod tests {
         table.read_with(cx, |t, _| assert_eq!(t.draft_for_test().features[0].name, "Log-in"));
     }
 
+    /// A text that the list refuses cannot go into the draft, so the cell itself waits for the person.
+    #[gpui_kit::test]
+    fn a_refused_text_waits_in_its_project(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        te.engine.create_project(ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        let table = table(&ws, cx);
+        cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Days, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("3 to 5");
+        for round in 1..=2 {
+            ws.update(cx, |ws, cx| ws.select("beta".into(), StageKind::FeatureLock, cx));
+            cx.run_until_parked();
+            table.read_with(cx, |t, cx| assert_eq!(t.open_text_for_test(cx), None, "not in Beta"));
+            ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "nothing is lost"));
+            // A newer list comes in while the person is away.
+            let mut list = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+            list.features[1].summary = format!("round {round}");
+            te.engine.save_estimate("acme-crm", list).unwrap();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
+            cx.run_until_parked();
+            table.read_with(cx, |t, cx| {
+                assert_eq!(t.open_text_for_test(cx).as_deref(), Some("3 to 5"));
+                assert!(t.is_dirty(cx) && t.is_behind(cx));
+            });
+        }
+        // The text was the only change, so without it the table shows the newer list.
+        table.update(cx, |t, cx| t.cancel_edit(cx));
+        table.read_with(cx, |t, cx| {
+            assert!(!t.is_dirty(cx));
+            assert_eq!(t.draft_for_test().features[1].summary, "round 2");
+        });
+    }
+
+    /// A lock comes in with a sync. The table takes no text any more, so the person gets it to copy, 1 time.
+    #[gpui_kit::test]
+    fn a_lock_gives_the_text_of_an_open_cell_back(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        for (col, text, expected) in [
+            (Column::Name, "Sign in", Some("Your text in Feature 1, Feature was not saved: Sign in")),
+            (Column::Days, "3 to 5", Some("Your text in Feature 1, Days was not saved: 3 to 5")),
+            (Column::Days, "", None),
+        ] {
+            let (te, ws, cx) = with_features(cx);
+            let table = table(&ws, cx);
+            cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, col, window, cx)));
+            cx.run_until_parked();
+            if expected.is_some() {
+                cx.simulate_keystrokes("cmd-a");
+                cx.simulate_input(text);
+            }
+            let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+            let state = sdp_core::StageState { status: StageStatus::Locked, ..Default::default() };
+            studio.write_stage("acme-crm", StageKind::FeatureLock, &state).unwrap();
+            ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+            cx.run_until_parked();
+            table.read_with(cx, |t, cx| {
+                assert_eq!(t.open_text_for_test(cx), None);
+                assert!(!t.is_dirty(cx), "the table shows the locked list");
+            });
+            ws.read_with(cx, |ws, _| assert_eq!(ws.notice.as_deref(), expected));
+            ws.update(cx, |ws, cx| {
+                ws.notice = None;
+                ws.refresh_view(false, cx);
+            });
+            ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "1 time"));
+        }
+    }
+
     /// The person only opened a cell, and gives it up after a newer list came in: there is nothing to keep.
     #[gpui_kit::test]
     fn escape_takes_the_newer_list(cx: &mut TestAppContext) {
@@ -2016,11 +2192,7 @@ mod tests {
             ws.read_with(cx, |_, _| te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().thread.len())
         };
         type_in(&ws, cx, "a draft");
-        ws.update(cx, |ws, cx| ws.set_confirm(Some(Confirm::Unlock), cx));
-        cx.update(|window, cx| {
-            let reason = ws.read(cx).unlock_reason.clone();
-            reason.update(cx, |s, cx| s.focus(window, cx));
-        });
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.ask_unlock(window, cx)));
         cx.simulate_keystrokes("cmd-enter");
         assert_eq!((box_text(&ws, cx).as_str(), thread_len(&ws, cx)), ("a draft", 0), "the reason field sends nothing");
         // A question card sends its answers, not the draft.

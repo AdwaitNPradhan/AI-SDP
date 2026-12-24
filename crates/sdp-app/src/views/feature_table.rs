@@ -220,6 +220,14 @@ struct Editing {
     _sub: Subscription,
 }
 
+/// What the person left in another project: the list, and the cell whose text the list refused.
+struct Left {
+    draft: Estimate,
+    editing: Option<Editing>,
+    only_cell: bool,
+    error: Option<String>,
+}
+
 pub struct FeatureTable {
     engine: Arc<Engine>,
     project: Option<String>,
@@ -227,7 +235,7 @@ pub struct FeatureTable {
     /// What the table shows. Its `version` is the one that the changes started from.
     draft: Estimate,
     /// Changes that are not saved, in the projects that are not on screen.
-    drafts: HashMap<String, Estimate>,
+    drafts: HashMap<String, Left>,
     versions: Vec<u32>,
     editing: Option<Editing>,
     /// A newer list came in while the text of the open cell was the only change. When the person
@@ -262,21 +270,21 @@ impl FeatureTable {
 
     /// The saved list of the shown project. Changes that the person did not save stay.
     pub fn set_data(&mut self, project: &str, saved: Estimate, enabled: bool, cx: &mut Context<Self>) {
-        let leaves = self.project.as_deref() != Some(project);
-        // The cell closes below, so its text goes into the list first.
-        if (leaves || !enabled) && !self.commit(cx) {
-            let why = self.error.take().unwrap_or_default();
-            self.close_cell();
-            cx.emit(FeatureTableEvent::Notice(format!("The open cell was not kept. {why}")));
-        }
-        if leaves {
+        if self.project.as_deref() != Some(project) {
+            // The text of the open cell goes into the list. A text that the list refuses stays in its cell.
+            self.commit(cx);
             if let Some(left) = self.project.replace(project.to_string())
                 && self.is_dirty(cx)
             {
-                self.drafts.insert(left, self.draft.clone());
+                let only_cell = self.only_cell || self.draft.features == self.saved.features;
+                let (draft, editing, error) = (self.draft.clone(), self.editing.take(), self.error.take());
+                self.drafts.insert(left, Left { draft, editing, only_cell, error });
             }
-            (self.editing, self.open, self.error) = (None, None, None);
-            self.draft = self.drafts.remove(project).unwrap_or_else(|| saved.clone());
+            self.open = None;
+            let new = || Left { draft: saved.clone(), editing: None, only_cell: false, error: None };
+            let left = self.drafts.remove(project).unwrap_or_else(new);
+            (self.draft, self.editing, self.only_cell, self.error) =
+                (left.draft, left.editing, left.only_cell, left.error);
         } else if !self.is_dirty(cx) {
             if self.draft != saved {
                 self.editing = None;
@@ -285,12 +293,24 @@ impl FeatureTable {
         } else {
             self.only_cell |= self.draft.features == self.saved.features;
         }
-        if !enabled {
-            self.editing = None;
-        }
         self.versions = self.engine.estimate_versions(project).unwrap_or_default();
         (self.saved, self.enabled) = (saved, enabled);
+        if !enabled {
+            self.give_text_back(cx);
+        }
         self.changed(cx);
+    }
+
+    /// The table takes no text now, so the person gets the text of the open cell to copy.
+    fn give_text_back(&mut self, cx: &mut Context<Self>) {
+        let Some(Editing { row, col, input, before, .. }) = &self.editing else { return };
+        let text = input.read(cx).value();
+        if text != *before {
+            let feature = self.draft.features.get(*row).map_or("", |f| &f.name);
+            let notice = format!("Your text in {feature}, {} was not saved: {text}", col.label());
+            cx.emit(FeatureTableEvent::Notice(notice));
+        }
+        self.close_cell();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,7 +392,7 @@ impl FeatureTable {
         }
     }
 
-    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         self.close_cell();
         self.changed(cx);
     }

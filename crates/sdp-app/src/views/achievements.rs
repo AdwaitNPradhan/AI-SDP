@@ -46,6 +46,7 @@ pub fn render_xp(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> Opti
                 Button::new("achievements")
                     .xsmall()
                     .ghost()
+                    .px_2() // in line with the rows above
                     .label("Achievements")
                     .on_click(cx.listener(|this, _, _, cx| this.show_achievements(!this.achievements_open(), cx))),
             ),

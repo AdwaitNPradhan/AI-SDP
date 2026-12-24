@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -329,31 +330,42 @@ impl Workspace {
     /// A CLI that is missing or not signed in raises the alert; a good one removes it.
     pub fn check_claude(&mut self, runner: Runner, cx: &mut Context<Self>) {
         let claude = checks::claude_program(cx);
-        let work = cx.background_spawn(async move {
-            let input = ChecksInput { claude_program: &claude.to_string_lossy(), studio: None, agents: Ok((0, 0)) };
-            run_checks(&input, runner.as_ref())
-        });
         // A new check drops the one before it, so an old answer cannot win.
         self.claude_check = Some(cx.spawn(async move |this, cx| {
-            let results = work.await;
-            // The CLI works, but it gave no answer about the sign-in.
-            let unknown = results.iter().any(|c| c.id == CheckId::ClaudeSignIn && c.state == CheckState::Info);
-            let bad = results
-                .into_iter()
-                .find(|c| matches!(c.id, CheckId::ClaudeCli | CheckId::ClaudeSignIn) && c.state == CheckState::Bad);
-            let _ = this.update(cx, |ws, cx| {
-                match bad {
-                    Some(check) => ws.alerts.raise(Alert {
-                        id: AlertId::Claude,
-                        text: check.text,
-                        action: AlertAction::CheckAgain,
-                        details: None,
-                    }),
-                    None if unknown && ws.alerts.iter().any(|a| a.text == checks::NOT_SIGNED_IN) => {}
-                    None => ws.alerts.clear(AlertId::Claude),
+            for last in [false, true] {
+                let (claude, runner) = (claude.clone(), runner.clone());
+                let work = cx.background_spawn(async move {
+                    let claude = claude.to_string_lossy();
+                    let input = ChecksInput { claude_program: &claude, studio: None, agents: Ok((0, 0)) };
+                    run_checks(&input, runner.as_ref())
+                });
+                let results = work.await;
+                let bad = results
+                    .iter()
+                    .find(|c| matches!(c.id, CheckId::ClaudeCli | CheckId::ClaudeSignIn) && c.state == CheckState::Bad);
+                // The CLI works, but it gave no answer about the sign-in.
+                let unknown = bad.is_none()
+                    && results.iter().any(|c| c.id == CheckId::ClaudeSignIn && c.state == CheckState::Info);
+                let bad = bad.map(|check| check.text.clone());
+                let _ = this.update(cx, |ws, cx| {
+                    match bad {
+                        Some(text) => ws.alerts.raise(Alert {
+                            id: AlertId::Claude,
+                            text,
+                            action: AlertAction::CheckAgain,
+                            details: None,
+                        }),
+                        None if unknown && ws.alerts.iter().any(|a| a.text == checks::NOT_SIGNED_IN) => {}
+                        None => ws.alerts.clear(AlertId::Claude),
+                    }
+                    cx.notify();
+                });
+                if last || !unknown {
+                    return;
                 }
-                cx.notify();
-            });
+                // Then 1 more time, with no word to the person.
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+            }
         }));
     }
 }
@@ -452,6 +464,35 @@ mod tests {
             ws.check_claude(Arc::new(Cli(true)), cx);
         });
         assert_eq!(claude_alerts(&ws, cx), 0);
+    }
+
+    /// The CLI gives no answer about the sign-in at first. The app asks 1 more time and says nothing about it.
+    #[gpui_kit::test]
+    fn an_unknown_sign_in_is_checked_1_more_time(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        /// The answers to the question about the sign-in, in order. Then none.
+        struct Later(AtomicUsize, &'static [&'static str]);
+        impl CommandRunner for Later {
+            fn run(&self, program: &str, args: &[&str]) -> Option<RunOutput> {
+                let n = if args.contains(&"auth") { self.0.fetch_add(1, Ordering::SeqCst) } else { 0 };
+                SignIn(self.1.get(n).copied().unwrap_or("no answer")).run(program, args)
+            }
+        }
+        let (_te, ws, cx) = start(cx);
+        let cases: [(&'static [&'static str], usize, usize); 3] =
+            [(&["", r#"{"loggedIn": false}"#], 2, 1), (&[r#"{"loggedIn": true}"#], 1, 0), (&[], 2, 0)];
+        for (answers, asked, alerts) in cases {
+            let cli = Arc::new(Later(AtomicUsize::new(0), answers));
+            ws.update(cx, |ws, cx| ws.check_claude(cli.clone(), cx));
+            assert_eq!((claude_alerts(&ws, cx), cli.0.load(Ordering::SeqCst)), (0, 1));
+            cx.executor().advance_clock(std::time::Duration::from_secs(29));
+            assert_eq!((claude_alerts(&ws, cx), cli.0.load(Ordering::SeqCst)), (0, 1), "not yet");
+            for _ in 0..3 {
+                cx.executor().advance_clock(std::time::Duration::from_secs(31));
+                assert_eq!((claude_alerts(&ws, cx), cli.0.load(Ordering::SeqCst)), (alerts, asked), "{answers:?}");
+            }
+            ws.update(cx, |ws, _| ws.alerts.clear(AlertId::Claude));
+        }
     }
 
     #[gpui_kit::test]
