@@ -88,14 +88,18 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         .p_3()
         .gap_3()
         .child(v_flex().gap_px().child(page_row(ws, Page::Home, t, cx)).child(page_row(ws, Page::Office, t, cx)))
-        .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
         .child(
-            Button::new("new-project")
-                .small()
-                .ghost()
-                .label("+ Project")
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
+            h_flex().justify_between().px_2().child(div().text_xs().text_color(t.mute).child("Projects")).child(
+                Button::new("new-project")
+                    .xsmall()
+                    .ghost()
+                    .label("+")
+                    .accessibility_label("New project")
+                    .tooltip("New project")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
+            ),
         )
+        .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
         .child(v_flex().gap_px().child(page_row(ws, Page::Agents, t, cx)).child(page_row(
             ws,
             Page::Settings(SettingsSection::General),

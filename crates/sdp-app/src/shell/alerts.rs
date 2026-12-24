@@ -1,5 +1,6 @@
 //! Problems of the app that the person must fix, and the line that shows the most important one.
 
+use crate::shell::checks::SystemRunner;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -126,10 +127,10 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
     let label = match action {
         AlertAction::AddRemote => Some("Add remote"),
         AlertAction::Copy(_) => Some("Copy commands"),
-        AlertAction::ShowFile(_) => Some("Show file"),
+        AlertAction::ShowFile(_) => Some("Show the file"),
         AlertAction::OpenSettings(_) => Some("Open settings"),
-        // The task that adds the checks adds this button.
-        AlertAction::CheckAgain | AlertAction::None => None,
+        AlertAction::CheckAgain => Some("Check again"),
+        AlertAction::None => None,
     };
     let button = label.map(|label| {
         Button::new("alert-action").xsmall().label(label).on_click(cx.listener(move |ws, _, _, cx| match &action {
@@ -137,7 +138,8 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
             AlertAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
             AlertAction::ShowFile(path) => cx.reveal_path(path),
             AlertAction::OpenSettings(section) => ws.open_page(Page::Settings(*section), cx),
-            AlertAction::CheckAgain | AlertAction::None => {}
+            AlertAction::CheckAgain => ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx),
+            AlertAction::None => {}
         }))
     });
     let others = alerts.len() - 1;

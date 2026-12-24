@@ -13,13 +13,17 @@ mod test_util;
 mod theme;
 mod views;
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
+use pages::about::Runner;
 use settings::Settings;
 use shell::alerts::{Alert, AlertAction, AlertId};
 use shell::pages::Page;
@@ -31,16 +35,26 @@ use views::workspace::Workspace;
 enum Screen {
     Setup(Entity<SetupView>),
     Work(Entity<Workspace>),
+    /// Only while the window opens.
+    Empty,
 }
 
 struct AppRoot {
     rt: tokio::runtime::Handle,
     screen: Screen,
+    /// For the setup checks.
+    runner: Runner,
     _subs: Vec<Subscription>,
 }
 
 impl AppRoot {
-    fn new(rt: tokio::runtime::Handle, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
+    fn new(
+        rt: tokio::runtime::Handle,
+        runner: Runner,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AppRoot {
         window.on_window_should_close(cx, |window, cx| {
             keep_window(window, cx);
             true
@@ -53,34 +67,27 @@ impl AppRoot {
         });
         let look =
             cx.observe_window_appearance(window, |_, _, cx| theme::choose(SettingsStore::settings(cx).prefs.theme, cx));
-        let screen = Screen::Setup(cx.new(|_| SetupView::new(None)));
-        let mut root = AppRoot { rt, screen, _subs: vec![quit, look] };
+        let mut root = AppRoot { rt, screen: Screen::Empty, runner, _subs: vec![quit, look] };
         match loaded {
-            Loaded::Missing => root.show_setup(None, window, cx),
+            Loaded::Missing => root.show_setup(None, None, window, cx),
             Loaded::NoStudio { .. } => {
                 let text = "The settings file could not be read. Choose the studio folder again.";
-                root.show_setup(Some(text.into()), window, cx);
+                root.show_setup(Some(text.into()), None, window, cx);
             }
-            Loaded::Read { settings, problems } => {
-                root.start(settings, window, cx);
-                if let Screen::Work(ws) = &root.screen
-                    && !problems.is_empty()
-                {
-                    let alert = Alert {
-                        id: AlertId::SettingsFile,
-                        text: "Some settings could not be read. The defaults are used for them.".into(),
-                        action: AlertAction::ShowFile(cx.global::<SettingsStore>().path().to_path_buf()),
-                        details: Some(problems.join(", ")),
-                    };
-                    ws.update(cx, |ws, _| ws.alerts.raise(alert));
-                }
-            }
+            Loaded::Read { settings, .. } => root.start(settings, window, cx),
         }
         root
     }
 
-    fn show_setup(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|_| SetupView::new(error));
+    fn show_setup(
+        &mut self,
+        error: Option<String>,
+        studio: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let runner = self.runner.clone();
+        let setup = cx.new(|cx| SetupView::new(error, studio, runner, cx));
         let sub = cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
             this.start(SettingsStore::settings(cx).clone(), window, cx);
             cx.notify();
@@ -90,9 +97,16 @@ impl AppRoot {
     }
 
     fn start(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        // The card says that the folder is not there. The engine would make it again.
+        if !s.studio_repo.is_dir() {
+            return self.show_setup(None, Some(s.studio_repo), window, cx);
+        }
         let agents_dir = match s.agents() {
             Ok(dir) => dir,
-            Err(e) => return self.show_setup(Some(format!("Could not set up the agents: {e}")), window, cx),
+            Err(e) => {
+                let error = format!("Could not set up the agents: {e}");
+                return self.show_setup(Some(error), Some(s.studio_repo), window, cx);
+            }
         };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cfg = EngineConfig {
@@ -143,11 +157,25 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_page);
+                let store = cx.global::<SettingsStore>();
+                let file = (!store.problems.is_empty()).then(|| Alert {
+                    id: AlertId::SettingsFile,
+                    text: "Some settings could not be read. The defaults are used for them.".into(),
+                    action: AlertAction::ShowFile(store.path().to_path_buf()),
+                    details: Some(store.problems.join(", ")),
+                });
+                let runner = self.runner.clone();
+                ws.update(cx, |ws, cx| {
+                    if let Some(alert) = file {
+                        ws.alerts.raise(alert);
+                    }
+                    ws.check_claude(runner, cx);
+                });
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {
                 let error = format!("Could not open the studio repo {}: {e}", s.studio_repo.display());
-                self.show_setup(Some(error), window, cx);
+                self.show_setup(Some(error), Some(s.studio_repo), window, cx);
             }
         }
     }
@@ -172,6 +200,10 @@ impl AppRoot {
                     ws.update(cx, |ws, cx| ws.open_page(Page::Home, cx));
                 }
             }))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(pages::about::mark(16., t))
             .child("AI-SDP")
     }
 }
@@ -182,9 +214,11 @@ impl Render for AppRoot {
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
         let (title, usage, body) = match &self.screen {
+            Screen::Empty => (None, None, div().into_any_element()),
             Screen::Setup(v) => (None, None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
         };
+        let no_note = usage.is_none();
         let usage = usage.map(|(text, warn)| {
             let color = if warn { t.warn } else { t.mute };
             div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
@@ -207,7 +241,7 @@ impl Render for AppRoot {
                 .child(self.mark(t, cx))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
                 .child(div().flex_1())
-                .children(summary)
+                .children(summary.map(|button| div().when(no_note, |d| d.pr_4()).child(button)))
                 .children(usage),
         );
         v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
@@ -255,7 +289,10 @@ fn main() {
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, loaded, window, cx)))
-            .detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let runner = Arc::new(checks::SystemRunner::default());
+            cx.new(|cx| AppRoot::new(handle, runner, loaded, window, cx))
+        })
+        .detach_and_log_err(cx);
     });
 }

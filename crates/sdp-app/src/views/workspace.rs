@@ -19,6 +19,7 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
+use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{Alerts, capped_text, render_alert_line};
@@ -65,6 +66,8 @@ pub struct Workspace {
     pub summary: Option<Summary>,
     pub page: Page,
     pub alerts: Alerts,
+    /// The checks of Settings › About, after the person asks for them.
+    pub checks: Option<Entity<Checks>>,
     /// The sheet with the keyboard shortcuts is open.
     pub sheet_open: bool,
     /// The long text that the person opened with "Show more".
@@ -133,6 +136,7 @@ impl Workspace {
             summary: None,
             page: Page::Home,
             alerts: Alerts::default(),
+            checks: None,
             sheet_open: false,
             shown_in_full: None,
             refocus: false,

@@ -8,13 +8,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::programs::resolve_program;
+use super::programs::{extra_dirs, resolve_program};
 use super::store::SettingsStore;
 
 /// The Claude program of the settings, as a full path when it is found.
 pub fn claude_program(cx: &gpui_kit::App) -> PathBuf {
     let setting = &SettingsStore::settings(cx).prefs.claude_program;
-    resolve_program(setting, std::env::var_os("PATH").as_deref(), &[]).unwrap_or_else(|| setting.into())
+    // The extra folders: a CLI that is installed after the start is in a folder that the PATH may not have.
+    let extra = extra_dirs(&dirs::home_dir().unwrap_or_default());
+    resolve_program(setting, std::env::var_os("PATH").as_deref(), &extra).unwrap_or_else(|| setting.into())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

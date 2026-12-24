@@ -75,6 +75,7 @@ impl Workspace {
         self.picked = None;
         self.confirm = None;
         self.sheet_open = false;
+        self.checks = None;
         // The box with the focus can go away with its page, and the keys then reach nothing.
         self.refocus = true;
         cx.notify();
@@ -102,6 +103,7 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
         Page::Office => crate::pages::office::render_office(t),
         Page::Home => placeholder("What waits on you comes here."),
         Page::Agents => placeholder("Your agents come here."),
+        Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
         Page::Settings(_) => placeholder("The settings come here."),
         Page::ProjectSettings(_) => placeholder("The settings of this project come here."),
     }
