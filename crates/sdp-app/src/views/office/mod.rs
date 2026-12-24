@@ -95,10 +95,20 @@ struct Drag {
     moved: bool,
 }
 
+/// The time between the starts of 2 reads of the same project.
+const READ_PAUSE: Duration = Duration::from_millis(500);
 /// A longer pause of the animation clock during a walk: the page was not on the screen.
 const PAUSE: Duration = Duration::from_secs(1);
 /// The time between 2 pictures while people only type or read. A walk uses each frame of the screen.
 const CALM: Duration = Duration::from_millis(180);
+
+/// What a new workspace takes over from the office of the one before.
+pub struct Kept {
+    project: Option<String>,
+    mode: Mode,
+    /// None: the page was not on the screen yet, so the camera fits the map.
+    camera: Option<Camera>,
+}
 
 pub struct OfficePage {
     input: Option<OfficeInput>,
@@ -115,9 +125,11 @@ pub struct OfficePage {
     /// The slug and the name of each project of the app, and the slug of the open project.
     projects: Vec<(String, String)>,
     project: Option<String>,
-    /// The project of the read that is not back yet. Without the task, its result goes away.
-    reading: Option<(String, Task<()>)>,
-    /// Something changed during a read: 1 more read follows it.
+    /// The project that the page must show. The picture is of another one until a read of it works.
+    wanted: Option<String>,
+    /// The read of the wanted project and the pause after it. Without the task, its result goes away.
+    reading: Option<Task<()>>,
+    /// Something changed during the read or the pause: 1 more read follows.
     again: bool,
     /// Why the last read failed.
     error: Option<String>,
@@ -144,6 +156,8 @@ pub struct OfficePage {
     drag: Option<Drag>,
     /// Gives the text of a time for the card.
     clock_text: fn(i64) -> String,
+    #[cfg(test)]
+    pub reads: usize,
     /// How many times the scene was built.
     builds: usize,
     /// The number of shapes of the last paint.
@@ -166,6 +180,7 @@ impl OfficePage {
             list_scroll: ScrollHandle::new(),
             projects: Vec::new(),
             project: None,
+            wanted: None,
             reading: None,
             again: false,
             error: None,
@@ -183,15 +198,27 @@ impl OfficePage {
             focused: None,
             drag: None,
             clock_text: card::utc_clock,
+            #[cfg(test)]
+            reads: 0,
             builds: 0,
             shapes: 0,
             focus: cx.focus_handle().tab_stop(true),
         }
     }
 
-    /// The project of the page, also while its first read runs.
+    /// The project of the page, also when it cannot be read.
     pub fn project(&self) -> Option<&str> {
-        self.reading.as_ref().map(|(slug, _)| slug.as_str()).or(self.shown_project())
+        self.wanted.as_deref().or(self.shown_project())
+    }
+
+    pub fn keep(&self) -> Kept {
+        let camera = (!self.fit_pending).then_some(self.camera);
+        Kept { project: self.project().map(str::to_string), mode: self.mode, camera }
+    }
+
+    pub fn restore(&mut self, kept: Kept) {
+        (self.wanted, self.mode, self.fit_pending) = (kept.project, kept.mode, kept.camera.is_none());
+        self.camera = kept.camera.unwrap_or(self.camera);
     }
 
     /// The project of the picture.
@@ -199,43 +226,44 @@ impl OfficePage {
         self.project.as_deref()
     }
 
-    /// Reads a project off the UI thread and shows it, 1 read at a time.
+    /// Reads a project off the UI thread and shows it. The same project again waits for the pause.
     pub fn load(&mut self, engine: Arc<Engine>, project: String, cx: &mut Context<Self>) {
-        if self.reading.as_ref().is_some_and(|(slug, _)| *slug == project) {
+        if self.reading.is_some() && self.wanted.as_ref() == Some(&project) {
             self.again = true;
             return;
+        }
+        #[cfg(test)]
+        {
+            self.reads += 1;
         }
         self.clock_text = adapter::local_clock;
         self.again = false;
         let (reader, slug) = (engine.clone(), project.clone());
         let read = cx.background_spawn(async move { reader.office(&slug).map(|data| adapter::to_input(&data)) });
-        let slug = project.clone();
-        let task = cx.spawn(async move |page, cx| {
+        let pause = cx.background_executor().timer(READ_PAUSE);
+        self.wanted = Some(project.clone());
+        self.reading = Some(cx.spawn(async move |page, cx| {
             let read = read.await;
-            // The page is gone: there is nothing to show.
-            let _ = page.update(cx, |page, cx| page.take(engine, slug, read, cx));
-        });
-        self.reading = Some((project, task));
+            // When the page is gone, there is nothing to show.
+            let _ = page.update(cx, |page, cx| page.take(&project, read, cx));
+            pause.await;
+            let _ = page.update(cx, |page, cx| {
+                page.reading = None;
+                if page.again {
+                    page.load(engine, project, cx);
+                }
+            });
+        }));
     }
 
-    fn take(
-        &mut self,
-        engine: Arc<Engine>,
-        project: String,
-        read: Result<OfficeInput, EngineError>,
-        cx: &mut Context<Self>,
-    ) {
-        self.reading = None;
+    fn take(&mut self, project: &str, read: Result<OfficeInput, EngineError>, cx: &mut Context<Self>) {
         match read {
             Ok(input) => {
                 self.error = None;
-                self.set_input(&project, input, cx);
+                self.set_input(project, input, cx);
             }
             // The picture of before stays.
             Err(e) => self.error = Some(format!("Could not read the project {project}: {e}. Check the studio folder.")),
-        }
-        if std::mem::take(&mut self.again) {
-            self.load(engine, project, cx);
         }
         cx.notify();
     }
@@ -1456,7 +1484,7 @@ mod tests {
         load("gone", cx);
         page.read_with(cx, |p, _| {
             assert!(p.error.as_ref().unwrap().starts_with("Could not read the project gone: "));
-            assert_eq!((p.project(), p.scene().counts.working > 0), (Some("acme-crm"), true));
+            assert_eq!((p.shown_project(), p.scene().counts.working > 0), (Some("acme-crm"), true));
         });
         assert!(cx.debug_bounds("office-note").is_some());
         // The answer for a project that the person left again does not show.

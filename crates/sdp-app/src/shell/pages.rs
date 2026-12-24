@@ -211,10 +211,11 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, window: &mut Window, cx: &mut 
 mod tests {
     use super::{Page, SettingsSection};
     use crate::shell::store::SettingsStore;
+    use crate::test_util::TestEngine;
     use crate::views::office::{OfficeEvent, OfficePage};
     use crate::views::workspace::{Workspace, bind_keys};
     use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
-    use sdp_agents::PersonMessage;
+    use sdp_agents::{EngineUpdate, PersonMessage};
     use sdp_core::office::Open;
     use sdp_core::{ProjectConfig, StageKind, Track};
 
@@ -273,10 +274,14 @@ mod tests {
 
     /// The office with 2 projects. Acme CRM is the last open one. In Beta Shop an agent works in a chat of its own.
     /// Gives the chat too.
-    fn office(
+    fn office(cx: &mut TestAppContext) -> (TestEngine, Entity<Workspace>, String, &mut VisualTestContext) {
+        office_of(crate::test_util::slow_engine(), cx)
+    }
+
+    fn office_of(
+        te: TestEngine,
         cx: &mut TestAppContext,
-    ) -> (crate::test_util::TestEngine, Entity<Workspace>, String, &mut VisualTestContext) {
-        let te = crate::test_util::slow_engine();
+    ) -> (TestEngine, Entity<Workspace>, String, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             bind_keys(cx);
@@ -359,7 +364,7 @@ mod tests {
         let (te, ws, _chat, cx) = office(cx);
         let office = page_of(&ws, cx);
         let live = |cx: &mut VisualTestContext| {
-            let news = vec![sdp_agents::EngineUpdate::ProjectsChanged];
+            let news = vec![EngineUpdate::ProjectsChanged];
             ws.update(cx, |ws, cx| ws.apply_updates(news, cx));
             cx.run_until_parked();
             office.read_with(cx, |o, _| o.scene().people.iter().filter(|p| p.live.is_some()).count())
@@ -372,6 +377,89 @@ mod tests {
         cx.simulate_keystrokes("cmd-2");
         cx.run_until_parked();
         assert_eq!(live(cx), 1);
+        te.engine.cancel_all();
+    }
+
+    fn news(update: EngineUpdate, ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn only_news_of_its_project_makes_the_office_read_and_not_more_than_2_times_a_second(cx: &mut TestAppContext) {
+        let (te, ws, _chat, cx) = office_of(crate::test_util::limit_engine(), cx);
+        for _ in 0..500 {
+            if te.engine.limit().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(te.engine.limit().is_some());
+        let office = page_of(&ws, cx);
+        let reads = |cx: &mut VisualTestContext| office.read_with(cx, |o, _| o.reads);
+        let pause = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        let stage = |project: &str| EngineUpdate::Stage {
+            project: project.into(),
+            stage: StageKind::Discuss,
+            state: Default::default(),
+        };
+        pause(cx);
+        let start = reads(cx);
+        // The usage limit is for all projects.
+        news(EngineUpdate::Notice("x".into()), &ws, cx);
+        assert_eq!(reads(cx), start + 1);
+        pause(cx);
+        news(EngineUpdate::Notice("x".into()), &ws, cx);
+        news(stage("beta-shop"), &ws, cx);
+        pause(cx);
+        assert_eq!(reads(cx), start + 1, "nothing here is about Acme CRM");
+        news(stage("acme-crm"), &ws, cx);
+        assert_eq!(reads(cx), start + 2, "the first news does not wait");
+        for _ in 0..5 {
+            news(stage("acme-crm"), &ws, cx);
+        }
+        assert_eq!(reads(cx), start + 2);
+        pause(cx);
+        assert_eq!(reads(cx), start + 3, "the last news is read");
+        pause(cx);
+        assert_eq!(reads(cx), start + 3);
+        // The person does not wait.
+        news(stage("acme-crm"), &ws, cx);
+        select_beta(&ws, cx);
+        assert_eq!(reads(cx), start + 5);
+        te.engine.cancel_all();
+    }
+
+    #[gpui_kit::test]
+    fn an_office_that_cannot_read_its_project_does_not_go_back_to_the_one_before(cx: &mut TestAppContext) {
+        let (te, ws, _chat, cx) = office(cx);
+        let office = page_of(&ws, cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let main = studio.stage_dir("beta-shop", StageKind::Discuss).join("thread.jsonl");
+        std::fs::write(&main, "<<<<<<< HEAD\n{}\n").unwrap();
+        let after_news = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            news(EngineUpdate::ProjectsChanged, &ws, cx);
+            office.read_with(cx, |o, _| {
+                let text = |s: Option<&str>| s.map(str::to_string);
+                (text(o.project()), text(o.shown_project()), text(o.error()))
+            })
+        };
+        select_beta(&ws, cx);
+        let (project, shown, error) = after_news(cx);
+        assert_eq!((project.as_deref(), shown.as_deref()), (Some("beta-shop"), Some("acme-crm")));
+        assert!(error.unwrap().contains("beta-shop"));
+        // The person can go back to the project of the picture.
+        office.update(cx, |_, cx| cx.emit(OfficeEvent::SelectProject("acme-crm".into())));
+        cx.run_until_parked();
+        assert_eq!(after_news(cx), (Some("acme-crm".into()), Some("acme-crm".into()), None));
+        // It works again.
+        select_beta(&ws, cx);
+        std::fs::write(&main, "").unwrap();
+        assert_eq!(after_news(cx), (Some("beta-shop".into()), Some("beta-shop".into()), None));
         te.engine.cancel_all();
     }
 
@@ -388,9 +476,10 @@ mod tests {
         for slug in ["acme-crm", "beta-shop"] {
             std::fs::remove_dir_all(te.dir.path().join("studio/projects").join(slug)).unwrap();
         }
-        ws.update(cx, |ws, cx| ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx));
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("office-empty").is_some());
+        cx.update(|window, cx| assert!(ws.read(cx).has_focus(window, cx), "the office had the focus"));
         let button = cx.debug_bounds("office-new-project").unwrap().center();
         cx.simulate_click(button, Modifiers::none());
         ws.read_with(cx, |ws, _| assert!(ws.new_project.is_some()));
@@ -546,7 +635,7 @@ mod tests {
     fn a_step_of_a_gone_project_or_chat_is_skipped(cx: &mut TestAppContext) {
         let (te, ws, cx) = start(cx);
         te.engine.create_project(ProjectConfig::new("Beta Shop", "Beta", Track::Fixed)).unwrap();
-        ws.update(cx, |ws, cx| ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx));
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx));
         cx.simulate_keystrokes("cmd-3");
         ws.update(cx, |ws, cx| ws.select("beta-shop".into(), StageKind::Discuss, cx));
         ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
@@ -556,7 +645,7 @@ mod tests {
         let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
         std::fs::remove_dir_all(studio.stage_dir("acme-crm", StageKind::Discuss).join("chats").join(chat)).unwrap();
         std::fs::remove_dir_all(studio.project_dir("beta-shop")).unwrap();
-        ws.update(cx, |ws, cx| ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx));
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx));
         back(cx);
         assert_eq!((page(&ws, cx), at(&ws, cx).2), (Page::Stage, None), "Main of Acme, not the gone chat");
         back(cx);

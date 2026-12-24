@@ -810,8 +810,20 @@ impl Workspace {
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         // Text of a reply changes nothing on Home.
         let only_text = |u: &EngineUpdate| matches!(u, EngineUpdate::Run { event: AgentEvent::Text(_), .. });
-        let news = !updates.iter().all(only_text);
-        if news {
+        let in_office = self.office.read(cx).project();
+        let of_office = |u: &EngineUpdate| match u {
+            EngineUpdate::ProjectsChanged => true,
+            // The other events of a run change nothing in the office.
+            EngineUpdate::Run { project, event, .. } => {
+                in_office == Some(project) && matches!(event, AgentEvent::Spawned { .. })
+            }
+            EngineUpdate::Thread { project, .. }
+            | EngineUpdate::Stage { project, .. }
+            | EngineUpdate::ChatBrief { project, .. } => in_office == Some(project),
+            EngineUpdate::Notice(_) | EngineUpdate::Problem(_) => false,
+        };
+        let mut read_office = updates.iter().any(of_office);
+        if !updates.iter().all(only_text) {
             self.home.update(cx, |home, cx| home.refresh(cx));
         }
         for u in updates {
@@ -854,14 +866,20 @@ impl Workspace {
                 }
             }
         }
-        self.limit = self.engine.limit();
+        let limit = self.engine.limit();
+        read_office |= limit != self.limit;
+        self.limit = limit;
         if self.engine.commit_problem().is_none() {
             self.alerts.clear(AlertId::GitIdentity);
         }
         if reload {
+            let empty = self.projects.is_empty();
             self.reload();
+            // The office and its empty page have the focus in different places. A form keeps its own.
+            let swapped = empty != self.projects.is_empty() && self.page == Page::Office;
+            self.refocus |= swapped && self.new_project.is_none();
         }
-        if news && self.page == Page::Office {
+        if read_office && self.page == Page::Office {
             self.load_office(cx);
         }
         if refresh {

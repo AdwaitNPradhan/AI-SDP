@@ -55,8 +55,8 @@ struct AppRoot {
     /// The engine that a restart replaces. It stays until the new one is open: it has the research that waits for a
     /// click.
     old_engine: Option<Arc<Engine>>,
-    /// The page to open after a restart.
-    return_to: Option<Page>,
+    /// The page to open after a restart, and the place of the person in the office.
+    return_to: Option<(Page, views::office::Kept)>,
     /// What the person must know after a restart.
     restart_notice: Option<String>,
     _subs: Vec<Subscription>,
@@ -200,7 +200,8 @@ impl AppRoot {
                 let restart = cx.subscribe_in(&ws, window, |this, ws, event: &WorkspaceEvent, window, cx| {
                     let WorkspaceEvent::Restart { notice } = event;
                     this.restart_notice = notice.clone();
-                    this.return_to = Some(ws.read(cx).page.clone());
+                    let old = ws.read(cx);
+                    this.return_to = Some((old.page.clone(), old.office.read(cx).keep()));
                     this.old_engine = Some(ws.read(cx).engine.clone());
                     this.start(SettingsStore::settings(cx).clone(), window, cx);
                     cx.notify();
@@ -238,7 +239,8 @@ impl AppRoot {
                 ws.update(cx, |ws, cx| {
                     ws.watch_settings(runner, cx);
                     ws.watch_restart(cx);
-                    if let Some(page) = back_to {
+                    if let Some((page, office)) = back_to {
+                        ws.office.update(cx, |page, _| page.restore(office));
                         ws.open_page(page, cx);
                         ws.history = Default::default();
                     }
@@ -513,6 +515,7 @@ mod tests {
         let (store, loaded) = SettingsStore::open(file.clone());
         cx.update(|cx| {
             gpui_kit::init(cx);
+            views::office::bind_keys(cx);
             cx.set_global(store);
         });
         let handle = te._rt.handle().clone();
@@ -541,6 +544,7 @@ mod tests {
         }
         assert!(waits(&first));
 
+        first.create_project(ProjectConfig::new("North", "North", Track::Fixed)).unwrap();
         // The office is the last page of each restart.
         workspace(cx).update(cx, |ws, cx| {
             ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx);
@@ -553,8 +557,21 @@ mod tests {
                 (office.shown_project().map(str::to_string), office.error().map(str::to_string))
             })
         };
-        let acme = (Some("acme-crm".to_string()), None);
-        assert_eq!(office(cx), acme);
+        assert_eq!(office(cx), (Some("acme-crm".to_string()), None));
+        // The project, the camera and the list of the office come over each restart.
+        let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
+        page.update(cx, |_, cx| cx.emit(views::office::OfficeEvent::SelectProject("north".into())));
+        cx.run_until_parked();
+        let fit = page.read_with(cx, |o, _| o.camera());
+        cx.simulate_keystrokes("= = l");
+        let look = |cx: &mut gpui_kit::VisualTestContext| {
+            let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
+            page.read_with(cx, |o, _| (o.mode(), o.camera()))
+        };
+        let before = look(cx);
+        assert_eq!(before.0, views::office::Mode::List);
+        assert_ne!(before.1, fit);
+        let north = (Some("north".to_string()), None);
         // A change in the app needs no notice.
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("agents-2")))).unwrap();
         let ws = workspace(cx);
@@ -562,7 +579,7 @@ mod tests {
             assert_eq!(ws.notice, None);
             assert!(waits(&ws.engine) && !Arc::ptr_eq(&ws.engine, &first));
         });
-        assert_eq!(office(cx), acme);
+        assert_eq!((office(cx), look(cx)), (north, before));
         // A change by hand comes in with the next change in the app.
         std::fs::write(&file, text.replace("agents\"", "agents-3\"")).unwrap();
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.max_parallel = 2)).unwrap();
