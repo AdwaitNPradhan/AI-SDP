@@ -126,7 +126,7 @@ The line at the top shows what is still missing. To lock Discuss, you need all 3
 - The last score run did not fail.
 - Each feature has its research.
 
-No agent can work at this moment. Click "Lock", then click "Lock" again.
+Wait until no agent works in this stage. Click "Lock", then click "Lock" again.
 A locked stage does not change. You cannot send messages in it.
 
 ### Pass
