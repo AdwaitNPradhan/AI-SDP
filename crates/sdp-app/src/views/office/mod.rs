@@ -34,7 +34,7 @@ pub enum OfficeEvent {
     SelectProject(String),
 }
 
-actions!(office, [ZoomIn, ZoomOut, Fit]);
+actions!(office, [ZoomIn, ZoomOut, Fit, FocusNext, FocusPrev, OpenFocused]);
 
 /// Each office key is bound in the "Office" context only, so a text input keeps its keys.
 pub fn bind_keys(cx: &mut App) {
@@ -42,6 +42,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("=", ZoomIn, Some(CONTEXT)),
         KeyBinding::new("-", ZoomOut, Some(CONTEXT)),
         KeyBinding::new("0", Fit, Some(CONTEXT)),
+        // The component library binds `tab` in its root context. This context is deeper, so it wins in the page.
+        KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrev, Some(CONTEXT)),
+        KeyBinding::new("enter", OpenFocused, Some(CONTEXT)),
     ]);
 }
 
@@ -75,6 +79,8 @@ pub struct OfficePage {
     fit_pending: bool,
     /// The id of the person under the pointer.
     hover: Option<String>,
+    /// The id of the person with the keyboard focus.
+    focused: Option<String>,
     drag: Option<Drag>,
     /// Gives the text of a time for the card.
     clock_text: fn(i64) -> String,
@@ -101,6 +107,7 @@ impl OfficePage {
             view: Bounds::default(),
             fit_pending: true,
             hover: None,
+            focused: None,
             drag: None,
             clock_text: card::utc_clock,
             builds: 0,
@@ -118,6 +125,9 @@ impl OfficePage {
         // The people of the first scene are in their places. Later people come in through the door.
         let still = self.input.is_none() || cx.reduce_motion();
         self.walkers.update(&self.scene.people, still);
+        if self.focused.as_ref().is_some_and(|id| !self.people().iter().any(|p| p.id == *id)) {
+            self.focused = None;
+        }
         self.builds += 1;
         self.input = Some(input);
         cx.notify();
@@ -161,10 +171,7 @@ impl OfficePage {
     /// The person under a window point. When 2 people overlap, it is the one in front.
     fn person_at(&self, at: Point<Pixels>) -> Option<&Person> {
         let at = self.camera.to_map(self.view_point(at));
-        let body = |w: &&walk::Walker| {
-            let (x, y) = (w.at.0 - map::PERSON_W / 2.0, w.at.1 - map::PERSON_H);
-            map::Rect { x, y, w: map::PERSON_W, h: map::PERSON_H }.contains(at)
-        };
+        let body = |w: &&walk::Walker| w.body().contains(at);
         self.walkers.all().filter(body).max_by(|a, b| a.at.1.total_cmp(&b.at.1)).map(|w| &w.person)
     }
 
@@ -245,12 +252,61 @@ impl OfficePage {
         cx.notify();
     }
 
-    /// The card of the person under the pointer.
+    /// The people that the focus keys go through, in scene order.
+    fn people(&self) -> &[Person] {
+        &self.scene.people
+    }
+
+    /// The person with the ring and the card: under the pointer, or else with the keyboard focus.
+    fn marked(&self) -> Option<&str> {
+        self.hover.as_deref().or(self.focused.as_deref())
+    }
+
+    /// Moves the focus to the next or the last person. The ring goes around.
+    fn step_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let people = self.people();
+        let n = people.len();
+        if n == 0 {
+            return;
+        }
+        let at = self.focused.as_ref().and_then(|id| people.iter().position(|p| p.id == *id));
+        let next = match (at, forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        self.set_focus(people[next].id.clone(), cx);
+    }
+
+    /// Puts the focus on a person and moves the camera when the person is outside the view.
+    fn set_focus(&mut self, id: String, cx: &mut Context<Self>) {
+        // The keys now say who has the ring, not a pointer that rests on the map.
+        self.hover = None;
+        if let Some(w) = self.walkers.get(&id) {
+            // With space for the speech bubble and the name tag.
+            let b = w.body();
+            let block = map::Rect { x: b.x - b.w / 2.0, y: b.y - 24.0, w: b.w * 2.0, h: b.h + 44.0 };
+            self.camera.keep_visible(block, self.view_size());
+        }
+        self.focused = Some(id);
+        cx.notify();
+    }
+
+    fn open_focused(&mut self, cx: &mut Context<Self>) {
+        let open = self.focused.as_ref().and_then(|id| self.people().iter().find(|p| p.id == *id));
+        if let Some(open) = open.map(|p| p.open.clone()) {
+            cx.emit(OfficeEvent::Open(open));
+        }
+    }
+
+    /// The card of the marked person.
     fn card(&self, t: Tokens) -> Option<AnyElement> {
-        let walker = self.walkers.get(self.hover.as_ref()?)?;
+        let walker = self.walkers.get(self.marked()?)?;
         let text = card::card_text(&walker.person, self.clock_text);
         let (x, y) = walker.at;
-        let at = self.window_point((x + map::PERSON_W * 0.6, y - map::PERSON_H * 0.8));
+        // To the right of the ring.
+        let at = self.window_point((x + map::PERSON_W / 2.0, y - map::PERSON_H * 0.8)) + point(px(22.0), px(0.0));
         let dots = walker.person.dots.iter().map(|d| run_dot(dot_state(*d), t));
         let body = v_flex()
             .max_w(px(320.0))
@@ -291,6 +347,7 @@ impl OfficePage {
             time,
             rooms: self.scene.rooms.clone(),
             people: self.walkers.all().cloned().collect(),
+            marked: self.marked().map(str::to_string),
         }
     }
 
@@ -353,6 +410,9 @@ impl Render for OfficePage {
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom_key(ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom_key(1.0 / ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &Fit, _, cx| this.fit(cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_focus(true, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenFocused, _, cx| this.open_focused(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -533,5 +593,44 @@ mod tests {
         assert!(small < fit.zoom);
         cx.simulate_keystrokes("= =");
         page.read_with(cx, |p, _| assert!(p.camera().zoom > fit.zoom));
+    }
+
+    #[gpui_kit::test]
+    fn tab_and_enter_open_the_same_thing_as_a_click(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        let focused = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.focused.clone());
+        cx.simulate_keystrokes("enter");
+        assert!(events.borrow().is_empty());
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
+        cx.simulate_keystrokes("enter");
+        let run = Open::Run { stage: StageKind::Discuss, chat: "main".into(), run_id: "r3".into() };
+        assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
+        cx.simulate_keystrokes("tab tab shift-tab enter");
+        assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-critic"));
+        assert_eq!(events.borrow()[1], OfficeEvent::Open(Open::Stage(StageKind::Discuss)));
+        // The ring goes around: Shift+Tab from the first person gives the last person.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert_eq!(focused(cx).as_deref(), Some("05-build/run/r20"));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
+        // A person who is no longer in the office loses the focus.
+        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        assert_eq!(focused(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_camera_moves_to_a_focused_person_outside_the_view(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let id = "05-build/run/r20";
+        // Zoom in at the top left corner: the Build room leaves the view.
+        page.update(cx, |p, _| p.camera.zoom_at(camera::ZOOM_MAX, (0.0, 0.0)));
+        page.read_with(cx, |p, cx| assert!(!p.view.contains(&p.person_point(id, cx).unwrap())));
+        cx.simulate_keystrokes("shift-tab");
+        page.read_with(cx, |p, cx| {
+            assert_eq!(p.focused.as_deref(), Some(id));
+            assert_eq!(p.marked(), Some(id));
+            assert!(p.view.contains(&p.person_point(id, cx).unwrap()));
+        });
     }
 }

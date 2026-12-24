@@ -51,6 +51,16 @@ impl Camera {
         self.y = (self.y - dy / self.zoom).clamp(-half_h, map::H - half_h);
     }
 
+    /// Moves the view by the least distance that shows a whole block with a free border.
+    pub fn keep_visible(&mut self, r: map::Rect, (w, h): (f32, f32)) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let pad = MARGIN / self.zoom;
+        self.x = self.x.min(r.x - pad).max(r.x + r.w + pad - w / self.zoom);
+        self.y = self.y.min(r.y - pad).max(r.y + r.h + pad - h / self.zoom);
+    }
+
     /// The font size for a text that is `base` pixels at 100%: the nearest step.
     pub fn font_px(&self, base: f32) -> f32 {
         let want = base * self.zoom;
@@ -138,5 +148,26 @@ mod tests {
         for b in [block(40.0, 200.0), block(410.0, 200.0), block(200.0, 40.0), block(200.0, 410.0)] {
             assert!(!cam.shows(b, (300.0, 300.0)), "{b:?}");
         }
+    }
+
+    #[test]
+    fn keep_visible_moves_the_least_distance_and_leaves_a_visible_block_alone() {
+        let view = (400.0, 300.0);
+        let mut cam = Camera { zoom: 2.0, x: 100.0, y: 100.0 };
+        let block = |x, y| map::Rect { x, y, w: 20.0, h: 30.0 };
+        let before = cam;
+        cam.keep_visible(block(150.0, 150.0), view);
+        assert_eq!(cam, before);
+        for b in [block(20.0, 160.0), block(600.0, 20.0), block(150.0, 700.0)] {
+            cam.keep_visible(b, view);
+            let (x0, y0) = cam.to_view((b.x, b.y));
+            let (x1, y1) = cam.to_view((b.x + b.w, b.y + b.h));
+            assert!(x0 >= MARGIN - 0.1 && y0 >= MARGIN - 0.1, "{b:?}");
+            assert!(x1 <= view.0 - MARGIN + 0.1 && y1 <= view.1 - MARGIN + 0.1, "{b:?}");
+        }
+        // Before the first layout the view has no size: nothing moves.
+        let before = cam;
+        cam.keep_visible(block(900.0, 900.0), (0.0, 0.0));
+        assert_eq!(cam, before);
     }
 }

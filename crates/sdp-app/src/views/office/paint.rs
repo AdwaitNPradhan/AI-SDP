@@ -27,6 +27,8 @@ pub struct Frame {
     pub time: f32,
     pub rooms: Vec<RoomView>,
     pub people: Vec<Walker>,
+    /// The id of the person with the ring: under the pointer, or with the keyboard focus.
+    pub marked: Option<String>,
 }
 
 /// Draws the map in `bounds`. Returns the number of shapes: pictures, quads, paths and text lines.
@@ -139,6 +141,9 @@ impl Painter<'_> {
             // The lights are off in a room that waits for the stages before it.
             self.quad(block, px(0.0), t.bg.opacity(0.5), 0.0, t.bg);
         }
+        if let Some(w) = people.iter().find(|w| Some(&w.person.id) == frame.marked.as_ref()) {
+            self.ring(w);
+        }
         self.queue_tag(room, &people);
         for w in &people {
             self.tag(&w.person, w);
@@ -156,8 +161,8 @@ impl Painter<'_> {
 
     fn person(&mut self, w: &Walker, room: Bounds<Pixels>, index: usize) {
         let frame = self.frame;
-        let (x, y) = (w.at.0 - map::PERSON_W / 2.0, w.at.1 - map::PERSON_H);
-        let cell = Rect { x, y, w: map::PERSON_W, h: map::PERSON_H };
+        let cell = w.body();
+        let (x, y) = (cell.x, cell.y);
         let (column, row) = (art::column(w, frame.time), art::row(w.person.hue));
         let sheet = Rect {
             x: x - column as f32 * map::PERSON_W,
@@ -173,6 +178,16 @@ impl Painter<'_> {
         }
     }
 
+    /// The ring of the marked person. The accent line has a line in the card colour on each side,
+    /// so it shows on each floor, by day and by night.
+    fn ring(&mut self, w: &Walker) {
+        let t = self.frame.tokens;
+        let b = self.area(w.body()).dilate(px(6.0));
+        let clear = t.card.opacity(0.0);
+        self.quad(b.dilate(px(2.0)), px(10.0), clear, 7.0, t.card);
+        self.quad(b, px(8.0), clear, 3.0, t.accent);
+    }
+
     /// The name under a person, with a dot for its state.
     fn tag(&mut self, p: &Person, w: &Walker) {
         let t = self.frame.tokens;
@@ -180,11 +195,24 @@ impl Painter<'_> {
             return;
         }
         let idle = p.state == PersonState::Idle;
-        let name = self.line(short(&p.name, TAG_MAX), if idle { t.mute } else { t.ink }, false);
+        let marked = self.frame.marked.as_ref() == Some(&p.id);
+        let ink = if marked {
+            t.on_accent
+        } else if idle {
+            t.mute
+        } else {
+            t.ink
+        };
+        let name = self.line(short(&p.name, TAG_MAX), ink, false);
         // A person at the front line has no space below, so the tag covers the feet.
         let r = map::room(p.stage);
         let height = f32::from(self.line_height()) / self.frame.camera.zoom;
         let y = (w.at.1 + 2.0).min(r.y + r.h - height - 1.0);
+        if marked {
+            // The name tag of the marked person has the accent colour, as the ring.
+            self.label(&name, self.at(w.at.0, y), t.accent, t.accent);
+            return;
+        }
         let line = if p.state == PersonState::Failed { t.danger } else { t.line };
         self.label(&name, self.at(w.at.0, y), t.card.opacity(if idle { 0.78 } else { 0.96 }), line);
     }

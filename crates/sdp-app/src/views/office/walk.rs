@@ -20,6 +20,12 @@ pub struct Walker {
 }
 
 impl Walker {
+    /// The block of the picture of the person, in map pixels.
+    pub fn body(&self) -> map::Rect {
+        let (x, y) = (self.at.0 - map::PERSON_W / 2.0, self.at.1 - map::PERSON_H);
+        map::Rect { x, y, w: map::PERSON_W, h: map::PERSON_H }
+    }
+
     /// The direction of the walk, or `None` when the person is at its spot.
     pub fn heading(&self) -> Option<(f32, f32)> {
         self.path.first().map(|next| (next.0 - self.at.0, next.1 - self.at.1))
