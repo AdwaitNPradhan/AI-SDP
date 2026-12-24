@@ -533,13 +533,26 @@ impl Engine {
             for stage in StageKind::ALL {
                 // The last message to each agent: a second try after a bad reply has none of its own.
                 let mut last_asked = HashMap::new();
+                let mut shown: Vec<(Option<String>, String)> = vec![];
                 for entry in self.studio.read_thread(&project.slug, stage)? {
-                    let ThreadEntry::RunStarted { run_id: id, agent, purpose, asked, .. } = entry else { continue };
-                    if asked.is_some() {
-                        last_asked.insert(agent.clone(), asked);
+                    let (id, agent, purpose, asked) = match entry {
+                        ThreadEntry::Person { to_agent, text, .. } => {
+                            shown.push((to_agent, text));
+                            continue;
+                        }
+                        ThreadEntry::RunStarted { run_id, agent, purpose, asked, .. } => {
+                            (run_id, agent, purpose, asked)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(text) = asked {
+                        last_asked.insert(agent.clone(), text);
                     }
                     if id == run_id {
-                        let asked = last_asked.remove(&agent).flatten();
+                        // The thread is shared, so only text that it shows as a message to this agent counts.
+                        let to_agent = Some(agent.clone());
+                        let is_shown = |a: &String| shown.iter().any(|(to, text)| *to == to_agent && text.contains(a));
+                        let asked = last_asked.remove(&agent).filter(is_shown);
                         return Ok(Some((project.slug, stage, RunToRetry { agent, purpose, asked })));
                     }
                 }

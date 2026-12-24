@@ -37,6 +37,13 @@ pub struct ThreadView {
     _subs: Vec<Subscription>,
 }
 
+pub enum ThreadEvent {
+    /// The person wants an ended run to start again.
+    Retry(String),
+}
+
+impl EventEmitter<ThreadEvent> for ThreadView {}
+
 impl ThreadView {
     pub fn new(engine: Arc<Engine>, cx: &mut Context<Self>) -> ThreadView {
         let cards = cx.new(|_| QuestionCards::new(engine.clone()));
@@ -175,6 +182,39 @@ impl ThreadView {
         }
     }
 
+    /// The state of a run. The run card, the circles and their hover text all read it here.
+    pub fn status_of(&self, run: &RunView) -> CardStatus {
+        match run.state {
+            RunState::Ended(s) => CardStatus::from_ended(s, &run.text),
+            RunState::Running => self.live.get(&run.run_id).map(|l| l.status.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn runs(&self) -> impl DoubleEndedIterator<Item = &RunView> {
+        self.items.iter().filter_map(|i| match i {
+            ThreadItem::Run(r) => Some(r),
+            _ => None,
+        })
+    }
+
+    /// No later run did the same work.
+    fn is_latest(&self, run: &RunView) -> bool {
+        let same = |r: &&RunView| r.agent == run.agent && r.purpose == run.purpose;
+        self.runs().rev().find(same).is_some_and(|r| r.run_id == run.run_id)
+    }
+
+    /// A failed or interrupted run, when no later run did the same work.
+    pub fn can_retry(&self, run: &RunView) -> bool {
+        matches!(run.state, RunState::Ended(RunStatus::Failed | RunStatus::Interrupted)) && self.is_latest(run)
+    }
+
+    /// The latest run of each research.
+    pub fn research_runs(&self) -> impl Iterator<Item = &RunView> {
+        let research =
+            |r: &&RunView| matches!(r.purpose, RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. });
+        self.runs().filter(research).filter(|r| self.is_latest(r))
+    }
+
     /// Runs of this stage that have started and not ended.
     pub fn live_count(&self) -> usize {
         self.items.iter().filter(|i| matches!(i, ThreadItem::Run(r) if r.state == RunState::Running)).count()
@@ -280,10 +320,7 @@ impl ThreadView {
         t: Tokens,
     ) -> Div {
         let live = self.live.get(&run.run_id).cloned().unwrap_or_default();
-        let status = match &run.state {
-            RunState::Ended(s) => CardStatus::from_ended(*s, &run.text),
-            RunState::Running => live.status.clone(),
-        };
+        let status = self.status_of(run);
         let status_color = match status {
             CardStatus::Done => t.accent,
             CardStatus::Failed(_) | CardStatus::Interrupted => t.danger,
@@ -306,6 +343,14 @@ impl ThreadView {
                         .label("Cancel")
                         .on_click(move |_, _, _| engine.cancel_run(&id)),
                 )
+            })
+            .when(self.can_retry(run), |h| {
+                let (me, id) = (me.clone(), run_id.clone());
+                h.child(Button::new(SharedString::from(format!("retry-{run_id}"))).xsmall().label("Retry").on_click(
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |_, cx| cx.emit(ThreadEvent::Retry(id.clone())));
+                    },
+                ))
             });
 
         // Level, model, time, tokens and cost of the run, as far as they are known.

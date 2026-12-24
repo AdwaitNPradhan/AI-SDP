@@ -145,3 +145,22 @@ fn seed_review(stage: &std::path::Path) -> String {
     let (before, last) = (&more[..], &entries[..]);
     before.iter().chain(last).map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()
 }
+
+/// 1 running and 2 waiting research runs. They are on screen only, not in the studio files.
+pub fn show_live_runs(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    use sdp_agents::{AgentEvent, EngineUpdate};
+    let Some((project, stage)) = ws.selected.clone() else { return };
+    let mut updates = vec![];
+    for (id, feature) in [("live-1", "Reports"), ("live-2", "Search"), ("live-3", "Payments")] {
+        let purpose = RunPurpose::Research { feature: feature.into() };
+        let entry = ThreadEntry::run_started(Utc::now(), id, "product-trend-researcher", purpose);
+        updates.push(EngineUpdate::Thread { project: project.clone(), stage, entry });
+    }
+    let event = AgentEvent::Spawned { pid: 0 };
+    updates.push(EngineUpdate::Run { project, stage, run_id: "live-1".into(), event });
+    ws.apply_updates(updates, cx);
+    ws.toggle_right_panel(cx);
+}

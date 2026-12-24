@@ -16,7 +16,7 @@ use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
-use super::thread::ThreadView;
+use super::thread::{ThreadEvent, ThreadView};
 use crate::state::header_actions;
 use crate::theme::Tokens;
 
@@ -61,6 +61,7 @@ pub struct Workspace {
     pub steps: Vec<Step>,
     /// Where the open project stands; read while the sheet is open.
     pub summary: Option<Summary>,
+    pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -80,6 +81,10 @@ impl Workspace {
                 this.notice = Some(text.clone());
                 cx.notify();
             }
+        });
+        let thread_sub = cx.subscribe(&thread, |this, _, ev: &ThreadEvent, cx| {
+            let ThreadEvent::Retry(run_id) = ev;
+            this.retry_run(run_id, cx);
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -103,7 +108,8 @@ impl Workspace {
             steps: vec![],
             summary: None,
             focus,
-            _subs: vec![sub, cards_sub],
+            me: cx.weak_entity(),
+            _subs: vec![sub, cards_sub, thread_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -177,9 +183,7 @@ impl Workspace {
                     self.notice = Some(format!("The new score did not start: {e}"));
                 }
             }
-            StepAction::RetryRun(run_id) => {
-                self.thread.update(cx, |th, cx| th.scroll_to_run(&run_id, cx));
-            }
+            StepAction::RetryRun(run_id) => self.retry_run(&run_id, cx),
             StepAction::Lock(stage) => {
                 self.go_to(&slug, stage, cx);
                 self.confirm = Some(Confirm::Lock);
@@ -190,6 +194,13 @@ impl Workspace {
             }
             StepAction::OpenStage(stage) => self.select(slug, stage, cx),
             _ => self.set_summary_open(was_open, cx),
+        }
+        cx.notify();
+    }
+
+    fn retry_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
+        if let Err(e) = self.engine.retry_run(run_id) {
+            self.notice = Some(format!("The run did not start again: {e}"));
         }
         cx.notify();
     }
@@ -570,6 +581,35 @@ mod tests {
         assert_eq!(state.status, StageStatus::Active, "a click alone locks nothing");
         ws.update(cx, |ws, cx| ws.run_step(StepAction::OpenStage(StageKind::FeatureLock), cx));
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::FeatureLock));
+    }
+
+    #[gpui_kit::test]
+    fn retry_is_on_the_last_failed_run_only(cx: &mut TestAppContext) {
+        use sdp_agents::EngineUpdate;
+        use sdp_core::{RunPurpose, RunStatus, ThreadEntry};
+        let (_te, ws, cx) = with_project(cx);
+        let ts = chrono::Utc::now();
+        let research = || RunPurpose::Research { feature: "Login".into() };
+        let send = |cx: &mut gpui_kit::VisualTestContext, entry: ThreadEntry| {
+            let update = EngineUpdate::Thread { project: "acme-crm".into(), stage: StageKind::Discuss, entry };
+            ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        };
+        let offered = |cx: &mut gpui_kit::VisualTestContext| -> Vec<bool> {
+            ws.read_with(cx, |ws, cx| {
+                let th = ws.thread.read(cx);
+                th.runs().map(|r| th.can_retry(r)).collect()
+            })
+        };
+        send(cx, ThreadEntry::run_started(ts, "r1", "researcher", research()));
+        assert_eq!(offered(cx), [false], "a live run");
+        send(cx, ThreadEntry::run_ended(ts, "r1", RunStatus::Failed, "no network", None));
+        assert_eq!(offered(cx), [true]);
+        send(cx, ThreadEntry::run_started(ts, "r2", "researcher", research()));
+        send(cx, ThreadEntry::run_ended(ts, "r2", RunStatus::Interrupted, "closed", None));
+        assert_eq!(offered(cx), [false, true]);
+        // The run is not on disk, so the engine refuses, and the person reads why.
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::RetryRun("r2".into()), cx));
+        ws.read_with(cx, |ws, _| assert!(ws.notice.as_ref().unwrap().contains("did not start again")));
     }
 
     #[gpui_kit::test]

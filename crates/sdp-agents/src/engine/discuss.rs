@@ -141,17 +141,26 @@ pub(super) fn retry_research(
     purpose: RunPurpose,
 ) -> Result<(), EngineError> {
     let review = read_review(engine, project, stage)?;
+    let answered = answered(engine, project, stage)?;
     let message = review.as_ref().and_then(|r| match &purpose {
         RunPurpose::Research { feature } => {
             r.features.iter().find(|f| f.name == *feature).map(|f| research_message(f, &r.summary))
         }
         RunPurpose::QuestionResearch { question_id } => {
-            r.questions.iter().find(|q| q.id == *question_id).and_then(question_message)
+            for_the_web(r, &answered).find(|q| q.id == *question_id).and_then(question_message)
         }
         _ => None,
     });
     let gone = || EngineError::NotAllowed("The latest plan review does not need this research any more.".into());
     start_research(engine, project, stage, purpose, message.ok_or_else(gone)?)
+}
+
+/// The open questions that public sources can answer.
+fn for_the_web<'a>(
+    review: &'a PlanReview,
+    answered: &'a BTreeSet<String>,
+) -> impl Iterator<Item = &'a sdp_core::Question> {
+    review.questions.iter().filter(|q| q.web && !answered.contains(&q.id))
 }
 
 /// Only the question: the plan and the inputs never go to an agent with web access.
@@ -177,7 +186,7 @@ fn start_question_research(
 ) -> Result<(), EngineError> {
     let answered = answered(engine, project, stage)?;
     let mut started = 0;
-    for q in review.questions.iter().filter(|q| q.web && !answered.contains(&q.id)) {
+    for q in for_the_web(review, &answered) {
         if started == QUESTION_RESEARCH_CAP {
             break;
         }

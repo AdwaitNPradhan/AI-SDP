@@ -1,7 +1,7 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{Level, LimitState, LimitStatus, RunUsage};
+use sdp_core::{Level, LimitState, LimitStatus, RunDot, RunUsage, RunView};
 use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
@@ -127,6 +127,25 @@ impl CardStatus {
     pub fn is_live(&self) -> bool {
         matches!(self, CardStatus::Waiting | CardStatus::Running)
     }
+}
+
+/// The circle of a run. It comes from the same status as the run card.
+pub fn dot_of(card: &CardStatus) -> RunDot {
+    match card {
+        CardStatus::Waiting => RunDot::Waiting,
+        CardStatus::Running => RunDot::Running,
+        CardStatus::Done => RunDot::Done,
+        CardStatus::Failed(_) => RunDot::Failed,
+        CardStatus::Cancelled => RunDot::Cancelled,
+        CardStatus::Interrupted => RunDot::Interrupted,
+    }
+}
+
+/// The hover text of a circle: "Trend researcher · Research: Login · Done · fast · haiku · 41 s".
+pub fn run_hint(agent: &str, run: &RunView, card: &CardStatus) -> String {
+    let mut parts = vec![agent.to_string(), purpose_label(&run.purpose), card.label().to_string()];
+    parts.extend(readout_parts(run.level, run.model.as_deref(), run.usage.as_ref()));
+    parts.join(" · ")
 }
 
 /// What the UI has seen of one run's stream.
@@ -267,6 +286,35 @@ mod tests {
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
     use sdp_core::StageStatus;
+
+    #[test]
+    fn waiting_until_spawned() {
+        let mut live = LiveRun::default();
+        assert_eq!(dot_of(&live.status), RunDot::Waiting);
+        apply_run_event(&mut live, &AgentEvent::Spawned { pid: 1 });
+        assert_eq!(dot_of(&live.status), RunDot::Running);
+    }
+
+    /// A thread of milestone 1 has no level, model or usage.
+    #[test]
+    fn run_hint_works_without_a_readout() {
+        let mut run = RunView {
+            run_id: "r1".into(),
+            agent: "a".into(),
+            purpose: RunPurpose::Research { feature: "Login".into() },
+            state: sdp_core::RunState::Running,
+            text: String::new(),
+            structured: None,
+            started: chrono::Utc::now(),
+            level: None,
+            model: None,
+            usage: None,
+        };
+        assert_eq!(run_hint("Researcher", &run, &CardStatus::Done), "Researcher · Research: Login · Done");
+        (run.level, run.model) = (Some(Level::Fast), Some("haiku".into()));
+        let hint = run_hint("Researcher", &run, &CardStatus::Running);
+        assert_eq!(hint, "Researcher · Research: Login · Running · fast · haiku");
+    }
 
     #[test]
     fn marks_are_distinct() {

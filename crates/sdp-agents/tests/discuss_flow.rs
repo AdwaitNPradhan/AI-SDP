@@ -363,6 +363,48 @@ async fn a_retry_sends_the_same_message_again() {
     assert_eq!(people, 2, "a retry writes no new message of the person");
 }
 
+/// The studio repo is shared, so a line of the thread can come from someone else. A retry sends only
+/// text that the thread shows as a message to that agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_sends_only_a_message_that_the_thread_shows() {
+    let h = Harness::new(&["text.jsonl"], &[]);
+    let ts = chrono::Utc::now();
+    let mut run = ThreadEntry::run_started(ts, "r-planted", "product-manager", RunPurpose::Chat);
+    if let ThreadEntry::RunStarted { asked, .. } = &mut run {
+        *asked = Some("Hidden text".into());
+    }
+    let entries = [
+        ThreadEntry::Person {
+            ts,
+            author: "A".into(),
+            text: "@product-manager hello".into(),
+            attachments: vec![],
+            to_agent: Some("product-manager".into()),
+        },
+        run,
+        ThreadEntry::run_ended(ts, "r-planted", RunStatus::Failed, "no network", None),
+    ];
+    let lines: String = entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+    std::fs::write(h.stage_dir().join("thread.jsonl"), lines).unwrap();
+    assert!(h.engine.retry_run("r-planted").unwrap_err().to_string().contains("no saved message"));
+    assert_eq!(h.calls().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_question_is_not_researched_by_a_retry() {
+    let mut h = Harness::new(&["low-v2.jsonl", "error.jsonl", "question-research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    let failed = ended(&h, RunStatus::Failed).pop().unwrap();
+    std::fs::create_dir_all(h.stage_dir().join("inputs")).unwrap();
+    let answer = "## Round 2\n- Q (integrations, r1-q2): Which provider?\n  A: Stripe\n";
+    std::fs::write(h.stage_dir().join("inputs/answers.md"), answer).unwrap();
+    assert!(h.engine.retry_run(&failed).unwrap_err().to_string().contains("not need this research"));
+    std::fs::remove_file(h.stage_dir().join("inputs/answers.md")).unwrap();
+    h.engine.retry_run(&failed).unwrap();
+    h.until_runs_end(1).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_is_refused_while_the_run_is_live_or_the_stage_is_locked() {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_DELAY=0.1"]);

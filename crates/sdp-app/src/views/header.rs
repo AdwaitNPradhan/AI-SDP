@@ -8,9 +8,13 @@ use gpui_kit::*;
 use sdp_core::StageKind;
 
 use super::parts::{gate_line, score_ring};
+use super::right_panel::run_circle;
 use super::workspace::{Confirm, Workspace};
 use crate::state::header_actions;
 use crate::theme::{MONO, Tokens};
+
+/// The right panel shows every run; the header has room for these.
+const MAX_CIRCLES: usize = 8;
 
 pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mut Context<Workspace>) -> Div {
     let mut row = h_flex().flex_none().h(px(64.)).gap_4().px_6().items_center().child(
@@ -30,6 +34,13 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
     } else {
         row = row.child(div().flex_1());
     }
+    let thread = ws.thread.read(cx);
+    let circles: Vec<_> = thread
+        .research_runs()
+        .take(MAX_CIRCLES)
+        .map(|r| run_circle("header", ws, slug, stage, r, &thread.status_of(r), t))
+        .collect();
+    row = row.child(h_flex().flex_none().children(circles));
     row = row.child(
         Button::new("files")
             .small()

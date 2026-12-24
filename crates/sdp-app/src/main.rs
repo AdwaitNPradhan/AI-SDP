@@ -75,10 +75,22 @@ impl AppRoot {
             Ok(engine) => {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
+                let live = engine.clone();
+                // Blocks for up to 3 seconds: a run must not go on after the window is gone.
+                cx.on_app_quit(move |_, _| {
+                    live.cancel_all();
+                    async {}
+                })
+                .detach();
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_PANEL").is_some() {
+                    ws.update(cx, dev_seed::show_live_runs);
+                }
                 // Look checks: SDP_SEED_SUMMARY=1 starts with the Summary open.
                 #[cfg(feature = "dev-seed")]
                 if std::env::var_os("SDP_SEED_SUMMARY").is_some() {
