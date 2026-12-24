@@ -4,10 +4,10 @@ Last update: 2026-12-24 11:15
 
 **The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
 
-| Part | State at 11:54 |
+| Part | State at 11:57 |
 |---|---|
 | Milestone 2 | 12 of 23 tasks are on branch `milestone-2`, formatted and free of lint warnings. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
-| App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
+| App shell | Part 1 (the parts with no page) is mostly built on its branch: tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI when the PATH is short, and the bundle script. A debug `AI-SDP.app` builds and is ad-hoc signed. Not done: the release build, 5 smaller tasks of part 1, and all pages (Home, Settings, Agents, first run), which wait for milestone 2. Not on `main`. The builder paused at 11:57 to leave the allowance to milestone 2. |
 | Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built and reviewed on branch `office-view`: 5 tasks, 49 tests. Phase B (the map page) is planned in 5 tasks; task 1 (camera and colours) is built and reviewed, 9 tests. Nothing shows in the app yet; the first screen comes with task 2 of phase B. The plan for the list, the keys and the real data is in work. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
@@ -200,6 +200,7 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 - **Decide how to use the usage allowance of the account.** With 3 sessions on the strongest model and many parallel subagents, a 5-hour allowance lasted less than 1 hour (04:10 to 05:05). The owner cannot use the account either while it is empty. The governor now limits parallel work, so the allowance lasts longer but the work is slower. The rest (11 tasks and 10 fixes of milestone 2, the app shell, the office view) needs several more allowance windows at this rate. The options are: buy extra usage for the account; let the builders' subagents use a cheaper model; or keep the slow rate. Until the owner decides, the governor keeps the slow rate. The strongest model writes the specs, the plans and the reviews; a mid model types code that a plan already holds in full (decision 24).
 - **Free disk space.** The disk was at 100% at 04:56 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
+- **Check the bundle id of the app: `com.fleapo.ai-sdp`.** The app shell builder chose it; macOS reads it from the debug bundle. A change after the first release makes macOS treat the app as a new app (settings and permissions start again), so change it now if it is wrong. The bundle script needs the tool `jq` on the Mac that builds.
 - Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
 - Check 1 point with the vendor of the CLI: its rules say that a product that starts the CLI needs the vendor's commercial terms. The research note (section 3) has the details. This is a plain reading of a public page, not legal advice.
 - Optional: tell the first session "start a builder for the office view". It then starts a separate builder session, and the governor only directs and reviews.
