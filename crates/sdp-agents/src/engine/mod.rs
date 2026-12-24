@@ -497,29 +497,28 @@ impl Engine {
 
     /// Starts an ended run again: the same purpose, with the same input. A run of the person's
     /// message sends that message again, in the same conversation.
-    pub fn retry_run(self: &Arc<Self>, run_id: &str) -> Result<(), EngineError> {
+    pub fn retry_run(self: &Arc<Self>, project: &str, stage: StageKind, run_id: &str) -> Result<(), EngineError> {
         let _io = lock(&self.io);
-        let not_found = || EngineError::NotAllowed("This run is not in the studio repo.".into());
-        let (project, stage, run) = self.find_run(run_id)?.ok_or_else(not_found)?;
-        if self.studio.read_stage(&project, stage)?.status == StageStatus::Locked {
+        let run = self.find_run(project, stage, run_id)?;
+        if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
             return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to start runs.", stage.label())));
         }
         let from_person = matches!(run.purpose, RunPurpose::Score | RunPurpose::Chat);
-        let busy = from_person && self.agent_busy(&project, stage, &run.agent);
-        if busy || self.purpose_live(&project, stage, &run.purpose) {
+        let busy = from_person && self.agent_busy(project, stage, &run.agent);
+        if busy || self.purpose_live(project, stage, &run.purpose) {
             return Err(EngineError::NotAllowed(format!("{} is still working. Try again after that.", run.agent)));
         }
         match run.purpose {
             RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. } => {
-                discuss::retry_research(self, &project, stage, run.purpose)
+                discuss::retry_research(self, project, stage, run.purpose)
             }
             RunPurpose::Score => {
                 let text = run.asked.unwrap_or_else(|| RESCORE.to_string());
-                self.start_person_run(&project, stage, &run.agent, text, None)
+                self.start_person_run(project, stage, &run.agent, text, None)
             }
             RunPurpose::Chat => {
                 let old = || EngineError::NotAllowed("This run has no saved message. Send the message again.".into());
-                self.start_person_run(&project, stage, &run.agent, run.asked.ok_or_else(old)?, None)
+                self.start_person_run(project, stage, &run.agent, run.asked.ok_or_else(old)?, None)
             }
             RunPurpose::FeatureList | RunPurpose::ChatBrief => {
                 Err(EngineError::NotAllowed("This run cannot start again on its own.".into()))
@@ -527,38 +526,37 @@ impl Engine {
         }
     }
 
-    /// Looks for a run in every thread. A run id is unique in the studio.
-    fn find_run(&self, run_id: &str) -> Result<Option<(String, StageKind, RunToRetry)>, EngineError> {
-        for project in self.studio.list_projects()? {
-            for stage in StageKind::ALL {
-                // The last message to each agent: a second try after a bad reply has none of its own.
-                let mut last_asked = HashMap::new();
-                let mut shown: Vec<(Option<String>, String)> = vec![];
-                for entry in self.studio.read_thread(&project.slug, stage)? {
-                    let (id, agent, purpose, asked) = match entry {
-                        ThreadEntry::Person { to_agent, text, .. } => {
-                            shown.push((to_agent, text));
-                            continue;
-                        }
-                        ThreadEntry::RunStarted { run_id, agent, purpose, asked, .. } => {
-                            (run_id, agent, purpose, asked)
-                        }
-                        _ => continue,
-                    };
-                    if let Some(text) = asked {
-                        last_asked.insert(agent.clone(), text);
-                    }
-                    if id == run_id {
-                        // The thread is shared, so only text that it shows as a message to this agent counts.
-                        let to_agent = Some(agent.clone());
-                        let is_shown = |a: &String| shown.iter().any(|(to, text)| *to == to_agent && text.contains(a));
-                        let asked = last_asked.remove(&agent).filter(is_shown);
-                        return Ok(Some((project.slug, stage, RunToRetry { agent, purpose, asked })));
-                    }
+    /// Reads the start of a run in the threads of 1 stage. An id that stands there twice is refused:
+    /// the thread is shared, and the person must get the run that they see.
+    fn find_run(&self, project: &str, stage: StageKind, run_id: &str) -> Result<RunToRetry, EngineError> {
+        let mut found = vec![];
+        // The last message to each agent: a second try after a bad reply has none of its own.
+        let mut last_asked = HashMap::new();
+        let mut shown: Vec<(Option<String>, String)> = vec![];
+        for entry in self.studio.read_thread(project, stage)? {
+            let (id, agent, purpose, asked) = match entry {
+                ThreadEntry::Person { to_agent, text, .. } => {
+                    shown.push((to_agent, text));
+                    continue;
                 }
+                ThreadEntry::RunStarted { run_id, agent, purpose, asked, .. } => (run_id, agent, purpose, asked),
+                _ => continue,
+            };
+            if let Some(text) = asked {
+                last_asked.insert(agent.clone(), text);
+            }
+            if id == run_id {
+                // Only a message that the thread shows to the person, whole and to this agent, is sent again.
+                let to_agent = Some(agent.clone());
+                let is_shown = |a: &String| shown.iter().any(|(to, text)| *to == to_agent && message_body(text) == a);
+                let asked = last_asked.get(&agent).cloned().filter(|a| !a.trim().is_empty() && is_shown(a));
+                found.push(RunToRetry { agent, purpose, asked });
             }
         }
-        Ok(None)
+        match (found.pop(), found.is_empty()) {
+            (Some(run), true) => Ok(run),
+            _ => Err(EngineError::NotAllowed("This run is not in the thread of this stage.".into())),
+        }
     }
 
     /// The app closes. Stops every live run and waits until each one is recorded as interrupted;
@@ -1195,11 +1193,19 @@ fn lead(cfg: &ProjectConfig, stage: StageKind) -> Result<String, EngineError> {
         .ok_or_else(|| EngineError::UnknownAgent("lead".to_string()))
 }
 
+/// What the agent reads of a message: the text after "@name ".
+fn message_body(text: &str) -> &str {
+    match text.strip_prefix('@') {
+        Some(rest) => rest.split_once(char::is_whitespace).map_or("", |(_, body)| body.trim_start()),
+        None => text,
+    }
+}
+
 /// `@x rest` goes to the one agent whose id is `x` or starts with `x`; anything else goes to the lead.
 fn route(text: &str, agents: &[AgentRef], lead: &str) -> Result<(String, String), EngineError> {
     let Some(rest) = text.strip_prefix('@') else { return Ok((lead.to_string(), text.to_string())) };
-    let (name, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    let body = body.trim_start().to_string();
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    let body = message_body(text).to_string();
     if let Some(a) = agents.iter().find(|a| a.agent == name) {
         return Ok((a.agent.clone(), body));
     }

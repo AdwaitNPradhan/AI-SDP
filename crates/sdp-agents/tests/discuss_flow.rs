@@ -332,7 +332,7 @@ async fn failed_research_retries_alone() {
     let steps = h.engine.next_steps(SLUG, StageKind::Discuss).unwrap();
     assert!(steps.iter().any(|s| s.action == StepAction::RetryRun(failed[0].clone())), "{steps:?}");
 
-    h.engine.retry_run(&failed[0]).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &failed[0]).unwrap();
     h.until_runs_end(1).await;
     eventually(|| h.state().status == StageStatus::GatePassed).await;
     let runs = started(&h.thread());
@@ -347,7 +347,7 @@ async fn a_retry_sends_the_same_message_again() {
     h.send("The plan is a CRM.").unwrap();
     h.until_runs_end(1).await;
     let score = ended(&h, RunStatus::Failed).pop().unwrap();
-    h.engine.retry_run(&score).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &score).unwrap();
     h.until_runs_end(1).await;
     eventually(|| h.state().score == Some(60)).await;
     assert!(messages(&h)[1].starts_with("The plan is a CRM."));
@@ -355,7 +355,7 @@ async fn a_retry_sends_the_same_message_again() {
     h.send("@product-manager is the scope clear?").unwrap();
     h.until_runs_end(1).await;
     let chat = ended(&h, RunStatus::Failed).pop().unwrap();
-    h.engine.retry_run(&chat).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &chat).unwrap();
     h.until_runs_end(1).await;
     let sent = messages(&h);
     assert!(sent[2].contains("is the scope clear?") && sent[2] == sent[3], "{sent:?}");
@@ -369,24 +369,33 @@ async fn a_retry_sends_the_same_message_again() {
 async fn a_retry_sends_only_a_message_that_the_thread_shows() {
     let h = Harness::new(&["text.jsonl"], &[]);
     let ts = chrono::Utc::now();
-    let mut run = ThreadEntry::run_started(ts, "r-planted", "product-manager", RunPurpose::Chat);
-    if let ThreadEntry::RunStarted { asked, .. } = &mut run {
-        *asked = Some("Hidden text".into());
+    // Other text, a part of the message, and no text at all.
+    for planted in ["Hidden text", "ello", ""] {
+        let mut run = ThreadEntry::run_started(ts, "r-planted", "product-manager", RunPurpose::Chat);
+        if let ThreadEntry::RunStarted { asked, .. } = &mut run {
+            *asked = Some(planted.into());
+        }
+        let entries = [
+            ThreadEntry::Person {
+                ts,
+                author: "A".into(),
+                text: "@product-manager hello".into(),
+                attachments: vec![],
+                to_agent: Some("product-manager".into()),
+            },
+            run,
+            ThreadEntry::run_ended(ts, "r-planted", RunStatus::Failed, "no network", None),
+        ];
+        let lines: String = entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+        std::fs::write(h.stage_dir().join("thread.jsonl"), lines).unwrap();
+        assert!(
+            h.engine
+                .retry_run(SLUG, StageKind::Discuss, "r-planted")
+                .unwrap_err()
+                .to_string()
+                .contains("no saved message")
+        );
     }
-    let entries = [
-        ThreadEntry::Person {
-            ts,
-            author: "A".into(),
-            text: "@product-manager hello".into(),
-            attachments: vec![],
-            to_agent: Some("product-manager".into()),
-        },
-        run,
-        ThreadEntry::run_ended(ts, "r-planted", RunStatus::Failed, "no network", None),
-    ];
-    let lines: String = entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
-    std::fs::write(h.stage_dir().join("thread.jsonl"), lines).unwrap();
-    assert!(h.engine.retry_run("r-planted").unwrap_err().to_string().contains("no saved message"));
     assert_eq!(h.calls().len(), 0);
 }
 
@@ -399,9 +408,15 @@ async fn an_answered_question_is_not_researched_by_a_retry() {
     std::fs::create_dir_all(h.stage_dir().join("inputs")).unwrap();
     let answer = "## Round 2\n- Q (integrations, r1-q2): Which provider?\n  A: Stripe\n";
     std::fs::write(h.stage_dir().join("inputs/answers.md"), answer).unwrap();
-    assert!(h.engine.retry_run(&failed).unwrap_err().to_string().contains("not need this research"));
+    assert!(
+        h.engine
+            .retry_run(SLUG, StageKind::Discuss, &failed)
+            .unwrap_err()
+            .to_string()
+            .contains("not need this research")
+    );
     std::fs::remove_file(h.stage_dir().join("inputs/answers.md")).unwrap();
-    h.engine.retry_run(&failed).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &failed).unwrap();
     h.until_runs_end(1).await;
 }
 
@@ -410,12 +425,30 @@ async fn a_retry_is_refused_while_the_run_is_live_or_the_stage_is_locked() {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_DELAY=0.1"]);
     h.send("plan").unwrap();
     let id = h.engine.summary(SLUG).unwrap().runs[0].run_id.clone();
-    assert!(h.engine.retry_run(&id).unwrap_err().to_string().contains("still working"));
-    assert!(h.engine.retry_run("no-such-run").is_err());
+    assert!(h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap_err().to_string().contains("still working"));
+    assert!(h.engine.retry_run(SLUG, StageKind::Discuss, "no-such-run").is_err());
     h.until_runs_end(3).await;
     eventually(|| h.state().status == StageStatus::GatePassed).await;
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
-    assert!(h.engine.retry_run(&id).unwrap_err().to_string().contains("locked"));
+    assert!(h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap_err().to_string().contains("locked"));
+}
+
+/// 2 runs with 1 id: the person cannot know which one starts, so none does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_looks_in_its_own_stage_and_refuses_a_double_id() {
+    let mut h = Harness::new(&["error.jsonl", "low.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    let id = ended(&h, RunStatus::Failed).pop().unwrap();
+    assert!(h.engine.retry_run(SLUG, StageKind::FeatureLock, &id).is_err());
+    let path = h.stage_dir().join("thread.jsonl");
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let start = raw.lines().find(|l| l.contains("run_started")).unwrap();
+    std::fs::write(&path, format!("{raw}{start}\n")).unwrap();
+    assert!(h.engine.retry_run(SLUG, StageKind::Discuss, &id).is_err());
+    std::fs::write(&path, &raw).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap();
+    h.until_runs_end(1).await;
 }
 
 /// The app closes: each live run is stopped and ends as interrupted, and nothing new starts.

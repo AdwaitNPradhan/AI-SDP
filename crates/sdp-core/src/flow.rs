@@ -264,6 +264,8 @@ pub struct StageLine {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     pub stages: Vec<StageLine>,
+    /// The stage that `next` is about.
+    pub active: StageKind,
     /// The running and waiting runs of every stage.
     pub runs: Vec<RunBrief>,
     /// 1 line for each step in `next` that waits on the person, in the same order.
@@ -321,6 +323,7 @@ pub fn summary(input: &FlowInput, active: StageKind, cost_today: f64) -> Summary
     let live = |r: &&RunBrief| matches!(r.state, RunDot::Waiting | RunDot::Running);
     Summary {
         stages,
+        active,
         runs: input.runs.iter().filter(live).cloned().collect(),
         waiting_on_you,
         next,

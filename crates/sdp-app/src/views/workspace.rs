@@ -172,7 +172,7 @@ impl Workspace {
     /// The person clicked a step, in the chips or in the Summary. Lock and Pass still ask first.
     pub fn run_step(&mut self, action: StepAction, cx: &mut Context<Self>) {
         let Some((slug, _)) = self.selected.clone() else { return };
-        let was_open = self.summary.take().is_some();
+        let summary = self.summary.take();
         match action {
             StepAction::AnswerQuestions | StepAction::CheckWebAnswers => {
                 self.go_to(&slug, StageKind::Discuss, cx);
@@ -183,7 +183,13 @@ impl Workspace {
                     self.notice = Some(format!("The new score did not start: {e}"));
                 }
             }
-            StepAction::RetryRun(run_id) => self.retry_run(&run_id, cx),
+            StepAction::RetryRun(run_id) => {
+                // The Summary speaks of the active stage; the chips speak of the shown one.
+                if let Some(s) = summary {
+                    self.go_to(&slug, s.active, cx);
+                }
+                self.retry_run(&run_id, cx);
+            }
             StepAction::Lock(stage) => {
                 self.go_to(&slug, stage, cx);
                 self.confirm = Some(Confirm::Lock);
@@ -193,13 +199,14 @@ impl Workspace {
                 self.confirm = Some(Confirm::Pass);
             }
             StepAction::OpenStage(stage) => self.select(slug, stage, cx),
-            _ => self.set_summary_open(was_open, cx),
+            _ => self.summary = summary,
         }
         cx.notify();
     }
 
     fn retry_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
-        if let Err(e) = self.engine.retry_run(run_id) {
+        let Some((slug, stage)) = &self.selected else { return };
+        if let Err(e) = self.engine.retry_run(slug, *stage, run_id) {
             self.notice = Some(format!("The run did not start again: {e}"));
         }
         cx.notify();
@@ -581,6 +588,10 @@ mod tests {
         assert_eq!(state.status, StageStatus::Active, "a click alone locks nothing");
         ws.update(cx, |ws, cx| ws.run_step(StepAction::OpenStage(StageKind::FeatureLock), cx));
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::FeatureLock));
+        // A retry in the Summary is about the active stage, whatever stage is on screen.
+        ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::RetryRun("r1".into()), cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
     }
 
     #[gpui_kit::test]
