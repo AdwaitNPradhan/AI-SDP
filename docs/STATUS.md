@@ -11,6 +11,8 @@ Last update: 2026-12-24 11:15
 | Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built on branch `office-view`: 4 tasks, 39 tests pass, each task reviewed; the review of the last task runs. Nothing shows in the app yet. The plan for the map page itself is in work. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
+**Usage of the account at 11:46 (read from the app):** the 5-hour allowance was 71% used, 36 minutes after the restart. It resets at 16:10. At that rate every session stops again at about 12:00 and stands still for 4 hours. The weekly allowance was 69% used; it resets at 19:30. Extra usage is off. **The owner can end these stops with 1 action: turn on extra usage for the account** (section 7, first point). Until then the governor spends the allowance in this order: milestone 2, then the office view, then the app shell (decision 26).
+
 The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
 
 ## 1. Where the product stands
@@ -62,6 +64,7 @@ The owner has 1 decision to make before anything else: how to use the allowance 
 | 11:24 | The disk was full a second time and a build failed for it. The governor freed 9 GB (decision 25). |
 | 11:30 | Office view: phase A of the plan is written (4 tasks, the pure rules). The first builder works on it. |
 | 11:41 | Office view: the 4 tasks of phase A are built (39 tests). The review of task 3 found 1 fault (2 runs with the same start time could change places); it is fixed. Look check of milestone 2 in light and dark: it works; 3 small findings went to its builder. |
+| 11:47 | Usage read from the app: 71% of the 5-hour allowance is used (resets 16:10). New rules for the builders (decision 26). The app shell builder pauses after its task in hand. Office view: a clean-up task added 10 tests (49 pass). |
 
 Sessions that work now:
 
@@ -101,6 +104,7 @@ Each line is a decision that the owner can change. The reason is after the dash.
 23. **A plan review can list at most 60 features.** Each feature starts 1 research run, and a plan text could ask for 300.
 24. **For the office view, a mid model types the code that the plan already holds in full, and a strong model reviews each task.** The plan itself (with the complete code and tests) came from the strongest model. Reason: the usage allowance ran out once; typing needs no design judgment; the tests and the reviews catch a typing fault. The builders of milestone 2 and of the app shell keep their own settings.
 25. **The governor deleted 2 build caches to free the disk**: its own (6 GB, 04:57) and the old debug cache of the main checkout (7 GB, 11:25, after the disk was full a second time and no build used it). The release build of the main checkout stays, because a running app uses it. A build makes a cache again when it needs it.
+26. **Builders use a mid model for mechanical tasks, and the app shell builder pauses when the allowance is short.** The first rule was "strongest model for every builder". The usage numbers show that this rule stops all work after about 50 minutes in each 5-hour window. New rule: a mid model writes code when the task brief already holds the complete code or the task is mechanical; the strongest model stays for tasks that need judgment and for the reviews of engine, safety and data code. Each session runs 1 helper at a time and makes fewer turns. When the allowance is short, milestone 2 gets it first, because every other part waits for it. Proof from the office view: 5 tasks built this way, 49 tests pass, and the strong reviewers still found the 1 real fault. The owner can reverse this with 1 word; then the governor goes back to the strongest model everywhere.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
