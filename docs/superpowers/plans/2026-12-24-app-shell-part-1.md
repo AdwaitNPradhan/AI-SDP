@@ -1336,7 +1336,7 @@ git commit -m "feat(app): shell settings with defaults for every new key"
 - Produces:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum CheckId { Git, GitName, ClaudeCli, ClaudeSignIn, StudioFolder, Remote, Agents }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum CheckId { Git, GitIdentity, ClaudeCli, ClaudeSignIn, StudioFolder, Remote, Agents }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum CheckState { Good, Info, Bad }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check { pub id: CheckId, pub state: CheckState, pub text: String, pub blocks_start: bool }
@@ -1362,14 +1362,14 @@ The checks, their commands and their exact texts:
 | Check | Command | Good | Not good |
 |---|---|---|---|
 | `Git` | `git --version` | `git {version}` | Bad, blocks: `Install git.` |
-| `GitName` | `git -C <studio> config user.name` (without `-C <studio>` when no studio is set) | `commits as {name}` | Bad, blocks: ``Set your name: `git config --global user.name "Your Name"` `` |
+| `GitIdentity` | `git -C <studio> config user.name` and `git -C <studio> config user.email` (both without `-C <studio>` when no studio is set or the folder is not there) | `commits as {name}` | Bad, blocks. No name: ``Set your name: `git config --global user.name "Your Name"` `` No email: ``Set your email: `git config --global user.email "you@example.com"` `` Neither: ``Set your name and email: `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"` `` |
 | `ClaudeCli` | `<claude_program> --version` | `Claude CLI {version}` | Bad, blocks: `Install Claude Code, or choose the program.` |
 | `ClaudeSignIn` | `<claude_program> auth status --json` | `signed in` | Bad, does not block: ``Run `claude auth login` in a terminal.`` When the answer cannot be read: Info `The sign-in could not be checked.` When `ClaudeCli` is Bad: Info `Needs the Claude CLI.` |
-| `StudioFolder` | none | `{path}` | No folder set: Bad, blocks: `Choose a folder.` Missing: Bad, blocks: `The folder does not exist.` Not writable: Bad, blocks: `The app cannot write to this folder.` |
+| `StudioFolder` | none | `{path}` | No folder set: Bad, blocks: `Choose a folder.` Missing: Bad, blocks: `The studio folder {path} is not there. Choose it again, or choose another folder.` Not writable: Bad, blocks: `The app cannot write to this folder.` |
 | `Remote` | `sdp_agents::remote_url` | `Remote: {host}` (for a folder path: `Remote: a folder on this Mac`) | Info: `No git remote yet. You can add it later in Settings.` |
 | `Agents` | none | `{all} agents, {yours} yours` | Bad, does not block: the error text |
 
-The write test creates and removes the file `.sdp-write-test` in the studio folder. `SystemRunner` starts the program with a null input, without the `CLAUDECODE` environment variable, and kills it at the timeout. `GitName` blocks, because a commit fails without a name (this is stricter than the table of spec §10.9; see the calls of the spec).
+The write test creates and removes the file `.sdp-write-test` in the studio folder. `SystemRunner` starts the program with a null input, without the `CLAUDECODE` environment variable, and kills it at the timeout. `GitIdentity` blocks, because a commit fails without a name or without an email. A value is missing when the command fails or prints only white space. No check text shows the email. The check never makes a folder: a studio folder that is not there stays a problem until the person chooses a folder.
 
 - [ ] **Step 1: Write the failing tests** in `checks.rs`
 
@@ -1395,13 +1395,14 @@ fn all_good() {
     let fake = Fake::new(&[
         ("git --version", true, "git version 2.54.0\n"),
         (&format!("git -C {s} config user.name"), true, "Test Person\n"),
+        (&format!("git -C {s} config user.email"), true, "person@example.invalid\n"),
         ("claude --version", true, "2.1.357 (Claude Code)\n"),
         ("claude auth status --json", true, r#"{"loggedIn": true, "email": "someone@example.invalid", "orgName": "Org"}"#),
     ]);
     let checks = run_checks(&ChecksInput { claude_program: "claude", studio: Some(d.path()), agents: Ok((225, 3)) }, &fake);
     assert_eq!(texts(&checks), [
         (CheckId::Git, CheckState::Good, "git 2.54.0"),
-        (CheckId::GitName, CheckState::Good, "commits as Test Person"),
+        (CheckId::GitIdentity, CheckState::Good, "commits as Test Person"),
         (CheckId::ClaudeCli, CheckState::Good, "Claude CLI 2.1.357"),
         (CheckId::ClaudeSignIn, CheckState::Good, "signed in"),
         (CheckId::StudioFolder, CheckState::Good, s.as_str()),
@@ -1419,7 +1420,7 @@ fn nothing_installed_and_no_folder() {
     let checks = run_checks(&ChecksInput { claude_program: "claude", studio: None, agents: Err("The agents folder is missing.".into()) }, &Fake::new(&[]));
     assert_eq!(texts(&checks), [
         (CheckId::Git, CheckState::Bad, "Install git."),
-        (CheckId::GitName, CheckState::Bad, "Set your name: `git config --global user.name \"Your Name\"`"),
+        (CheckId::GitIdentity, CheckState::Bad, "Set your name and email: `git config --global user.name \"Your Name\"` and `git config --global user.email \"you@example.com\"`"),
         (CheckId::ClaudeCli, CheckState::Bad, "Install Claude Code, or choose the program."),
         (CheckId::ClaudeSignIn, CheckState::Info, "Needs the Claude CLI."),
         (CheckId::StudioFolder, CheckState::Bad, "Choose a folder."),
@@ -1428,7 +1429,7 @@ fn nothing_installed_and_no_folder() {
     ]);
     assert!(!can_start(&checks));
     assert_eq!(checks.iter().filter(|c| c.blocks_start).map(|c| c.id).collect::<Vec<_>>(),
-        [CheckId::Git, CheckId::GitName, CheckId::ClaudeCli, CheckId::StudioFolder]);
+        [CheckId::Git, CheckId::GitIdentity, CheckId::ClaudeCli, CheckId::StudioFolder]);
 }
 
 #[test]
@@ -1436,9 +1437,10 @@ fn not_signed_in_does_not_block_and_a_strange_answer_is_info() {
     let d = tempfile::tempdir().unwrap();
     let s = d.path().to_string_lossy().to_string();
     let base = [("git --version", true, "git version 2.54.0"), ("claude --version", true, "2.1.357 (Claude Code)")];
-    let name = format!("git -C {s} config user.name");
+    let (name, email) = (format!("git -C {s} config user.name"), format!("git -C {s} config user.email"));
     let mut rows = base.to_vec();
     rows.push((name.as_str(), true, "Test Person"));
+    rows.push((email.as_str(), true, "person@example.invalid"));
     rows.push(("claude auth status --json", false, r#"{"loggedIn": false}"#));
     let input = ChecksInput { claude_program: "claude", studio: Some(d.path()), agents: Ok((225, 0)) };
     let checks = run_checks(&input, &Fake::new(&rows));
@@ -1456,7 +1458,9 @@ fn folder_problems_and_a_remote() {
     let missing = d.path().join("missing");
     let fake = Fake::new(&[]);
     let c = run_checks(&ChecksInput { claude_program: "claude", studio: Some(&missing), agents: Ok((1, 0)) }, &fake);
-    assert_eq!(texts(&c)[4], (CheckId::StudioFolder, CheckState::Bad, "The folder does not exist."));
+    let gone = format!("The studio folder {} is not there. Choose it again, or choose another folder.", missing.display());
+    assert_eq!(texts(&c)[4], (CheckId::StudioFolder, CheckState::Bad, gone.as_str()));
+    assert!(!missing.exists(), "a check never makes the folder");
     // A real repo with a remote.
     let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap().status.success());
     git(&["init", "-q"]);
@@ -1466,6 +1470,24 @@ fn folder_problems_and_a_remote() {
     git(&["remote", "set-url", "origin", "/some/folder.git"]);
     let c = run_checks(&ChecksInput { claude_program: "claude", studio: Some(d.path()), agents: Ok((1, 0)) }, &fake);
     assert_eq!(texts(&c)[5], (CheckId::Remote, CheckState::Good, "Remote: a folder on this Mac"));
+}
+
+#[test]
+fn the_identity_needs_a_name_and_an_email() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().to_string_lossy().to_string();
+    let (name, email) = (format!("git -C {s} config user.name"), format!("git -C {s} config user.email"));
+    let input = ChecksInput { claude_program: "claude", studio: Some(d.path()), agents: Ok((1, 0)) };
+    let only_name = run_checks(&input, &Fake::new(&[(name.as_str(), true, "Test Person\n")]));
+    assert_eq!(texts(&only_name)[1], (CheckId::GitIdentity, CheckState::Bad, "Set your email: `git config --global user.email \"you@example.com\"`"));
+    let only_email = run_checks(&input, &Fake::new(&[(name.as_str(), true, "  \n"), (email.as_str(), true, "person@example.invalid\n")]));
+    assert_eq!(texts(&only_email)[1], (CheckId::GitIdentity, CheckState::Bad, "Set your name: `git config --global user.name \"Your Name\"`"));
+    assert!(only_name[1].blocks_start && only_email[1].blocks_start);
+    // A studio folder that is not there: git runs without `-C`, so the answer is about the person, not the folder.
+    let missing = d.path().join("missing");
+    let gone = ChecksInput { claude_program: "claude", studio: Some(&missing), agents: Ok((1, 0)) };
+    let fake = Fake::new(&[("git config user.name", true, "Test Person\n"), ("git config user.email", true, "person@example.invalid\n")]);
+    assert_eq!(texts(&run_checks(&gone, &fake))[1], (CheckId::GitIdentity, CheckState::Good, "commits as Test Person"));
 }
 
 #[cfg(unix)]
@@ -1506,7 +1528,7 @@ Expected: the build fails, because `checks` does not exist.
 - [ ] **Step 4: Run the tests to see them pass**
 
 Run: `cargo test -p sdp-app checks && cargo clippy -p sdp-app --all-targets -- -D warnings && cargo fmt --check`
-Expected: 6 tests pass, no warnings.
+Expected: 7 tests pass, no warnings.
 
 - [ ] **Step 5: Commit**
 
@@ -1767,7 +1789,7 @@ git commit -m "feat(app): rows, filters, search and used-in for the Agents page"
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShortcutId { Settings, MuteNotifications, Hide, Quit, NewProject, PushToTeam, Home, Agents, CommandPalette, NextStage, PrevStage, RightPanel, KeyboardShortcuts, SendMessage }
+pub enum ShortcutId { Settings, MuteNotifications, Hide, Quit, NewProject, PushToTeam, Home, Office, Agents, CommandPalette, NextStage, PrevStage, RightPanel, KeyboardShortcuts, SendMessage }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ShortcutGroup { General, GoTo, Stage, Chat }
 impl ShortcutGroup { pub const ALL: [ShortcutGroup; 4]; pub fn label(self) -> &'static str; } // "General", "Go to", "Stage", "Chat"
 
@@ -1793,7 +1815,8 @@ The table (the keys are GPUI keystrokes):
 | `Hide` | `cmd-h` | Hide AI-SDP | General |
 | `Quit` | `cmd-q` | Quit AI-SDP | General |
 | `Home` | `cmd-1` | Home | GoTo |
-| `Agents` | `cmd-2` | Agents | GoTo |
+| `Office` | `cmd-2` | Office | GoTo |
+| `Agents` | `cmd-3` | Agents | GoTo |
 | `NextStage` | `cmd-]` | Next stage | Stage |
 | `PrevStage` | `cmd-[` | Previous stage | Stage |
 | `RightPanel` | `cmd-i` | Right panel | Stage |
@@ -1808,10 +1831,11 @@ The table (the keys are GPUI keystrokes):
 fn every_id_once_and_no_key_twice() {
     use std::collections::HashSet;
     let ids: HashSet<ShortcutId> = SHORTCUTS.iter().map(|s| s.id).collect();
-    assert_eq!((ids.len(), SHORTCUTS.len()), (14, 14));
+    assert_eq!((ids.len(), SHORTCUTS.len()), (15, 15));
     let keys: Vec<&str> = SHORTCUTS.iter().filter_map(|s| s.keys).collect();
     assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len(), "a key is used twice");
-    assert_eq!(keys.len(), 13);
+    assert_eq!(keys.len(), 14);
+    assert_eq!((shortcut(ShortcutId::Office).keys, shortcut(ShortcutId::Agents).keys), (Some("cmd-2"), Some("cmd-3")));
     for g in ShortcutGroup::ALL { assert!(SHORTCUTS.iter().any(|s| s.group == g), "{g:?} is empty"); }
     assert_eq!(shortcut(ShortcutId::Settings).keys, Some("cmd-,"));
     assert_eq!(shortcut(ShortcutId::PushToTeam).keys, None);

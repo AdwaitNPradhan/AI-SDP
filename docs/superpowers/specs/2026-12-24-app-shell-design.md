@@ -6,6 +6,8 @@ Visual references (open them in a browser): [docs/design/app-shell-quiet.html](.
 
 Revision 2 (2026-12-24, after the approval): a fresh reviewer read this design as a builder, and the designer studied the owner's reference app, Auto Claude. The results are calls 21 to 31 in §9 and the new §10.16. Changed parts: §5, §10.1, §10.2, §10.5, §10.6, §10.7, §10.9, §10.12 and §10.15. No decision of §7 or §8 changed.
 
+Revision 3 (2026-12-24): the governor sent 4 items: a slot for the Office page, a "Look" section in Settings, 3 faults of the first run that a real run found, and 2 facts about GPUI. They are decisions 11 to 13 in §8 and calls 32 to 36 in §9.
+
 ## 1. Intent
 
 The owner asked for the parts of the app that sit around the stage chats: "home page, settinggs page, and other necessary stuff, with notifications, alerts, agents, finetunings and the app logo".
@@ -69,6 +71,9 @@ All constraints of the M1 spec and the M2 spec stay. These facts are new. They w
 - The engine writes a `RunFailed` event for every run that did not end as done. So a run that the person cancelled, and a run that a quit interrupted, also give this event.
 - 9 bundled agent files have a `tools:` line in the front matter, and 1 has a `services:` line. The app does not read these lines.
 - The research agent of Discuss is a fixed id in the engine (`product-trend-researcher`). No file can change it.
+- `main.rs` gives GPUI no asset source (`with_assets`). So an icon that is loaded by an asset path draws blank, also the icons inside `gpui-component` parts. An SVG from bytes in the binary draws.
+- GPUI has `cx.reduce_motion()` for the macOS "Reduce motion" setting. An element with an id takes a role and a label for a screen reader.
+- A real run of the app with an empty home folder (by the governor) found 3 faults. With no git name or email, a commit fails and the notice bar shows about 12 raw lines of git text. When the saved studio folder is not there, the first-run card shows a raw git error and "No folder chosen". The notice bar has no height limit.
 - `gpui-component` 1.1.0 already has these parts: a settings page (`setting`), a command palette (`command`), a sheet, key labels (`kbd`), tables, switches and a searchable list.
 - GPUI has `App::set_menus` (menu bar), `App::on_reopen`, `App::open_url` and `App::reveal_path`.
 - Claude CLI 2.1.357 has `--effort <low|medium|high|xhigh|max>`, `--max-budget-usd <amount>` (print mode only), `--fallback-model <model>` and `claude auth status --json`. The last one prints JSON with the field `loggedIn` (true or false) and ends with the code 0.
@@ -108,6 +113,9 @@ The owner was away. The owner asked a governor session to decide in the owner's 
 8. **Settings of this Mac, and the badges that the person has seen, live in the app settings folder.** They never go into the studio repo.
 9. **Notifications come only from real events.**
 10. **The work lands in 2 steps if phase 3 is late:** first phases 0 to 2, then phase 3 (§10.15).
+11. **An "Office" page gets a slot now.** Another builder makes the page: a 2D map of the agents. This design gives it a place in the page routing, a sidebar row under Home and the shortcut `⌘2`. Until the view exists, the page shows the text "Office view comes here."
+12. **Settings has a "Look" section.** It holds the theme. The Office view adds its motion setting there.
+13. **This work fixes the 3 faults of the first run** (§5, §10.9): a missing git name or email, a studio folder that is not there, and an error text with no height limit.
 
 ## 9. Calls made by the designer (owner to check)
 
@@ -142,19 +150,25 @@ The owner was away. The owner asked a governor session to decide in the owner's 
 29. **Home has a "Working now" list and a Board view** (§10.2). Both come from the study of the owner's reference app (§10.16).
 30. **The first run never ends in a dead end.** A check that fails has its fix on the same row: "Choose…" for the Claude CLI and for the folder, and "Check again" for all checks.
 31. **On Home, the alerts are rows of "Needs you",** and the alert line does not show there. So Home has 1 list of everything that waits, and the count is the same in the list, on the Home row and on the Dock icon.
+32. **The setup check needs a git name and a git email,** and Start stays off without them. A commit fails without either one. The app shows the 2 commands. It never sets them itself (§4).
+33. **The app never makes a studio folder again without a click.** When the saved folder is not there, the app shows its path and asks for a choice. A new empty folder would hide that the projects are in another place.
+34. **An error text has a height limit:** at most 3 lines, with "Show more". A known git problem gives 1 plain line with its fix, not the text of git.
+35. **No icon may draw blank.** Each icon of this design comes from bytes in the binary or is a GPUI path. Where a `gpui-component` part needs its own icons, the app gives GPUI an asset source for them.
+36. **Rows, cards, switches and buttons have a role and a label for a screen reader,** and each one works with the keyboard. Motion follows the macOS "Reduce motion" setting.
 
 ## 10. Design
 
 ### 10.1 Shell: pages, sidebar, top bar, menu bar, window
 
-The main area shows 1 page at a time. The pages are: Home, a stage (the M1 and M2 view), New project, Agents, Settings, Achievements (M2) and Project settings. The sidebar and the top bar stay.
+The main area shows 1 page at a time. The pages are: Home, Office (a slot for the view of another builder, §8.11), a stage (the M1 and M2 view), New project, Agents, Settings, Achievements (M2) and Project settings. The sidebar and the top bar stay.
 
 ```
 ┌ top bar 48 px ──────────────────────────────────────────────────────────┐
 │ ◔ AI-SDP   Home        · Beta Shop · Feature Lock: ready to lock ·  5h 38% │
 ├ sidebar 248 px ┬─────────────────────────────────────────────────────────┤
-│ Home           │                                                         │
-│ Projects     + │   one page                                              │
+│ Home         4 │                                                         │
+│ Office         │   one page                                              │
+│ Projects     + │                                                         │
 │  Acme CRM      │                                                         │
 │   ● Discuss 72 │                                                         │
 │   ○ Feature …  │                                                         │
@@ -166,9 +180,9 @@ The main area shows 1 page at a time. The pages are: Home, a stage (the M1 and M
 └────────────────┴─────────────────────────────────────────────────────────┘
 ```
 
-- **Sidebar.** A **Home** row is at the top. It shows the count of things that need the person, when the count is not 0. The projects follow, as in M2. The rows **Agents** and **Settings** are at the bottom, above the M2 XP line. The open page has the selected style of the M2 chat row. Archived projects do not show.
+- **Sidebar.** A **Home** row is at the top. It shows the count of things that need the person, when the count is not 0. An **Office** row is under it. The projects follow, as in M2. The rows **Agents** and **Settings** are at the bottom, above the M2 XP line. The open page has the selected style of the M2 chat row. Archived projects do not show.
 - **Top bar.** The mark and "AI-SDP" are at the left, and a click opens Home. Next comes the project name on a stage page, or the page title on other pages. The middle holds the toast line (§10.7). The right side keeps the M2 controls on a stage page. On every page it shows "Muted" when notifications are muted, and the M2 limit readout.
-- **Alert line.** One line under the top bar shows the most important alert, with its action and a close button. "+2 more" opens Home (§10.7). The alert line does not show on Home, because "Needs you" lists every alert there.
+- **Alert line.** One line under the top bar shows the most important alert, with its action and a close button. "+2 more" opens Home (§10.7). The alert line does not show on Home, because "Needs you" lists every alert there. A long text wraps to at most 3 lines, and "Show more" shows the rest (§9.34).
 - **Menu bar** (`App::set_menus`):
 
   | Menu | Items |
@@ -176,13 +190,15 @@ The main area shows 1 page at a time. The pages are: Home, a stage (the M1 and M
   | AI-SDP | About AI-SDP · Settings… `⌘,` · Mute notifications `⌘⇧M` · Hide `⌘H` · Quit `⌘Q` |
   | File | New Project `⌘N` · Push to Team |
   | Edit | Undo · Redo · Cut · Copy · Paste · Select All |
-  | View | Home `⌘1` · Agents `⌘2` · Command Palette `⌘K` · Next Stage `⌘]` · Previous Stage `⌘[` · Right Panel `⌘I` |
+  | View | Home `⌘1` · Office `⌘2` · Agents `⌘3` · Command Palette `⌘K` · Next Stage `⌘]` · Previous Stage `⌘[` · Right Panel `⌘I` |
   | Help | Keyboard Shortcuts `⌘/` |
 
 - **One place for pages.** A new file `crates/sdp-app/src/shell/pages.rs` holds the `Page` type and the 1 function that opens a page. The workspace asks it which view to draw. A new page or a new stage view plugs in there. A stage page keeps its own tabs, for example the Tasks tab of milestone 3.
 - **One shortcuts table.** A new file `crates/sdp-app/src/shell/shortcuts.rs` holds every shortcut once: keys, label, group and action. `bind_keys`, the menus, the shortcuts sheet and the command palette all read it. The 4 shortcuts of milestone 1 move into it. The shortcuts that the M2 spec leaves to its builder (pop-ups, Summary, chapters) go into the same table.
 - **Window.** The app remembers the window size and place. Closing the window hides it (§9.12). `App::on_reopen` shows it again. When runs are live, the app's own Quit (the menu item and `⌘Q`) asks: "3 runs are working. Quit and stop them?" Then the M2 quit handler cancels them. A quit from the Dock or at logout stops the runs with no question (§9.28).
 - **Programs.** At start, before the first check and the first run, the app adds the folders of §9.21 to its PATH. The setting "Claude program" holds a name or a full path. The app looks for a name in the PATH and shows the full path that it found.
+- **Icons.** No icon draws blank (§9.35). The few icons of this design (plus, close, chevron, check, dots) are SVG bytes in the binary or GPUI paths.
+- **Access.** Each row, card, switch and button has a role and a label for a screen reader, and each one can be reached and used with the keyboard. The toast line and the sheets move only when `cx.reduce_motion()` is false.
 
 ### 10.2 Home
 
@@ -258,8 +274,9 @@ The page uses the `setting` part of `gpui-component`: a list of sections at the 
 
 | Section | Setting | Default | Notes |
 |---|---|---|---|
-| **General** | Theme | System | System, Light, Dark. |
-| | Score needed to pass, for new projects | 80 | 1 to 100. The New project form starts with it. |
+| **General** | Score needed to pass, for new projects | 80 | 1 to 100. The New project form starts with it. |
+| **Look** | Theme | System | System, Light, Dark. |
+| | Office motion | Full | Full or Reduced. The Office view adds this row (§8.12). |
 | **Studio** | Studio folder | (set at first run) | Change… and Show in Finder. A change restarts the engine. The app refuses it while runs are live. |
 | | Commits as | (read from git) | Read-only. The app never sets the git name. |
 | | Branch | (read from git) | Read-only. |
@@ -302,6 +319,7 @@ Every new key has a default, so an old `settings.toml` loads. New limits apply t
   | Other | Push failed: {first line of the git error} | Show details |
 
 - The count of commits that are not pushed shows on the Push button: "Push to team (4)".
+- **A commit that fails because git has no name or email** gives 1 alert line: "Git needs your name and email before AI-SDP can save." The action "Copy commands" copies `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`. The alert does not show the text of git (§9.34). Every other commit error shows its first line, with "Show details".
 
 ### 10.5 Agents page
 
@@ -419,7 +437,7 @@ There are 4 ways to tell the person something. Each has 1 job.
 
 **Mute.** "Mute notifications" has 3 choices: for 1 hour, until tomorrow (08:00), and until I turn it on. It is in the AI-SDP menu, in Settings, in the command palette and on `⌘⇧M`. While it is on, the top bar shows "Muted" and a click ends it. A project can be muted from its row menu. Mute stops toast lines and macOS notifications. Alerts, Home and the Dock badge stay, because they do not interrupt.
 
-**Alerts.** The alerts are: push failed (§10.4), the Claude program is missing or not signed in, the studio folder is missing, the subscription limit is reached, and today's budget is passed. An alert has an id, so a new alert of the same id replaces the old one. Alerts live in memory. At start, the checks of §10.9 make them again.
+**Alerts.** The alerts are: push failed (§10.4), git has no name or email (§10.4), the Claude program is missing or not signed in, the studio folder is missing, the subscription limit is reached, and today's budget is passed. An alert has an id, so a new alert of the same id replaces the old one. Alerts live in memory. At start, the checks of §10.9 make them again.
 
 **Dock badge.** The badge shows the count of "Needs you" items plus alerts, and nothing at 0. Settings has a switch for it. It needs 1 small macOS call (`NSApplication.dockTile.badgeLabel`) through `objc2-app-kit`, which is already in `Cargo.lock`. This is the only new platform code of this design. Risk: GPUI does not ask macOS for the badge permission, so macOS can hide the badge. A spike checks this (§10.15). If the badge does not show, it is cut, and the count on the Home row of the sidebar does its job.
 
@@ -472,10 +490,10 @@ Tell me when work waits on me                        Allow notifications
 | Check | Good | Not good |
 |---|---|---|
 | git | "git {version}" | "Install git." Start stays off. |
-| git name | "commits as {name}" | "Set your name: `git config --global user.name "…"`" |
+| git name and email | "commits as {name}" | "Set your name and email: `git config --global user.name "…"` and `git config --global user.email "…"`", or only the command for the missing one. Start stays off. |
 | Claude CLI | "Claude CLI {version}" | "Install Claude Code, or choose the program." with Choose… and Check again. Start stays off. |
 | Claude sign-in | "signed in" | "Run `claude auth login` in a terminal." Start works, and an alert stays until the person signs in. |
-| Studio folder | The folder exists and the app can write to it | The reason, with Choose folder…. Start stays off. |
+| Studio folder | The folder exists and the app can write to it | The reason, with Choose folder…. Start stays off. A saved folder that is not there shows its path: "The studio folder {path} is not there. Choose it again, or choose another folder." The app does not make the folder again (§9.33). |
 | Remote | "Remote: {host}" | "No git remote yet." This is information only. |
 | Agents | "225 agents, 3 yours" | The load error |
 | Notifications | (bundle) "Send a test notification" | "Needs the installed app." |
@@ -487,7 +505,7 @@ A row that fails has its fix on the same row (§9.30). "Check again" runs all ch
 ### 10.10 Other pages
 
 - **Keyboard shortcuts sheet** (`⌘/`). A sheet lists every row of the shortcuts table in groups: General, Go to, Chat, Stage. It uses the `kbd` part.
-- **Command palette** (`⌘K`). It uses the `command` part. The entries are: Home, Agents, Settings and its sections, Achievements; each project (opens its current stage) and each stage of the open project; the actions New project, Summary, Push to team, Mute, Theme and Keyboard shortcuts; and, on a stage page, the M2 `/` commands.
+- **Command palette** (`⌘K`). It uses the `command` part. The entries are: Home, Office, Agents, Settings and its sections, Achievements; each project (opens its current stage) and each stage of the open project; the actions New project, Summary, Push to team, Mute, Theme and Keyboard shortcuts; and, on a stage page, the M2 `/` commands.
 - **About.** The mark, "AI-SDP", the version and the commit; Check setup (§10.9); the folders (settings file, agents, studio) each with Show in Finder; and the licences. The licences are the 2 OFL texts of the bundled fonts, which milestone 2 already ships. A list of crate licences is needed before the app goes outside the organisation (§12).
 - **Project settings.** A page with: Name (the folder name does not change), Client, Score needed to pass, Stack brief, and Archive. A change of the score in a project that has a score warns: "The gate changes. The scores stay." Archive sets `archived = true` in `project.toml`. The app refuses it while runs are live. Home has "Show archived" to bring a project back. The client repo, the base branch and the check commands wait for the milestones that use them.
 
@@ -575,7 +593,7 @@ Each phase ends with a usable app and its own commits. Until milestone 2 is on `
 | Phase | Content | Starts after |
 |---|---|---|
 | **0: icon, bundle and rules** | Logo files, icon set, the `AI-SDP.app` script, and the spikes that need the bundle. Also the rules and data that need no milestone 2 code: tuning, `studio.toml`, the agent catalog, the notification rules, the remote rules, the new settings keys, the setup checks, the program search and the shortcuts table | Now |
-| **1: shell and settings** | Pages and sidebar rows, top bar, menu bar, shortcuts table and sheet, window behaviour; the program search at start; the Settings page without the day budget and the notification rows; the 3 CLI flags and the limits of Settings (§9.25); studio remote and push; toast line and alerts; first-run checks; About | Milestone 2 phase A |
+| **1: shell and settings** | Pages and sidebar rows (with the slot for the Office page), top bar, menu bar, shortcuts table and sheet, window behaviour; the program search at start; the Settings page without the day budget and the notification rows; the 3 CLI flags and the limits of Settings (§9.25); studio remote and push; toast line and alerts; first-run checks; About | Milestone 2 phase A |
 | **2: Home and notifications** | Home with "Working now" and the Board; notes, the burst rule, macOS notifications, mute, Dock badge and their Settings rows; the day budget; project settings and archive; command palette | Phase 1 |
 | **3: agents and tuning** | The Agents page (library, on and off, the person's agents, by stage); the tuning panel, its use in the engine, and the trace | Phase 2 and milestone 2 phase B |
 
@@ -635,5 +653,5 @@ The owner named a reference: Auto Claude, an open-source desktop app that runs c
 - A zoom setting, when the layout sizes follow the text size.
 - A setting that changes the built-in research agent of Discuss.
 - Pages for insights, a roadmap, ideation and a changelog.
-- Screen-reader support. It depends on what GPUI gives, and this design did not check it.
+- A check of every page with VoiceOver by a person who uses a screen reader.
 - Settings for other backends, and tool limits for the build stages when those stages get write tools.
