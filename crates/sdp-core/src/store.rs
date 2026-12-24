@@ -304,7 +304,7 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
 }
 
 /// Temp file in the same folder, then rename: a crash never leaves half a file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().expect("store paths always have a parent");
     fs::create_dir_all(dir)?;
     let name = path.file_name().expect("store paths have a file name").to_string_lossy();

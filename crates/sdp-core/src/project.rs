@@ -74,6 +74,11 @@ const DEFAULT_AGENTS: [(StageKind, &[&str]); 6] = [
     (StageKind::Ship, &["engineering-devops-automator", "testing-reality-checker", "security-senior-secops"]),
 ];
 
+/// The agents of a stage for a new project when studio.toml names none. The first is the lead.
+pub fn default_agents(stage: StageKind) -> &'static [&'static str] {
+    DEFAULT_AGENTS.iter().find(|(s, _)| *s == stage).expect("every stage is listed").1
+}
+
 impl ProjectConfig {
     pub fn new(name: &str, client: &str, track: Track) -> ProjectConfig {
         let agents = DEFAULT_AGENTS

@@ -25,5 +25,6 @@ pub use project::*;
 pub use review::*;
 pub use stage::*;
 pub use store::*;
+pub use studio_config::*;
 pub use thread::*;
 pub use tuning::*;
