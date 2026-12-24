@@ -1277,7 +1277,9 @@ async fn pass_copies_artifacts_and_starts_next() {
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
     assert!(thread.contains("Inputs from Discuss copied: 6 files."), "{thread}");
-    assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
+    // Not the last commit: the run that the pass starts can end and commit at any moment.
+    let log = git(&h.root(), &["log", "--format=%s"]);
+    assert!(log.lines().any(|l| l == "Pass 01-discuss → 02-feature-lock (acme-crm)"), "{log}");
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
 }
 
@@ -1318,8 +1320,9 @@ async fn unlock_needs_a_reason_and_marks_later_stages_stale() {
         .collect();
     assert_eq!(reopened.len(), 1);
     assert_eq!(reopened[0].data, serde_json::json!({ "reason": "Client wants a map", "version": 2 }));
-    assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Reopen 01-discuss v2 (acme-crm)");
-    assert_eq!(git(&h.root(), &["log", "-1", "--format=%b"]).trim(), "Client wants a map");
+    // Not the last commit: the run that the pass starts can end and commit at any moment.
+    let log = git(&h.root(), &["log", "--format=%B"]);
+    assert!(log.contains("Reopen 01-discuss v2 (acme-crm)\n\nClient wants a map"), "{log}");
 
     // Lock again and pass on to the stale stage.
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
