@@ -2027,6 +2027,25 @@ mod tests {
         });
     }
 
+    /// Changes that nobody can save or discard would stop each restart of the engine.
+    #[gpui_kit::test]
+    fn changes_on_a_locked_list_can_be_discarded(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "L", cx));
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let state = sdp_core::StageState { status: StageStatus::Locked, ..Default::default() };
+        studio.write_stage("acme-crm", StageKind::FeatureLock, &state).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        cx.run_until_parked();
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx)));
+        assert!(cx.debug_bounds("save-features").is_none());
+        let discard = cx.debug_bounds("discard-features").expect("a button to discard");
+        cx.simulate_click(discard.center(), Default::default());
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx)));
+    }
+
     /// A lock comes in with a sync. The table takes no text any more, so the person gets it to copy, 1 time.
     #[gpui_kit::test]
     fn a_lock_gives_the_text_of_an_open_cell_back(cx: &mut TestAppContext) {
