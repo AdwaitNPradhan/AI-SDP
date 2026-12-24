@@ -33,6 +33,7 @@ Last update: 2026-12-24 15:05
 | Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
 | **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Map with own pixel art works with demo data; pointer, list, keys and real data are next | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); branch `office-view` |
+| **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Ordered. 1 Back button in the top bar, back to the exact place before, Home when there is no earlier place, no lost drafts. The office view gets it too | App shell, after its merge with milestone 2 and before the Settings page |
 | Productivity numbers and the 3D studio | Not started | Later. The events that they need are recorded since milestone 1. |
 | Signing and notarization | Left to the owner | Needs the owner's Apple Developer ID |
 
@@ -73,6 +74,7 @@ Last update: 2026-12-24 15:05
 | 14:10 | Milestone 2, phases A and B, landed on `main` with 2 fixes from the review. Usage is above the line; the office view pauses after its task in hand. |
 | 14:41 | Usage 49%, the line is 29%. The app shell pauses after its task in hand. |
 | 15:05 | All of milestone 2 landed on `main` after 2 more reviews and their fixes. The app shell starts again. |
+| 15:15 | The owner asked for a way back from every page. The app shell builder has the order. |
 
 Sessions that work now:
 
@@ -121,7 +123,7 @@ All decisions inside milestone 3 are in its spec, under "Calls made by the gover
 ## 4. What comes next
 
 1. Milestone 2 lands on `main`. The governor checks it (format, strict lint, all tests, a run of the app) and pushes.
-2. The app shell lands on `main`. Same checks. Release `.app` built. Push.
+2. The app shell lands on `main`. Same checks. Release `.app` built. Push. The final review of the look and the use has 1 fixed check: from every screen, and from every box on top of it, a person gets back to Home with the mouse only.
 3. Milestone 3 (spec: `docs/superpowers/specs/2026-12-24-milestone-3-design.md`, in work): client repo, task graph, a runner that codes each task in its own git worktree, a review loop with at most 3 rounds, gates for Prototype, Prototype Lock and Build, and a task board.
 4. **Office view** (must-have; spec: `docs/superpowers/specs/2026-12-24-office-view-design.md`): a 2D office map inside the app. Each stage is a room. Each agent is a character that sits, waits or walks when its real run changes state. Pan, zoom, hover, click, keys, and a list view. Own pixel art. Phases: rules (done), map (works with demo data), list and keys, the owner's own character, real data (after milestone 2 lands).
 5. Milestone 4: Ship & Care, change requests, Sync stages, retainer increments, pull requests.
