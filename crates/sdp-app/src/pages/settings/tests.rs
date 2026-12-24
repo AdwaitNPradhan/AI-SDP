@@ -263,15 +263,51 @@ fn a_refused_folder_is_not_saved(cx: &mut TestAppContext) {
         page.update(cx, |p, cx| p.use_folder(folder, Some(other.clone()), cx));
         cx.run_until_parked();
         let why = error(&page, label, cx).expect("a reason");
-        assert!(why.starts_with("macOS does not let AI-SDP use this folder: "), "{why}");
+        assert!(why.starts_with("AI-SDP has no right to use this folder: "), "{why}");
     }
     assert_eq!((saved(&te), restarts.get()), (before, 0));
+    assert!(cx.debug_bounds("open-privacy").is_none());
+    page.update(cx, |p, cx| {
+        p.errors.insert("Studio folder", crate::shell::checks::refused_text(&other, None, true));
+        cx.notify();
+    });
+    cx.run_until_parked();
     click("open-privacy", cx);
     assert!(cx.opened_url().unwrap().ends_with("?Privacy_FilesAndFolders"));
     drop(closed);
     page.update(cx, |p, cx| p.use_folder(Folder::Studio, Some(other.clone()), cx));
     cx.run_until_parked();
     assert_eq!((error(&page, "Studio folder", cx), restarts.get()), (None, 1));
+}
+
+/// Git gives no answer: that is not "None".
+#[gpui_kit::test]
+fn a_studio_that_git_cannot_read_has_no_false_values(cx: &mut TestAppContext) {
+    let (te, _ws, page, cx) = start(SettingsSection::Studio, cx);
+    page.read_with(cx, |p, _| assert!(!p.studio.as_ref().unwrap().unread));
+    let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio"));
+    page.update(cx, |p, cx| p.load(cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.studio.as_ref().unwrap().unread));
+}
+
+/// The second choice comes while the app still reads the first folder. The restart waits for both.
+#[gpui_kit::test]
+fn a_second_folder_does_not_cancel_the_first(cx: &mut TestAppContext) {
+    let (te, ws, page, cx) = start(SettingsSection::Studio, cx);
+    let restarts = watch_restarts(&ws, cx);
+    let (studio, agents) = (te.dir.path().join("studio-2"), te.dir.path().join("agents-2"));
+    for dir in [&studio, &agents] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(agents.join("a.md"), "---\nname: a\ndescription: Test.\n---\nYou are a.\n").unwrap();
+    page.update(cx, |p, cx| {
+        p.use_folder(Folder::Studio, Some(studio.clone()), cx);
+        p.use_folder(Folder::Agents, Some(agents.clone()), cx);
+    });
+    cx.run_until_parked();
+    assert!(saved(&te).contains("studio-2") && saved(&te).contains("agents-2"), "{}", saved(&te));
+    assert_eq!(restarts.get(), 1);
 }
 
 /// A run that waits for the usage limit is not live, but it starts by itself at the reset.

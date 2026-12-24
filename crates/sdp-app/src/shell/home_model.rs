@@ -17,8 +17,10 @@ pub struct HomeModel {
     pub recent: Vec<RecentLine>,
     /// Why the last read failed.
     pub error: Option<String>,
-    /// macOS does not let the app read the studio. The alert says so.
+    /// The app may not read the studio. The alert says so.
     pub refused: bool,
+    /// The privacy rules of macOS refuse it, not the rights of the folder.
+    pub by_macos: bool,
     /// "and 4 more" is open.
     pub all_needs: bool,
     limit: usize,
@@ -39,6 +41,7 @@ impl HomeModel {
             recent: vec![],
             error: None,
             refused: false,
+            by_macos: false,
             all_needs: false,
             limit: RECENT,
             reading: false,
@@ -52,6 +55,11 @@ impl HomeModel {
     /// True when "Show more" can show more lines.
     pub fn has_more_recent(&self) -> bool {
         self.limit < RECENT_MORE && self.recent.len() == self.limit
+    }
+
+    /// No project is on the list because the app cannot read them, not because there is none.
+    pub fn unreadable(&self) -> bool {
+        self.refused || self.data.as_ref().is_some_and(|d| !d.problems.is_empty())
     }
 
     pub fn show_more(&mut self, cx: &mut Context<Self>) {
@@ -87,6 +95,7 @@ impl HomeModel {
     fn take(&mut self, read: Result<(HomeData, Vec<RecentLine>), sdp_agents::EngineError>, cx: &mut Context<Self>) {
         self.reading = false;
         self.refused = read.as_ref().is_err_and(|e| e.refused());
+        self.by_macos = read.as_ref().is_err_and(|e| e.by_macos());
         match read {
             Ok((data, recent)) => {
                 (self.data, self.recent, self.error) = (Some(data), recent, None);

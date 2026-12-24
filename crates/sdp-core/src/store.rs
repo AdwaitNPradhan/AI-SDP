@@ -29,10 +29,20 @@ impl StoreError {
     pub fn refused(&self) -> bool {
         matches!(self, StoreError::Io(e) if e.kind() == ErrorKind::PermissionDenied)
     }
+
+    pub fn by_macos(&self) -> bool {
+        matches!(self, StoreError::Io(e) if by_macos(e))
+    }
+}
+
+/// EPERM: the privacy rules of macOS keep the app out. The rights of the folder give EACCES.
+pub fn by_macos(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(1)
 }
 
 fn io_text(e: &std::io::Error) -> String {
     match e.kind() {
+        ErrorKind::PermissionDenied if !by_macos(e) => "AI-SDP has no right to use this file or folder".to_string(),
         ErrorKind::PermissionDenied => "macOS does not let AI-SDP use this file or folder".to_string(),
         _ => e.to_string(),
     }
@@ -108,8 +118,11 @@ impl Studio {
         self.write_stage(&cfg.slug, StageKind::Discuss, &discuss)
     }
 
+    /// Without the projects that the app may not read: Home names them, and the others stay.
     pub fn list_projects(&self) -> Result<Vec<ProjectConfig>, StoreError> {
-        let mut out = self.each_project()?.into_iter().map(|(_, cfg)| cfg).collect::<Result<Vec<_>, _>>()?;
+        let read = self.each_project()?.into_iter().map(|(_, cfg)| cfg);
+        let mut out =
+            read.filter(|cfg| !cfg.as_ref().is_err_and(StoreError::refused)).collect::<Result<Vec<_>, _>>()?;
         out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
         Ok(out)
     }
@@ -583,9 +596,12 @@ mod tests {
         let no = |r: Result<(), StoreError>, what: &str| {
             let e = r.expect_err(what);
             assert!(e.refused(), "{what}: {e:?}");
-            assert_eq!(e.to_string(), "macOS does not let AI-SDP use this file or folder");
+            assert_eq!(e.to_string(), "AI-SDP has no right to use this file or folder");
         };
         assert!(!refused(dir.path()));
+        let macos = StoreError::from(std::io::Error::from_raw_os_error(1));
+        assert!(macos.refused() && macos.by_macos());
+        assert_eq!(macos.to_string(), "macOS does not let AI-SDP use this file or folder");
         {
             let _closed = Closed::new(dir.path().to_path_buf());
             assert!(refused(dir.path()));
@@ -602,9 +618,12 @@ mod tests {
             assert!(events.is_empty() && closed == [s.project_dir(slug).join("events")]);
         }
         // Only 1 project is refused: it has a name and an error, and the others stay.
+        s.create_project(&ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
         let _closed = Closed::new(s.project_dir(slug));
         let all = s.each_project().unwrap();
-        assert!(matches!(&all[..], [(name, Err(e))] if name == slug && e.refused()), "{all:?}");
+        assert!(matches!(&all[..], [(name, Err(e)), (_, Ok(_))] if name == slug && e.refused()), "{all:?}");
+        let names: Vec<String> = s.list_projects().unwrap().into_iter().map(|p| p.slug).collect();
+        assert_eq!(names, ["beta"]);
         assert!(!refused(&dir.path().join("missing")));
     }
 

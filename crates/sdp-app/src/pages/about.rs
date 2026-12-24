@@ -226,8 +226,11 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
                         .items_start()
                         .child(glyph(sign, sign_color))
                         .child(with_commands(&format!("{:?}", check.id), &check.text, text_color, t))
+                        .when(checks::needs_privacy(&check.text), |d| {
+                            d.child(privacy_button(format!("privacy-{:?}", check.id)))
+                        })
                         .when(refused, |d| {
-                            d.child(privacy_button(format!("privacy-{:?}", check.id))).child(
+                            d.child(
                                 Button::new(SharedString::from(format!("try-again-{:?}", check.id)))
                                     .debug_selector(|| "try-again".to_string())
                                     .xsmall()

@@ -13,7 +13,7 @@ use super::fields::{Control, Field, Folder, Row, SECTIONS, key_text, shown};
 use super::{ADD_REMOTE, SettingsPage, push_label};
 use crate::pages::about::{privacy_button, render_about, with_commands};
 use crate::settings::Settings;
-use crate::shell::checks::{self, CheckState, is_refused};
+use crate::shell::checks::{self, CheckState, needs_privacy};
 use crate::shell::deliver::{Permission, SYSTEM_SETTINGS};
 use crate::shell::notifier::{MuteChoice, mute_text};
 use crate::shell::pages::{Page, SettingsSection};
@@ -21,6 +21,8 @@ use crate::shell::prefs::{OfficeMotion, ThemeChoice};
 use crate::shell::store::SettingsStore;
 use crate::theme::{MONO, Tokens};
 use crate::views::workspace::Workspace;
+
+const UNREAD: &str = "Could not be read";
 
 /// The section on the screen.
 fn section_of(page: &Page) -> SettingsSection {
@@ -167,7 +169,7 @@ impl SettingsPage {
         let control = self.control(row, t, cx);
         let below = self.below(row, t, cx);
         let error = self.errors.get(label).map(|e| {
-            let button = is_refused(e).then(|| h_flex().pt_1().child(privacy_button(format!("privacy-{label}"))));
+            let button = needs_privacy(e).then(|| h_flex().pt_1().child(privacy_button(format!("privacy-{label}"))));
             div().w_full().text_color(t.danger).child(e.clone()).children(button)
         });
         let needs_remote = matches!(row.control, Control::Push) && self.no_remote(cx);
@@ -204,7 +206,9 @@ impl SettingsPage {
         let label = row.label;
         let settings = SettingsStore::settings(cx);
         let mono = |text: String| div().min_w_0().font_family(MONO).text_xs().child(text).into_any_element();
+        let unread = self.studio.as_ref().is_some_and(|s| s.unread);
         let from_git = |value: Option<&Option<String>>, none: &str| {
+            let none = if unread { UNREAD } else { none };
             mono(value.map_or("Checking…".to_string(), |v| v.clone().unwrap_or_else(|| none.to_string())))
         };
         Some(match row.control {
@@ -493,6 +497,7 @@ impl SettingsPage {
             Field::Remote => {
                 let remote = match &self.studio {
                     None => "Checking…".to_string(),
+                    Some(info) if info.unread => UNREAD.to_string(),
                     Some(info) => info.remote.as_ref().map_or("None".to_string(), |host| format!("Now: {host}")),
                 };
                 let status = self.remote_status.clone().map(|s| line(s, t.ink));

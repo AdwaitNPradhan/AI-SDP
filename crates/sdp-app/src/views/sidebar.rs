@@ -83,7 +83,7 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         list = list.child(block);
     }
     if ws.projects.is_empty() {
-        let (name, text) = match ws.folder_refused {
+        let (name, text) = match ws.home.read(cx).unreadable() {
             true => ("projects-refused", "The projects cannot be read."),
             false => ("no-projects", "No projects yet."),
         };

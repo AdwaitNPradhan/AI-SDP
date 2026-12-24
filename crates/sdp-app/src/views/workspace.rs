@@ -109,10 +109,12 @@ pub struct Workspace {
     pub shown_in_full: Option<String>,
     /// The next render takes the focus back to the window, or to the open sheet.
     pub refocus: bool,
-    /// macOS does not let the app read the studio: no list may say "no projects".
+    /// The app may not read the studio, and an alert says it.
     pub folder_refused: bool,
     /// XP, streak and badges; read again after each event that can change them.
     pub progress: Option<Progress>,
+    /// The last read of the progress did not work.
+    pub progress_failed: bool,
     /// Where the person was, for Back.
     pub history: History,
     /// The file in the wide pane, in place of the right panel.
@@ -215,6 +217,7 @@ impl Workspace {
             refocus: false,
             folder_refused: false,
             progress: None,
+            progress_failed: false,
             history: History::default(),
             viewer: None,
             seen_badges: None,
@@ -254,6 +257,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match progress {
                 Ok(progress) => this.set_progress(progress, cx),
                 Err(e) => {
+                    this.progress_failed = true;
                     this.notice = Some(format!("Could not read the achievements: {e}"));
                     cx.notify();
                 }
@@ -274,7 +278,7 @@ impl Workspace {
             }
             self.add_note(note, cx);
         }
-        self.progress = Some(progress);
+        (self.progress, self.progress_failed) = (Some(progress), false);
         cx.notify();
     }
 
@@ -305,11 +309,11 @@ impl Workspace {
         const UNREAD: &str = "This chat cannot be read.";
         let Some((slug, stage)) = self.selected.clone() else { return };
         let mut notice = None;
-        // The alert says it when macOS refuses the folder. Home reads the studio, and finds out.
-        let mut refused = false;
+        // Home reads the studio, and finds out if the whole folder is refused. The alert then says it.
+        let (mut refused, alert) = (false, self.folder_refused);
         let mut failed = |what: &str, e: sdp_agents::EngineError| {
             refused |= e.refused();
-            (!e.refused()).then(|| format!("{what}: {e}"))
+            (!(alert && e.refused())).then(|| format!("{what}: {e}"))
         };
         let chats = self.engine.chats(&slug, stage).map_err(|e| notice = failed("Could not read the chats", e));
         let read = chats.is_ok();
@@ -810,7 +814,7 @@ impl Workspace {
     pub fn reload(&mut self) {
         match self.engine.list_projects() {
             Ok(projects) => self.projects = projects,
-            Err(e) if e.refused() => {} // Home reads the studio too, and the alert says it
+            Err(e) if e.refused() && self.folder_refused => {} // the alert says it
             Err(e) => self.notice = Some(format!("Could not read the studio repo: {e}")),
         }
     }
@@ -823,6 +827,7 @@ impl Workspace {
 
     /// The app can read the studio folder again.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.notice = None; // it said that a read or a send did not work
         self.reload();
         self.refresh_view(true, cx);
         if self.page == Page::Office {
@@ -2561,10 +2566,11 @@ mod tests {
         assert!(refused(cx));
         ws.read_with(cx, |ws, cx| {
             let alert = ws.alerts.first().unwrap();
-            assert!(alert.text.starts_with("macOS does not let AI-SDP use this folder: "), "{}", alert.text);
+            assert!(alert.text.starts_with("AI-SDP has no right to use this folder: "), "{}", alert.text);
             assert_eq!((ws.projects.len(), ws.chat.as_deref()), (1, Some(chat.as_str())));
             assert!(cards.read(cx).unsent(cx).is_some());
         });
+        assert!(cx.debug_bounds("open-privacy").is_none());
         click("alert-action-StudioFolder", cx);
         assert!(refused(cx), "it is still closed");
 
@@ -2600,6 +2606,72 @@ mod tests {
         ws.update(cx, |ws, cx| ws.open_page(Page::Office, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("office-new-project").is_none());
+    }
+
+    /// 1 refused project is not a refused studio: the others stay, and the person hears about it.
+    #[gpui_kit::test]
+    fn one_refused_project_hides_no_other(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        te.engine.create_project(ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio/projects/acme-crm"));
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx);
+            ws.refresh_view(false, cx);
+        });
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            let names: Vec<_> = ws.projects.iter().map(|p| p.config.slug.as_str()).collect();
+            assert_eq!(names, ["beta"]);
+            assert!(ws.notice.as_ref().is_some_and(|n| n.contains("Could not read acme-crm")), "{:?}", ws.notice);
+            assert_eq!(ws.home.read(cx).data.as_ref().unwrap().problems.len(), 1);
+            assert!(ws.alerts.iter().all(|a| a.id != AlertId::StudioFolder));
+        });
+        // It is the only one: still not "no projects".
+        std::fs::remove_dir_all(te.dir.path().join("studio/projects/beta")).unwrap();
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx);
+            ws.open_page(Page::Office, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("projects-refused").is_some() && cx.debug_bounds("office-new-project").is_none());
+    }
+
+    /// "Don't Allow" gives an error that a test cannot make, so the test sets what Home finds.
+    #[gpui_kit::test]
+    fn the_alert_of_macos_opens_system_settings(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| {
+            ws.home.update(cx, |home, cx| {
+                (home.refused, home.by_macos) = (true, true);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        click("open-privacy", cx);
+        assert!(cx.opened_url().unwrap().ends_with("?Privacy_FilesAndFolders"));
+    }
+
+    #[gpui_kit::test]
+    fn achievements_that_cannot_be_read_show_no_numbers(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let _closed = crate::test_util::Closed::new(&te.dir.path().join("studio"));
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("xp-reading").is_some());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("xp-unread").is_some());
+    }
+
+    /// Only a stage folder is refused, so Home has no alert: the notice says it.
+    #[gpui_kit::test]
+    fn a_refused_stage_has_a_notice(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let _closed = crate::test_util::Closed::new(&te.engine.stage_dir("acme-crm", StageKind::Discuss));
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert!(ws.notice.is_some() || !ws.alerts.is_empty()));
     }
 
     #[gpui_kit::test]

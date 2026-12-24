@@ -1,6 +1,6 @@
 //! Problems of the app that the person must fix, and the line that shows the most important one.
 
-use crate::shell::checks::{SystemRunner, refused_text};
+use crate::shell::checks::{SystemRunner, needs_privacy, refused_text};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -36,7 +36,7 @@ pub enum AlertAction {
     ShowFile(PathBuf),
     OpenSettings(SettingsSection),
     CheckAgain,
-    /// macOS refuses the studio folder.
+    /// The app cannot use the studio folder.
     ReadAgain,
     None,
 }
@@ -119,13 +119,13 @@ impl Workspace {
 
     /// After each read of Home: it reads the whole studio, so it knows when macOS refuses the folder, and when not.
     pub fn watch_folder(&mut self, cx: &mut Context<Self>) {
-        let refused = self.home.read(cx).refused;
+        let (refused, by_macos) = (self.home.read(cx).refused, self.home.read(cx).by_macos);
         if refused == self.folder_refused {
             return;
         }
         self.folder_refused = refused;
         if refused {
-            let text = refused_text(self.engine.studio_root(), dirs::home_dir().as_deref());
+            let text = refused_text(self.engine.studio_root(), dirs::home_dir().as_deref(), by_macos);
             let action = AlertAction::ReadAgain;
             return self.alerts.raise(Alert { id: AlertId::StudioFolder, text, action, details: None });
         }
@@ -277,7 +277,7 @@ pub fn alert_buttons(alert: &Alert, cx: &mut Context<Workspace>) -> Vec<Button> 
         AlertAction::ReadAgain => "Try again",
         AlertAction::None => return vec![],
     };
-    let privacy = (action == AlertAction::ReadAgain).then(|| privacy_button("alert-privacy".to_string()));
+    let privacy = needs_privacy(&alert.text).then(|| privacy_button("alert-privacy".to_string()));
     let id = SharedString::from(format!("alert-action-{:?}", alert.id));
     let selector = id.to_string();
     let button = Button::new(id).debug_selector(move || selector).xsmall().label(label);

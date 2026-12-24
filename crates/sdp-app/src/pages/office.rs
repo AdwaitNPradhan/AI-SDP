@@ -14,7 +14,8 @@ pub fn render_office(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> 
     if !ws.projects.is_empty() {
         return div().size_full().child(ws.office.clone()).into_any_element();
     }
-    let text = match ws.folder_refused {
+    let unreadable = ws.home.read(cx).unreadable();
+    let text = match unreadable {
         true => "The projects cannot be read.",
         false => "The office shows the agents of a project.",
     };
@@ -25,7 +26,7 @@ pub fn render_office(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> 
         .justify_center()
         .gap_3()
         .child(div().text_sm().text_color(t.mute).child(text))
-        .when(!ws.folder_refused, |d| {
+        .when(!unreadable, |d| {
             d.child(div().debug_selector(|| "office-new-project".to_string()).child(new_project_button(cx)))
         })
         .into_any_element()
