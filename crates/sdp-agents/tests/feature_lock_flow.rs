@@ -183,3 +183,33 @@ async fn no_second_pass_while_the_list_is_written() {
     }
     assert!(told);
 }
+
+/// A lock is the person's word. A run that waited for the usage limit must not write after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_run_does_not_write_into_a_locked_stage() {
+    let mut h = in_feature_lock(&["feature-list.jsonl", "limit-rejected.jsonl", "feature-list.jsonl"]).await;
+    ready(&h).await;
+    h.engine.rerun_feature_list(SLUG, "").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.live_runs(SLUG, FL) == 0).await;
+    h.engine.rerun_feature_list(SLUG, "").unwrap();
+    assert_eq!(h.calls().len(), 5, "the third run waits");
+    h.engine.lock(SLUG, FL).unwrap();
+    let said = |h: &Harness| format!("{:?}", h.engine.chat_items(SLUG, FL, None).unwrap());
+    eventually(|| said(&h).contains("did not start, because the stage is locked")).await;
+    assert_eq!((h.calls().len(), versions(&h)), (5, vec![1]));
+    assert_eq!(fl_state(&h).status, StageStatus::Locked);
+}
+
+/// An old run must not start again on a list whose plan is open again.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_retry_while_the_plan_is_open_again() {
+    let mut h = in_feature_lock(&["feature-list.jsonl", "error.jsonl"]).await;
+    ready(&h).await;
+    h.engine.rerun_feature_list(SLUG, "").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.live_runs(SLUG, FL) == 0).await;
+    let StepAction::RetryRun(id) = h.engine.next_steps(SLUG, FL).unwrap()[0].action.clone() else { panic!() };
+    h.engine.reopen(SLUG, StageKind::Discuss, "Client wants a map").unwrap();
+    assert!(h.engine.retry_run(SLUG, FL, &id).unwrap_err().to_string().contains("pass it on first"));
+}

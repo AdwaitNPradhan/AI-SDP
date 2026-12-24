@@ -591,6 +591,7 @@ impl Engine {
     }
 
     /// Starts the held runs in order. A run that the limit refuses again sets the limit again.
+    /// A stage that the person locked meanwhile takes no run: its files are fixed.
     fn release_held(self: &Arc<Self>) {
         let _io = lock(&self.io);
         let held: Vec<Held> = {
@@ -599,8 +600,15 @@ impl Engine {
             inner.held.drain(..).collect()
         };
         for h in held {
-            let agent = h.info.agent.clone();
-            if let Err(e) = self.start_run(h.info, h.message, h.policy, h.cwd) {
+            let RunInfo { project, stage, chat, agent, .. } = h.info.clone();
+            let started = self.studio.read_stage(&project, stage).map_err(EngineError::from).and_then(|s| {
+                if s.status == StageStatus::Locked {
+                    let text = format!("The waiting run of {agent} did not start, because the stage is locked.");
+                    return self.note(&project, stage, chat.as_deref(), text);
+                }
+                self.start_run(h.info, h.message, h.policy, h.cwd)
+            });
+            if let Err(e) = started {
                 self.notice(format!("Could not start the waiting run of {agent}: {e}"));
             }
         }
@@ -639,6 +647,7 @@ impl Engine {
                 self.start_brief(project, stage, &self.studio.read_chat_meta(project, stage, chat)?)
             }
             RunPurpose::FeatureList => {
+                self.check_list_open(project)?;
                 feature_lock::start_feature_list(self, project, run.asked.as_deref().unwrap_or_default())
             }
         }

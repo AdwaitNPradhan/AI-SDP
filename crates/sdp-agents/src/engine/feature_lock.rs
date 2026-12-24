@@ -83,6 +83,11 @@ pub(super) fn after_feature_list(
     if status != RunStatus::Done {
         return Ok(()); // The earlier list stands.
     }
+    // `lock` refuses a stage with a live run. This is the second guard: a locked list never changes.
+    if engine.studio.read_stage(&info.project, STAGE)?.status == StageStatus::Locked {
+        let text = "The new feature list was not saved, because the stage is locked.";
+        return engine.note(&info.project, STAGE, None, text.to_string());
+    }
     match parse_list(text, structured) {
         Ok(list) => write_list(engine, &info.project, list).map(|_| ()),
         Err(e) if !info.retry => {
@@ -121,7 +126,7 @@ fn versions(engine: &Engine, project: &str) -> Result<Vec<u32>, EngineError> {
 
 impl Engine {
     /// The list can change only while the stage is open and no agent writes it.
-    fn check_list_open(&self, project: &str) -> Result<(), EngineError> {
+    pub(super) fn check_list_open(&self, project: &str) -> Result<(), EngineError> {
         let refuse = |text: &str| Err(EngineError::NotAllowed(text.to_string()));
         match self.studio.read_stage(project, STAGE)?.status {
             StageStatus::Active | StageStatus::GatePassed => {}
