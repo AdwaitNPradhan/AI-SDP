@@ -74,7 +74,7 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .alert .x{width:26px;height:26px;border-radius:6px;display:grid;place-items:center}
 
 /* home */
-.page{flex:1;min-height:0;overflow:hidden;padding-top:28px}
+.page{flex:1;min-height:0;overflow:hidden;padding-top:28px;position:relative}
 .blk{margin-bottom:34px}
 .hd{font-size:15px;font-weight:600;display:flex;align-items:baseline;gap:8px;height:30px}
 .hd .n{color:var(--mute);font-weight:400;font-size:13px}
@@ -95,11 +95,26 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .dots i.c{box-shadow:0 0 0 3px var(--wash)}
 .day{font-size:12.5px;color:var(--mute);padding:8px 0 2px}
 .ev{display:grid;grid-template-columns:52px 196px 1fr;gap:12px;align-items:center;height:28px;font-size:13.5px}
+.need.al{grid-template-columns:216px 1fr auto;color:var(--warn)}
+.need.al .link{color:inherit;font-size:13px}
+.need.al svg{color:inherit}
+.hd .c{color:var(--mute);font-weight:400;font-size:13px}
+.work{display:grid;grid-template-columns:216px 148px 1fr 40px auto;align-items:center;gap:12px;height:40px;position:relative}
+.work b{font-weight:500}
+.work .t{text-align:right}
+.ring{position:absolute;left:-22px;top:50%;margin-top:-5px;width:10px;height:10px;border-radius:50%;border:2px solid var(--accent)}
+.board{display:grid;grid-template-columns:repeat(6,minmax(168px,1fr));gap:12px;margin:10px 24px 34px}
+.bcol>h3{font-size:12.5px;font-weight:500;color:var(--mute);height:28px;padding:0 2px}
+.bcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px 11px}
+.bcard+.bcard{margin-top:8px}
+.bcard b{display:block;font-weight:600}
+.pthumb{position:absolute;right:4px;top:6px;width:4px;height:740px;border-radius:4px;background:var(--rule)}
 
 /* agents */
 .seg{display:inline-flex;background:var(--soft);border-radius:8px;padding:2px}
 .seg button{height:28px;padding:0 12px;border-radius:6px;font-size:13px;color:var(--mute)}
 .seg button.on{background:var(--card);color:var(--ink);font-weight:500;box-shadow:0 1px 2px rgba(20,22,24,.08)}
+.seg.sm button{height:26px;padding:0 10px;font-size:12.5px}
 .search{height:32px;width:220px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--card);font-size:13px}
 .note{font-size:12.5px;color:var(--mute);padding:0 24px 14px;margin-top:-14px;flex:none}
 .split{flex:1;min-height:0;display:grid;grid-template-columns:360px 1fr;border-top:1px solid var(--line)}
@@ -167,6 +182,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 .chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:13px}
 .chip.lead{background:var(--wash);border-color:transparent}
 .chip small{font-size:11.5px;font-weight:500;color:var(--accent)}
+.chip small.q{color:var(--mute)}
 .chip.add{border-style:dashed;color:var(--mute);background:none}
 .warnbox{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:8px 12px;font-size:13px}
 .ways{display:grid;grid-template-columns:repeat(2,1fr);gap:28px 40px}
@@ -188,6 +204,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 .chk{display:flex;gap:10px;align-items:center;padding:3px 0}
 .chk svg{color:var(--accent)}
 .chk .dash{width:16px;text-align:center;color:var(--mute)}
+.chk .w{color:var(--warn)}
 .center{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:40px 0}
 .tip{background:var(--card);border-radius:10px;box-shadow:var(--shadow);padding:8px 12px;font-size:12.5px;width:max-content;margin-top:8px}
 </style>
@@ -212,7 +229,8 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
   <span class="m s" style="padding:0 6px" title="Usage in the 5-hour window">5h <span class="n">38%</span></span>
 </header>
 <nav class="side" aria-label="Pages, projects and stages">
-  <div class="chat sel">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="chat sel">Home<span class="sp"></span><span class="n m" title="4 things need you">4</span></div>
+  <div class="chat">Office</div>
   <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
   <div class="proj">Acme CRM</div>
   <ul class="stages">
@@ -230,18 +248,26 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
   <div class="s m" style="padding:10px 8px 0">Lv <span class="n">3</span> · <span class="n">420/600</span> XP · <span class="n">4</span>-day streak<br><button class="link">Achievements</button></div>
 </nav>
 <main class="main">
-  <div class="alert" role="alert">The studio repo has no remote.<button class="link">Add remote</button><span class="sp"></span><button class="x" aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></div>
   <div class="page"><div class="col">
     <section class="blk" aria-label="Needs you">
-      <h2 class="hd">Needs you <span class="n">3</span></h2>
+      <h2 class="hd">Needs you <span class="n">4</span></h2>
       <div class="rows">
+        <div class="need al"><b>Studio</b><span>The studio repo has no remote.</span><span class="row" style="gap:14px"><button class="link">Add remote</button><button aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></span></div>
         <div class="need" role="link" tabindex="0"><span><b>Beta Shop</b> <span class="m">· Feature Lock</span></span><span>Ready to lock</span><svg class="i"><use href="#go"/></svg></div>
         <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Answer <span class="n">3</span> questions <span class="m">· about</span> <span class="n gain">+9</span></span><svg class="i"><use href="#go"/></svg></div>
         <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Check <span class="n">1</span> web answer</span><svg class="i"><use href="#go"/></svg></div>
       </div>
     </section>
+    <section class="blk" aria-label="Working now">
+      <h2 class="hd">Working now <span class="c"><span class="n">2</span> of <span class="n">2</span></span></h2>
+      <div class="rows">
+        <div class="work" role="link" tabindex="0"><i class="ring" role="img" aria-label="Running"></i><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Trend Researcher</span><span class="m">Payments for EU B2B</span><span class="n m t">0:41</span><button class="btn sm" style="margin-right:-12px">Stop</button></div>
+        <div class="work" role="link" tabindex="0"><i class="ring" role="img" aria-label="Running"></i><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Trend Researcher</span><span class="m">Data residency</span><span class="n m t">0:12</span><button class="btn sm" style="margin-right:-12px">Stop</button></div>
+      </div>
+      <p class="s m" style="margin-top:6px"><span class="n">1</span> run waits for a free place.</p>
+    </section>
     <section class="blk" aria-label="Projects">
-      <div class="row"><h2 class="hd">Projects</h2><span class="sp"></span><button class="btn q sm"><svg class="i"><use href="#plus"/></svg>New project</button></div>
+      <div class="row"><h2 class="hd">Projects</h2><span class="sp"></span><span class="seg sm" role="tablist" aria-label="View of the projects"><button class="on" role="tab" aria-selected="true">List</button><button role="tab" aria-selected="false">Board</button></span><button class="btn q sm"><svg class="i"><use href="#plus"/></svg>New project</button></div>
       <div class="rows">
         <div class="prow" role="link" tabindex="0"><b>Beta Shop</b><span class="m s">Beta GmbH</span>
           <span class="dots" role="img" aria-label="Stage 2 of 6"><i class="d"></i><i class="c"></i><i></i><i></i><i></i><i></i></span>
@@ -250,7 +276,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
         <div class="prow" role="link" tabindex="0"><b>Acme CRM</b><span class="m s">Acme Ltd</span>
           <span class="dots" role="img" aria-label="Stage 1 of 6"><i class="c"></i><i></i><i></i><i></i><i></i><i></i></span>
           <span>Discuss · <span class="n">72</span> of <span class="n">80</span></span>
-          <span class="runs" role="img" aria-label="3 runs: 1 running, 2 waiting" title="1 running · 2 waiting"><i class="r"></i><i></i><i></i></span>
+          <span class="runs" role="img" aria-label="3 runs: 2 running, 1 waiting" title="2 running · 1 waiting"><i class="r"></i><i class="r"></i><i></i></span>
           <span class="m s t"><span class="n">2</span> min ago</span><button class="m" aria-label="More for Acme CRM"><svg class="i" style="stroke-width:2.2"><use href="#more"/></svg></button></div>
       </div>
       <button class="link" style="margin-top:6px">Show archived (<span class="n">2</span>)</button>
@@ -259,17 +285,97 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
       <h2 class="hd">Recent</h2>
       <div class="day">Today</div>
       <div class="ev"><span class="n m">10:44</span><span class="m">Beta Shop · Feature Lock</span><span>Gate passed</span></div>
-      <div class="ev"><span class="n m">10:43</span><span class="m">Beta Shop · Feature Lock</span><span>Saved the feature list (version <span class="n">2</span>)</span></div>
       <div class="ev"><span class="n m">10:42</span><span class="m">Acme CRM · Discuss</span><span>Scored <span class="n">72</span> (round <span class="n">2</span>)</span></div>
-      <div class="ev"><span class="n m">10:40</span><span class="m">Acme CRM · Discuss</span><span>Research done: Payments for EU B2B</span></div>
-      <div class="ev"><span class="n m">10:31</span><span class="m">Acme CRM · Discuss</span><span>Sent <span class="n">2</span> answers</span></div>
       <div class="day">Yesterday</div>
       <div class="ev"><span class="n m">17:30</span><span class="m">Beta Shop · Feature Lock</span><span>Saved the feature list (version <span class="n">1</span>)</span></div>
-      <div class="ev"><span class="n m">17:06</span><span class="m">Beta Shop · Feature Lock</span><span>Started Feature Lock</span></div>
-      <div class="ev"><span class="n m">17:05</span><span class="m">Beta Shop · Discuss</span><span>Locked (version <span class="n">1</span>)</span></div>
       <button class="link" style="margin-top:8px">Show more</button>
     </section>
   </div></div>
+</main>
+</div>
+
+<h2 class="sec" style="margin-top:48px">1b · Home, Board view, 1440×900</h2>
+<div class="app" id="home-board">
+<header class="top">
+  <b class="brand"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg>AI-SDP</b><span>Home</span>
+  <button class="toast"><i></i>Beta Shop · Feature Lock — gate passed, ready to lock</button>
+  <span class="sp"></span>
+  <span class="m s" style="padding:0 6px" title="Usage in the 5-hour window">5h <span class="n">38%</span></span>
+</header>
+<nav class="side" aria-label="Pages, projects and stages">
+  <div class="chat sel">Home<span class="sp"></span><span class="n m" title="4 things need you">4</span></div>
+  <div class="chat">Office</div>
+  <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
+  <div class="proj">Acme CRM</div>
+  <ul class="stages">
+    <li class="on"><div class="h">Discuss<span class="sp"></span><span class="n">72</span></div></li>
+    <li><div class="h">Feature Lock</div></li>
+    <li><div class="h">Prototype</div></li>
+    <li><div class="h">Prototype Lock</div></li>
+    <li><div class="h">Build</div></li>
+    <li><div class="h">Ship &amp; Care</div></li>
+  </ul>
+  <div class="proj m" style="font-weight:500;margin-top:12px">Beta Shop</div>
+  <div class="proj m" style="font-weight:500">Gamma Portal</div>
+  <div class="proj m" style="font-weight:500">Delta Pay</div>
+  <div class="proj m" style="font-weight:500">Echo Desk</div>
+  <span class="sp"></span>
+  <div class="chat">Agents</div>
+  <div class="chat">Settings</div>
+  <div class="s m" style="padding:10px 8px 0">Lv <span class="n">3</span> · <span class="n">420/600</span> XP · <span class="n">4</span>-day streak<br><button class="link">Achievements</button></div>
+</nav>
+<main class="main">
+  <div class="page"><i class="pthumb" aria-hidden="true"></i>
+   <div class="col">
+    <section class="blk" aria-label="Needs you">
+      <h2 class="hd">Needs you <span class="n">4</span></h2>
+      <div class="rows">
+        <div class="need al"><b>Studio</b><span>The studio repo has no remote.</span><span class="row" style="gap:14px"><button class="link">Add remote</button><button aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></span></div>
+        <div class="need" role="link" tabindex="0"><span><b>Beta Shop</b> <span class="m">· Feature Lock</span></span><span>Ready to lock</span><svg class="i"><use href="#go"/></svg></div>
+        <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Answer <span class="n">3</span> questions <span class="m">· about</span> <span class="n gain">+9</span></span><svg class="i"><use href="#go"/></svg></div>
+        <div class="need" role="link" tabindex="0"><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Check <span class="n">1</span> web answer</span><svg class="i"><use href="#go"/></svg></div>
+      </div>
+    </section>
+    <section class="blk" aria-label="Working now">
+      <h2 class="hd">Working now <span class="c"><span class="n">2</span> of <span class="n">2</span></span></h2>
+      <div class="rows">
+        <div class="work" role="link" tabindex="0"><i class="ring" role="img" aria-label="Running"></i><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Trend Researcher</span><span class="m">Payments for EU B2B</span><span class="n m t">0:41</span><button class="btn sm" style="margin-right:-12px">Stop</button></div>
+        <div class="work" role="link" tabindex="0"><i class="ring" role="img" aria-label="Running"></i><span><b>Acme CRM</b> <span class="m">· Discuss</span></span><span>Trend Researcher</span><span class="m">Data residency</span><span class="n m t">0:12</span><button class="btn sm" style="margin-right:-12px">Stop</button></div>
+      </div>
+      <p class="s m" style="margin-top:6px"><span class="n">1</span> run waits for a free place.</p>
+    </section>
+   </div>
+   <section aria-label="Projects">
+   <div class="col"><div class="row"><h2 class="hd">Projects</h2><span class="sp"></span><span class="seg sm" role="tablist" aria-label="View of the projects"><button role="tab" aria-selected="false">List</button><button class="on" role="tab" aria-selected="true">Board</button></span><button class="btn q sm"><svg class="i"><use href="#plus"/></svg>New project</button></div>
+   </div>
+   <div class="board">
+  <div class="bcol"><h3>Discuss</h3>
+    <div class="bcard" role="link" tabindex="0"><b>Acme CRM</b><div class="s m">Acme Ltd</div><div class="row" style="margin-top:6px"><span><span class="n">72</span> of <span class="n">80</span></span><span class="sp"></span><span class="runs" role="img" aria-label="3 runs: 2 running, 1 waiting" title="2 running · 1 waiting"><i class="r"></i><i class="r"></i><i></i></span></div><div class="s m"><span class="n">2</span> need you</div></div>
+    <div class="bcard" role="link" tabindex="0"><b>Echo Desk</b><div class="s m">Echo BV</div><div class="row" style="margin-top:6px"><span><span class="n">68</span> of <span class="n">80</span></span></div></div>
+  </div>
+  <div class="bcol"><h3>Feature Lock</h3>
+    <div class="bcard" role="link" tabindex="0"><b>Beta Shop</b><div class="s m">Beta GmbH</div><div class="row" style="margin-top:6px"><span class="ok">ready to lock</span></div><div class="s m"><span class="n">1</span> needs you</div></div>
+  </div>
+  <div class="bcol"><h3>Prototype</h3>
+    <div class="bcard" role="link" tabindex="0"><b>Gamma Portal</b><div class="s m">Gamma AG</div><div class="row" style="margin-top:6px"><span style="color:var(--warn)">out of date</span></div></div>
+  </div>
+  <div class="bcol"><h3>Prototype Lock</h3>
+  </div>
+  <div class="bcol"><h3>Build</h3>
+    <div class="bcard" role="link" tabindex="0"><b>Delta Pay</b><div class="s m">Delta Inc</div><div class="row" style="margin-top:6px"><span><span class="n">3</span> of <span class="n">7</span> tasks</span></div></div>
+  </div>
+  <div class="bcol"><h3>Ship &amp; Care</h3>
+  </div>
+   </div>
+   </section>
+   <div class="col">
+    <section aria-label="Recent">
+      <h2 class="hd">Recent</h2>
+      <div class="day">Today</div>
+      <div class="ev"><span class="n m">10:44</span><span class="m">Beta Shop · Feature Lock</span><span>Gate passed</span></div>
+    </section>
+   </div>
+  </div>
 </main>
 </div>
 
@@ -282,6 +388,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 </header>
 <nav class="side" aria-label="Pages, projects and stages">
   <div class="chat">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="chat">Office</div>
   <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
   <div class="proj">Acme CRM</div>
   <ul class="stages">
@@ -379,6 +486,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 </header>
 <nav class="side" aria-label="Pages, projects and stages">
   <div class="chat">Home<span class="sp"></span><span class="n m" title="3 things need you">3</span></div>
+  <div class="chat">Office</div>
   <div class="row s m" style="height:30px;padding:0 8px;margin-top:10px">Projects<span class="sp"></span><button aria-label="New project"><svg class="i"><use href="#plus"/></svg></button></div>
   <div class="proj">Acme CRM</div>
   <ul class="stages">
@@ -400,6 +508,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
     <nav class="snav" aria-label="Settings sections">
       <input class="search" aria-label="Search settings" placeholder="Search settings">
       <div class="ag">General</div>
+      <div class="ag">Look</div>
       <div class="ag sel">Studio</div>
       <div class="ag">Agents and models</div>
       <div class="ag">Cost and limits</div>
@@ -435,14 +544,14 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 <div class="frame wide"><h3>Agents · By stage</h3><div class="panel">
   <div class="row" style="margin-bottom:8px"><span class="m">Agents for</span><button class="pick" style="width:200px">New projects<svg class="i"><use href="#down"/></svg></button><span class="sp"></span><span class="s m">Saved in <code>studio.toml</code>. A stage keeps at least <span class="n">1</span> agent.</span></div>
   <div class="rows">
-    <div class="strow"><span><span class="n m">01 ·</span> Discuss</span><span class="chs"><button class="chip lead">Master Plan Architect<small>lead</small></button><button class="chip">Trend Researcher</button><button class="chip">Research Synthesist</button><button class="chip">Product Manager</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link">Stage tuning: Balanced</button></div>
+    <div class="strow"><span><span class="n m">01 ·</span> Discuss</span><span class="chs"><button class="chip lead">Master Plan Architect<small>lead</small></button><button class="chip">Trend Researcher<small class="q">built in</small></button><button class="chip">Research Synthesist</button><button class="chip">Product Manager</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link">Stage tuning: Balanced</button></div>
     <div class="strow"><span><span class="n m">02 ·</span> Feature Lock</span><span class="chs"><button class="chip lead">Senior Project Manager<small>lead</small></button><button class="chip">Sprint Prioritizer</button><button class="chip">Software Architect</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
     <div class="strow"><span><span class="n m">03 ·</span> Prototype</span><span class="chs"><button class="chip lead">Rapid Prototyper<small>lead</small></button><button class="chip">UX Architect</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
     <div class="strow"><span><span class="n m">04 ·</span> Prototype Lock</span><span class="chs"><button class="chip lead">UI Finish-Gate Reviewer<small>lead</small></button><button class="chip">Evidence Collector</button><button class="chip">Code Reviewer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
     <div class="strow"><span><span class="n m">05 ·</span> Build</span><span class="chs"><button class="chip lead">Agents Orchestrator<small>lead</small></button><button class="chip">Senior Developer</button><button class="chip">Code Reviewer</button><button class="chip">Test Automation Engineer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
     <div class="strow"><span><span class="n m">06 ·</span> Ship &amp; Care</span><span class="chs"><button class="chip lead">DevOps Automator<small>lead</small></button><button class="chip">Reality Checker</button><button class="chip">Senior SecOps Engineer</button><button class="chip add"><svg class="i"><use href="#plus"/></svg>Add agent</button></span><button class="link m">Tune stage</button></div>
   </div>
-  <p class="s m" style="margin-top:10px">A chip menu has Make lead, Remove and Tune in this stage.</p>
+  <p class="s m" style="margin-top:10px">A chip menu has Make lead, Remove and Tune in this stage. A built-in agent cannot be removed.</p>
 </div></div>
 
 <div class="frame"><h3>Tuning · one agent in one stage</h3><div class="panel">
@@ -472,7 +581,7 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
   </div>
 </div></div>
 
-<div class="frame"><h3>Settings · Notifications</h3><div class="panel">
+<div class="frame" style="grid-row:span 2"><h3>Settings · Notifications</h3><div class="panel">
   <table>
     <thead><tr><th style="width:56%">Tell me when</th><th style="width:22%">In app</th><th>macOS</th></tr></thead>
     <tbody>
@@ -505,15 +614,30 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
   <div class="row" style="margin-top:20px"><span class="sp"></span><button class="btn p">Start</button></div>
 </div></div>
 
+<div class="frame"><h3>First run · a check failed</h3><div class="panel" style="padding:28px">
+  <div class="row" style="gap:10px;margin-bottom:18px"><svg class="mark" style="width:28px;height:28px" aria-hidden="true"><use href="#mark"/></svg><b style="font-size:18px;font-weight:600">Welcome to AI-SDP</b></div>
+  <div class="row"><div><div>Folder for your projects</div><div class="s m">AI-SDP keeps plans and chats there, in git.</div></div><span class="sp"></span><code>~/Studio</code><button class="btn q sm">Choose folder…</button></div>
+  <div style="margin:18px 0">
+    <div class="chk"><svg class="i"><use href="#check"/></svg><span>git <span class="n">2.54</span> · commits as Your Name</span></div>
+    <div class="chk"><svg class="i w"><use href="#x"/></svg><span class="w">Install Claude Code, or choose the program.</span><span class="sp"></span><button class="btn q sm">Choose…</button><button class="btn q sm">Check again</button></div>
+    <div class="chk m"><span class="dash">–</span><span>Needs the Claude CLI.</span></div>
+    <div class="chk"><svg class="i"><use href="#check"/></svg><span><span class="n">225</span> agents, <span class="n">3</span> yours</span></div>
+    <div class="chk m"><span class="dash">–</span><span>No git remote yet. You can add it later in Settings.</span></div>
+  </div>
+  <div class="row"><span>Tell me when work waits on me</span><span class="sp"></span><button class="btn q sm">Allow notifications</button></div>
+  <div class="row" style="margin-top:20px"><span class="sp"></span><button class="btn p" disabled>Start</button></div>
+</div></div>
+
 <div class="frame wide"><h3>The 4 ways to tell you something</h3><div class="panel ways" style="padding:24px 28px">
   <div><h4>Toast line</h4><p class="s m">Something happened in a place that you do not look at. It shows for <span class="n">4</span> seconds, and a click opens the place.</p>
-    <div class="minibar"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><b>AI-SDP</b><span>Home</span><span class="sp"></span><span class="toast"><i></i><span>Acme CRM · Discuss — research done, <span class="n">5</span> of <span class="n">5</span></span></span><span class="sp"></span><span class="m s">5h <span class="n">38%</span></span></div></div>
+    <div class="minibar"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><b>AI-SDP</b><span>Home</span><span class="sp"></span><span class="toast"><i></i><span>Acme CRM · Discuss — <span class="n">5</span> runs are done.</span></span><span class="sp"></span><span class="m s">5h <span class="n">38%</span></span></div></div>
   <div><h4>Alert line</h4><p class="s m">The app has a problem that you must fix. It stays until it is fixed or closed.</p>
-    <div class="alert" style="margin:6px 0 0"><span>Push failed: remote: Repository not found.</span><button class="link">Show details</button><span class="sp"></span><button class="x" aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></div></div>
+    <div class="alert" style="margin:6px 0 0"><span>Push failed: remote: Repository not found.</span><button class="link">Show details</button><span class="sp"></span><button class="x" aria-label="Close this alert"><svg class="i"><use href="#x"/></svg></button></div>
+    <p class="s m" style="margin:10px 0 0">On Home, the alerts are the first rows of “Needs you”.</p></div>
   <div><h4>macOS notification</h4><p class="s m">The same as a toast line, while another app is in front. A click opens the place.</p>
     <div class="banner"><span class="plate"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg></span><div style="flex:1;line-height:1.35"><div class="row"><b style="font-weight:600;font-size:13px">Acme CRM · Discuss</b><span class="sp"></span><span class="s m">now</span></div><div style="font-size:13px"><span class="n">3</span> questions wait for you</div></div></div></div>
   <div><h4>Dock badge</h4><p class="s m">A count of what waits on you. macOS draws the badge in its own colour.</p>
-    <span class="dock"><i></i><i></i><span class="plate"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><span class="bdg">3</span></span><i></i></span></div>
+    <span class="dock"><i></i><i></i><span class="plate"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><span class="bdg">4</span></span><i></i></span></div>
 </div></div>
 
 <div class="frame"><h3>Keyboard shortcuts sheet</h3><div class="panel">
@@ -616,11 +740,15 @@ td{padding:7px 10px;border-bottom:1px solid var(--line)}
 
 <h2 class="sec" style="margin-top:48px">5 · Dark</h2>
 <div class="dark" id="dark"></div>
+<h2 class="sec" style="margin-top:48px">5b · Dark, Board view</h2>
+<div class="dark" id="dark-board"></div>
 <script>
-// Mockup only: the dark frame reuses the Home frame markup.
-const home = document.getElementById('home').cloneNode(true);
-home.removeAttribute('id');
-document.getElementById('dark').append(home);
+// Mockup only: the dark frames reuse the markup of the 2 Home frames.
+for (const [from, to] of [['home', 'dark'], ['home-board', 'dark-board']]) {
+  const frame = document.getElementById(from).cloneNode(true);
+  frame.removeAttribute('id');
+  document.getElementById(to).append(frame);
+}
 </script>
 </body>
 </html>

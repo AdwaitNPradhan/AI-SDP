@@ -213,7 +213,7 @@ Needs you  4
   Acme CRM · Discuss          Answer 3 questions · about +9                   ›
   Acme CRM · Discuss          Check 1 web answer                              ›
 
-Working now  2 of 4
+Working now  2 of 2
   Acme CRM · Discuss    Trend Researcher    Payments for EU B2B     0:41   Stop
   Acme CRM · Discuss    Trend Researcher    Data residency          0:12   Stop
   1 run waits for a free place.
@@ -244,7 +244,7 @@ Discuss           Feature Lock       Prototype    Prototype Lock    Build    Shi
 
 - **Layout.** One centered column of at most 760 px, the same as the thread. The list view has no cards and few lines: the sections are type and space, as in the mockup. The Board uses the full width of the page.
 - **Needs you.** The alerts come first, 1 row each, with the action and the close button of the alert line (§10.7). Then, for each project, Home takes `Engine::summary(project)` (M2) and keeps every next step whose action is not `StepAction::None`. A click does what the M2 chip does: it opens the stage and starts the step. Order: alerts, then Lock and Pass, then questions, web answers, re-score, retry, and the rest. Home shows 6 rows, and "and 4 more" opens the full list. With nothing to do, the section says "Nothing waits on you."
-- **Working now.** One row for each live run of all projects: the project and the stage, the agent, the title of the run when the record has one, the time since the start, and Stop (the M2 cancel of 1 run). The header shows the count against the setting "Runs at the same time": "2 of 4". Under the rows, 1 line counts the runs that wait: "1 run waits for a free place." or "3 runs wait for the limit (15:00)." A click on a row opens its stage. With no live run and no run that waits, the section does not show.
+- **Working now.** One row for each live run of all projects: the project and the stage, the agent, the title of the run when the record has one, the time since the start, and Stop (the M2 cancel of 1 run). The header shows the count against the setting "Runs at the same time": "2 of 2". Under the rows, 1 line counts the runs that wait: "1 run waits for a free place." or "3 runs wait for the limit (15:00)." A click on a row opens its stage. With no live run and no run that waits, the section does not show.
 - **Projects.** One row for each project that is not archived, the newest activity first. A row has: the name and the client; the 6 stage dots (M2 part `stage_dots`, drawn in a row); the current stage with its score or its first missing gate check (from `Summary.stages`); the run dots of live and waiting runs (M2 part `run_dots`); and the time of the last activity. A click opens the current stage. The row menu has Summary (the M2 sheet), Project settings, Mute notifications and Show in Finder. "Show archived (2)" is under the list.
 - **Board.** A switch at the right of the page title changes the Projects section between List and Board. The app remembers the choice (`home_view`). The Board has 6 columns, 1 for each stage, in stage order. A project is 1 card in the column of its current stage. A card shows the name, the client, the state of the stage (the same text as the list row), the run dots, and "2 need you" when the project has rows in "Needs you". A click opens the stage, and the card has the same menu as the list row. A card does not drag. It moves only when the person locks a stage and the next stage starts, so the Board always shows the real state. A column with no project shows only its name. A column is at least 168 px wide, and in a narrow window the Board scrolls sideways.
 - **Current stage.** The first stage that is Active, GatePassed or Stale. If there is none, the last Locked stage. If there is none, Discuss.
@@ -516,7 +516,7 @@ A row that fails has its fix on the same row (§9.30). "Check again" runs all ch
                                         theme, home_view, new_project_score_bar, claude_program, level_models,
                                         busy_fallback, run_minutes, run_usd, day_warn_usd, day_pause_usd,
                                         question_research_max, lower_level_near_limit,
-                                        [notifications] (in_app, system, mute_until, muted_projects, dock_badge),
+                                        [notifications] (in_app_off, system_off, muted_projects, dock_badge, mute),
                                         [window] (size and place)
 <studio>/studio.toml                    shared, in git. New file.
 <studio>/agents/<id>.md                 the person's own agents. New folder.
