@@ -6,6 +6,7 @@ use chrono::{TimeZone as _, Utc};
 use sdp_core::{Level, LimitState, LimitStatus};
 use serde_json::Value;
 
+use crate::remote::redact;
 use crate::{AgentEvent, Backend, BackendError, LineParser, RunSpec, SessionMode, ToolPolicy, Usage};
 
 /// Claude Code, run non-interactively on the person's own login.
@@ -134,6 +135,8 @@ impl LineParser for ClaudeParser {
                 }
             }
             Some("assistant") => {
+                // The CLI writes an API failure as a message of the agent, with this field.
+                let failed = !v["error"].is_null();
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
                         Some("tool_use") => out.push(AgentEvent::ToolUse {
@@ -143,7 +146,7 @@ impl LineParser for ClaudeParser {
                         // Without --include-partial-messages the whole text comes only here.
                         Some("text") if !self.saw_delta => {
                             if let Some(t) = block["text"].as_str() {
-                                out.push(AgentEvent::Text(t.to_string()));
+                                out.push(AgentEvent::Text(if failed { redact(t) } else { t.to_string() }));
                             }
                         }
                         _ => {}
@@ -173,7 +176,7 @@ impl LineParser for ClaudeParser {
                     out.push(AgentEvent::Done { result, structured });
                 } else if failed && !result.is_empty() {
                     // An API failure (a rate limit) can come as subtype "success": the result is the reason.
-                    out.push(AgentEvent::Error(result.chars().take(300).collect()));
+                    out.push(AgentEvent::Error(redact(&result).chars().take(300).collect()));
                 } else {
                     let subtype = v["subtype"].as_str().filter(|s| *s != "success").unwrap_or("error");
                     out.push(AgentEvent::Error(subtype.to_string()));
@@ -304,6 +307,20 @@ mod tests {
         assert_eq!(error("API Error: rate limit reached"), "API Error: rate limit reached");
         assert_eq!(error(""), "error", "no reason given");
         assert_eq!(error(&"é".repeat(400)), "é".repeat(300), "a long reason is cut to 300 characters");
+        let long = format!("{} https://MADE-UP@host.test/x", "a".repeat(285));
+        assert_eq!(error(&long), format!("{} host.test", "a".repeat(285)), "a cut must not hide the login");
+    }
+
+    /// The CLI also writes an API failure as a message of the agent, which goes to the event log.
+    #[test]
+    fn the_message_of_an_api_failure_has_no_credential() {
+        let text = |extra: &str| {
+            let content = r#"{"content":[{"type":"text","text":"No https://me:MADE-UP@host.test/x"}]}"#;
+            let line = format!(r#"{{"type":"assistant","message":{content}{extra}}}"#);
+            text_of(&ClaudeParser::default().parse(&line))
+        };
+        assert_eq!(text(r#","error":"server_error""#), "No host.test");
+        assert_eq!(text(""), "No https://me:MADE-UP@host.test/x", "an answer is not an error text");
     }
 
     fn parse_all(f: &str) -> Vec<AgentEvent> {

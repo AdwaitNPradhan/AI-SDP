@@ -111,6 +111,29 @@ async fn nonzero_exit_includes_stderr_tail() {
     assert!(e.contains("code 1") && e.contains("Not logged in"), "{e}");
 }
 
+/// The error text goes to the thread file and so to the team.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_text_has_no_credential() {
+    let url = "https://person:MADE-UP@host.test/x.git";
+    let d = tempfile::tempdir().unwrap();
+    let cases = [
+        ("short", format!("fatal: unable to access '{url}': no"), true),
+        // Only the last 2048 bytes are kept: this text is so long that the cut is inside the login of the URL.
+        ("cut", format!("{url} {}", "a ".repeat(1012)), false),
+        ("one-word", format!("{url}/{}", "a".repeat(2025)), false),
+    ];
+    for (id, stderr, host) in cases {
+        for fixture in ["empty.jsonl", "error.jsonl"] {
+            let b = fake(&[("FAKE_FIXTURE", fixture), ("FAKE_EXIT", "1"), ("FAKE_STDERR", &stderr)]);
+            let run = spec(d.path(), &format!("{id}-{fixture}"), Duration::from_secs(5));
+            let ev = collect(Supervisor::new(1).start(b, run)).await;
+            let Some(AgentEvent::Error(e)) = ev.last() else { panic!("{ev:?}") };
+            assert!(!e.contains("MADE") && !e.contains("UP@") && !e.contains("person"), "{id}: {e}");
+            assert_eq!(e.contains("host.test"), host, "{id}: {e}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn timeout_kills_process() {
     let d = tempfile::tempdir().unwrap();

@@ -1610,3 +1610,35 @@ async fn a_review_that_came_as_text_is_stored_as_a_review() {
     });
     assert_eq!(card.expect("a score card").total(), 60);
 }
+
+/// `raw.log` keeps the words of the CLI as they are, so it must stay out of git, also in a repo that is older than
+/// the line in `.gitignore`.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_credential_of_a_failed_run_goes_into_git() {
+    for old_repo in [false, true] {
+        let mut h =
+            Harness::new(&[], &["FAKE_STDERR='fatal: unable to access https://person:MADE-UP@host.test/x.git'"]);
+        let result =
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"No https://person:MADE-UP@host.test"}"#;
+        std::fs::write(h.dir.path().join("seq/00-secret.jsonl"), result).unwrap();
+        if old_repo {
+            std::fs::write(h.root().join(".gitignore"), "notes.txt\n").unwrap();
+            git(&h.root(), &["commit", "-q", "-am", "An old repo"]);
+            h.engine = h.restart();
+        }
+        h.send("@product-manager hello").unwrap();
+        eventually(|| h.run_commits() == 1).await;
+
+        let end = h.thread().into_iter().find_map(|e| match e {
+            ThreadEntry::RunEnded { text, .. } => Some(text),
+            _ => None,
+        });
+        assert_eq!(end.as_deref(), Some("No host.test: fatal: unable to access host.test"));
+        let all = git(&h.root(), &["log", "-p", "--all"]);
+        assert!(all.contains("No host.test") && !all.contains("MADE-UP"), "{all}");
+        assert_eq!(git(&h.root(), &["status", "--porcelain"]), "", "nothing waits for a later commit");
+        let run = std::fs::read_dir(h.root().join("projects").join(SLUG).join("runs")).unwrap().next().unwrap();
+        let raw = std::fs::read_to_string(run.unwrap().path().join("raw.log")).unwrap();
+        assert!(raw.contains("MADE-UP"), "the test is real only when the CLI said it: {raw}");
+    }
+}

@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
+use crate::remote::redact;
 use crate::{AgentEvent, Backend, RunSpec};
 
 const STDERR_TAIL: usize = 2048;
@@ -49,7 +50,11 @@ impl Supervisor {
         let cancel = CancellationToken::new();
         let (slots, token, run_id) = (self.slots.clone(), cancel.clone(), spec.run_id.clone());
         tokio::spawn(async move {
-            let last = run(backend, spec, slots, &tx, token).await;
+            let last = match run(backend, spec, slots, &tx, token).await {
+                // The one way out for an error text: from here it goes to the screen, to the files and to the team.
+                AgentEvent::Error(text) => AgentEvent::Error(redact(&text)),
+                last => last,
+            };
             let _ = tx.send(last);
         });
         RunHandle { run_id, events, cancel }
@@ -166,7 +171,11 @@ async fn run(
     if let Some(task) = stderr_task {
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
     }
-    let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("tail lock")).trim().to_string();
+    let tail = stderr_tail.lock().expect("tail lock").clone();
+    // A full tail can start inside a URL, and then `redact` does not see its login: drop the first word.
+    let cut =
+        if tail.len() < STDERR_TAIL { 0 } else { tail.iter().position(u8::is_ascii_whitespace).unwrap_or(tail.len()) };
+    let tail = String::from_utf8_lossy(&tail[cut..]).trim().to_string();
     match last {
         // The result line names the kind of error; stderr says why ("No conversation found …").
         Some(AgentEvent::Error(e)) if !tail.is_empty() => AgentEvent::Error(format!("{e}: {tail}")),

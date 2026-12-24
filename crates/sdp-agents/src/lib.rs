@@ -3,6 +3,7 @@
 pub mod claude;
 pub mod engine;
 pub mod git;
+mod remote;
 pub mod supervisor;
 pub mod types;
 
