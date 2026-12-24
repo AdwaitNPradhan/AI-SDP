@@ -172,7 +172,7 @@ pub fn door(stage: StageKind) -> Spot {
 }
 
 /// The points of a walk between 2 points of a room, without `from` and with `to`. The way goes along the
-/// front of the room and through the aisle, and not across the furniture.
+/// front of the room or the lane at the back, through the aisle between them, and not across the furniture.
 pub fn way(stage: StageKind, from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
     if from == to {
         return Vec::new();
@@ -185,25 +185,14 @@ pub fn way(stage: StageKind, from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)
     let (aisle, lane) = point(p.aisle, p.lane);
     let (_, floor) = point(0.0, FLOOR);
     let (_, front_row) = point(0.0, FRONT_ROW);
-    let at_back = |y: f32| y < front_row;
-    let mut out = Vec::new();
-    if at_back(from.1) {
-        out.extend([(from.0, lane), (aisle, lane)]);
-        if !at_back(to.1) {
-            out.push((aisle, floor));
-        }
-    } else {
-        out.push((from.0, floor));
+    // The row where people walk to and from a spot.
+    let row = |y: f32| if y < front_row { lane } else { floor };
+    let (start, end) = (row(from.1), row(to.1));
+    let mut out = vec![(from.0, start)];
+    if start != end {
+        out.extend([(aisle, start), (aisle, end)]);
     }
-    if at_back(to.1) {
-        if !at_back(from.1) {
-            out.push((aisle, floor));
-        }
-        out.extend([(aisle, lane), (to.0, lane)]);
-    } else {
-        out.push((to.0, floor));
-    }
-    out.push(to);
+    out.extend([(to.0, end), to]);
     out.dedup();
     if out[0] == from {
         out.remove(0);
@@ -276,6 +265,45 @@ mod tests {
             let desk = spot(s, Place::Desk(0)).unwrap();
             assert!(way(s, (desk.x, desk.y), (desk.x, desk.y)).is_empty());
             assert!(way(s, (d.x, d.y), (desk.x, desk.y)).len() >= 3, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_way_between_2_desks_at_the_back_goes_along_the_lane() {
+        for s in StageKind::ALL {
+            let lane = room(s).y + plan(s).lane * ART;
+            for (i, k) in [(0, 1), (2, 0), (3, 1)] {
+                let (a, b) = (spot(s, Place::Desk(i)).unwrap(), spot(s, Place::Desk(k)).unwrap());
+                assert_eq!(way(s, (a.x, a.y), (b.x, b.y)), [(a.x, lane), (b.x, lane), (b.x, b.y)], "{s:?} {i} {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_way_crosses_a_desk_or_the_table() {
+        // In art pixels, as `make.py` draws them. The people behind the table have their feet at its back edge.
+        let table = [(40.0, 95.0, 242.0, 20.0)];
+        let desks: Vec<_> =
+            [58.0, 110.0].iter().flat_map(|y| [32.0, 88.0, 234.0, 290.0].map(|x| (x - 25.0, *y, 50.0, 19.0))).collect();
+        for s in StageKind::ALL {
+            let r = room(s);
+            let blocks = if s == StageKind::Discuss { &table[..] } else { &desks[..] };
+            let mut stops: Vec<Spot> = places().into_iter().map(|p| spot(s, p).unwrap()).collect();
+            stops.push(door(s));
+            for (from, to) in stops.iter().flat_map(|a| stops.iter().map(move |b| (a, b))) {
+                let mut at = (from.x, from.y);
+                for next in way(s, at, (to.x, to.y)) {
+                    for &(x, y, w, h) in blocks {
+                        let (x, y) = (r.x + x * ART, r.y + y * ART);
+                        let apart = at.0.max(next.0) <= x
+                            || at.0.min(next.0) >= x + w * ART
+                            || at.1.max(next.1) <= y
+                            || at.1.min(next.1) >= y + h * ART;
+                        assert!(apart, "{s:?} {at:?} to {next:?} crosses ({x}, {y})");
+                    }
+                    at = next;
+                }
+            }
         }
     }
 }
