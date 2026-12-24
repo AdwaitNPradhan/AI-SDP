@@ -1,8 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 05:02
+Last update: 2026-12-24 11:20
 
-**The governor stopped at 05:02: the usage limit of the account was reached.** The builders use the same account, so they can stop too. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it. Not done tonight: milestone 2 is not on `main` (10 of 23 tasks are on branch `milestone-2`, plus a list of 10 fixes from the early review); the app shell has a spec and part 1 of its plan, no code; the office view has a reviewed spec and no code (branch `office-view` holds `main` plus the milestone 2 commit `ab6e0ca`, ready for the build); no release `.app` was built. To continue: tell the governor session "continue" when the limit is back. Its next steps are in section 4. (night run, owner away). This file is the morning view. It says what is done, what is in work, what comes next, and which decisions were made in the owner's place.
+**The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
+
+| Part | State at 11:20 |
+|---|---|
+| Milestone 2 | 12 of 23 tasks are on branch `milestone-2`. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
+| App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
+| Office view | Spec written and reviewed. The plan is in work. No code yet. Branch `office-view` is ready for the build. |
+| Milestone 3 | Spec written and reviewed. No plan yet. |
+
+The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
 
 ## 1. Where the product stands
 
@@ -19,7 +28,7 @@ Last update: 2026-12-24 05:02
 | Feature Lock sets time, approach and order for each feature | In work | Milestone 2, phase C |
 | XP, levels, streak, achievements; artifact viewer | In work | Milestone 2, phase D |
 | The "Quiet" look, light and dark | In work | Milestone 2, phase A (first 3 tasks done) |
-| Home page, settings, notifications, agents page, logo, `.app` bundle | In work | App shell session |
+| Home page, settings, notifications, agents page, logo, `.app` bundle | Spec and plan part 1 written; build started | Branch `claude/app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
@@ -48,7 +57,8 @@ Last update: 2026-12-24 05:02
 | 04:46 | Milestone 2: 10 of 23 tasks are done on its branch (question cards work). The app shell spec is committed on its branch, and its plan is in work. |
 | 04:55 | Early review of the milestone 2 code (tasks A1 to A9) by 3 fresh reviewers: no blocker, 10 things to fix before it lands, 19 small ones. The builder has the list. A real run of the app on `main` with an empty home folder found 3 first-run faults; the app shell builder has them. |
 | 05:00 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
-| 05:02 | Usage limit reached. The governor stopped. A plan for the office view and a plan for milestone 3 part 1 were in work and are not finished. |
+| 05:05 | The usage allowance of the account ran out (it was used up in less than 1 hour by 3 sessions with many parallel subagents). Every session stopped: the governor, both builders and their subagents. The plan for the office view and the plan for milestone 3 part 1 were in work and were cut off. |
+| 11:13 | The sessions work again (the allowance came back at 09:10). The governor set 2 rules to make the allowance last: milestone 2 has priority, and each session runs at most 1 subagent at a time. |
 
 Sessions that work now:
 
@@ -177,6 +187,7 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 7. What the owner must do
 
+- **Decide how to use the usage allowance of the account.** With 3 sessions on the strongest model and many parallel subagents, a 5-hour allowance lasted less than 1 hour (04:10 to 05:05). The owner cannot use the account either while it is empty. The governor now limits parallel work, so the allowance lasts longer but the work is slower. The rest (11 tasks and 10 fixes of milestone 2, the app shell, the office view) needs several more allowance windows at this rate. The options are: buy extra usage for the account; let the builders' subagents use a cheaper model; or keep the slow rate. Until the owner decides, the governor keeps the slow rate and the strongest model.
 - **Free disk space.** The disk was at 100% at 04:56 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
 - Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
