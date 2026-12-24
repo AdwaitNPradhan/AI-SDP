@@ -582,7 +582,7 @@ Approving a change for Now writes in this order: the change as `approved`, the s
 
 ## 14. Questions for the owner
 
-1. **May the app start your deploy command on your Mac with your rights (call 1)?** Recommendation: yes, because each start needs your click and shows the command. If no: the row has no "Deploy…", and nothing else changes.
+1. **May the app start your deploy command on your Mac with your rights (call 1)?** **Answered on 25 December: "Yes, each time".** The conditions: the card shows the exact command, the target and a warning first (the command runs with your full rights and can run code that an agent wrote). Each deploy needs its own click. No saved approval, no automatic repeat, no start by an agent, and no second start after a crash. Deploy by hand stays as the second way.
 2. **Do all your clients use GitHub?** M1 asked this and it is still open. Recommendation: GitHub only for pull requests now. A push works everywhere.
 3. **For a fixed project, are bug fixes after the release free, and for how long?** Recommendation: the app does not decide it. You type the care terms 1 time, and they are printed in each handover pack.
 4. **What is a billing cycle for a retainer?** Recommendation: 1 calendar month from the first day that you set for each project.

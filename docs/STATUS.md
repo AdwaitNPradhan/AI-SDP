@@ -20,7 +20,7 @@ Last update: 2026-12-25 02:50
 | Builder | Branch, last commit | Next step |
 |---|---|---|
 | Build stages | `build-b4` (`7b59d40`), `build-a7` (`2f141ef`), `build-b5` (`b5d6aaa`); all 3 are "wip" and not built | With power, in this order: 1. build and test the git layer, with the additions at the end of its fix list; 2. the safety rules; 3. merge the git layer into the messages and test them; 4. a short second review of each; 5. merge `main` (1 conflict expected: `achievements.rs`). Then the safety test on each Mac (B3), the task engine (B6 to B9) and, at the same time, the first parts of the screens (C1 to C4) with example data. The first session of this part waits for the owner |
-| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The plan gets written now, without the start of the deploy command: that needs the yes of the owner (question 1 of section 14 there) |
+| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The plan gets written now. The owner answered question 1 of section 14 there: "Yes, each time": the app may start the deploy command, with 1 click for each deploy. 3 questions are open, with a default each |
 | App shell | `app-shell-design-8caf6c`, `dc13fe7`, "wip", not built | Agents page: the review found 1 critical fault (a save replaced a change that the person made to the file in an editor) and 3 important ones. The fixes in the engine are written; the small points and the form are open. Then agent tuning, command palette |
 | Release safety | `build-ui`, on `main` | Done: a clear text when macOS refuses the studio folder. The view of code changes with notes (task C5) is on `main` too, but no page opens it before task C4. Next: the parts of phase C that need no engine code |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
@@ -143,6 +143,7 @@ Each line is a decision that the owner can change. The reason is after the dash.
 31. **Each test run starts with an empty download folder.** Else an agent that writes code could put a false result there. Cost: each test run downloads its packages again and takes longer.
 32. **A change that is too long never passes unseen.** The reviewer always gets each removed line. If these do not fit, the task must be split.
 33. **"Retry" can carry a note of the person, and the agent reads it.** The screen says so.
+34. **The app may start the deploy command, with 1 click for each deploy** — decided by the owner on 25 December ("Yes, each time"). The app shows the exact command, the target and a warning first. No saved approval, no automatic repeat, no start by an agent, no second start after a crash.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
