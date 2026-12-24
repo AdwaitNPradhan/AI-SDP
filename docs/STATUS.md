@@ -1,17 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 14:00
+Last update: 2026-12-24 14:10
 
-**The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
+**The work is not finished.** The first 2 phases of milestone 2 are on `main` since 14:10, checked and pushed. The second 2 phases, the app shell and the office view are in work on their branches.
 
-| Part | State at 14:00 |
+| Part | State at 14:10 |
 |---|---|
-| Milestone 2 | The builder works again since 13:29, from commit `51cad41` on branch `milestone-2`. Built there: the rules and the engine of the Discuss quest, and the chat features up to the scroll rail (chats with shared or separate memory, a chat made from 2 chats, message actions, fork of a chat, chapters). Its own check at that point: 279 tests pass. Open: the rest of its plan, the fixes from the early review that are not done, its reviews, and the landing. Not on `main`. |
-| App shell | Part 1 (the parts with no page) is mostly built on its branch: tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI when the PATH is short, and the bundle script. A debug `AI-SDP.app` builds and is ad-hoc signed. Not done: the release build, 5 smaller tasks of part 1, and all pages (Home, Settings, Agents, first run), which wait for milestone 2. Not on `main`. The builder paused at 11:57 and continues since 13:35; it stops when 60% of the allowance is used, to leave the rest to milestone 2. |
-| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. In work: a fresh review; the list, the keys and the top strip. Not done: "You"; real data; the entry in the app. |
+| Milestone 2 | **Phases A and B are on `main`** (12 of 12 and 6 of 6 tasks): the Discuss quest with question cards, answers and re-score; the gate check list and the Summary; automatic models that respect the limit; the new look in light and dark; several chats in a stage, message actions, and the `@` and `/` pop-ups. 305 tests pass. The review of the whole part found no critical fault, 4 important ones and 9 small ones. 2 important ones blocked the landing and are fixed. The other 11 are with the builder (section 6). In work on branch `milestone-2`: phase C (Feature Lock with estimates) and phase D (XP, achievements, artifact viewer). |
+| App shell | Part 1 (the parts with no page) is complete on its branch (`b6ebc63`). Its builder reports 208 tests pass and a clean lint; the governor did not check it yet. It holds the tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI, and the bundle script. In work since 13:55: the pages (Home, Settings, Agents, first run). Not on `main`. Not done: the release `.app`. |
+| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. In work: the list, the keys and the top strip. **After that task it pauses, because the allowance is used too fast (decision 28).** The owner did not say yet if this look is right. Not done: "You"; real data; the entry in the app. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
-**Usage of the account at 13:50 (read from the app):** the 5-hour allowance is 17% used and resets at 18:20. The weekly limits are 3% used and reset at 19:30. Extra usage stays off (the owner keeps the limit). Builds can run side by side while more than 6 GB of disk is free (23 GB at 13:34).
+**Usage of the account at 14:07 (read from the app):** the 5-hour allowance is 34% used and resets at 18:20. The line for 14:30 is 25%, so the work is too fast. The weekly limits are 6% used and reset at 19:30. Extra usage stays off (the owner keeps the limit).
 
 ## 1. Where the product stands
 
@@ -21,13 +21,13 @@ Last update: 2026-12-24 14:00
 | An agent scores how precise the plan is | Done | Milestone 1 (rubric of 8 criteria, bar 80) |
 | Feature research starts by itself | Done | Milestone 1 (starts when the score reaches the bar) |
 | Lock, Pass, and Unlock with a reason | Done | Milestone 1 and `ffd96b2` |
-| Question cards, answers, re-score, web answers to check | In work | Milestone 2, phase A |
-| Gate checklist, next steps, Summary | In work | Milestone 2, phase A |
-| Auto model choice that respects the subscription limit | In work | Milestone 2, phase A |
-| Several chats in a stage, message actions, `@` and `/` pop-ups | In work | Milestone 2, phase B |
+| Question cards, answers, re-score, web answers to check | Done | Milestone 2, phase A, on `main` |
+| Gate checklist, next steps, Summary | Done | Milestone 2, phase A, on `main` |
+| Auto model choice that respects the subscription limit | Done | Milestone 2, phase A, on `main` |
+| Several chats in a stage, message actions, `@` and `/` pop-ups | Done | Milestone 2, phase B, on `main` |
 | Feature Lock sets time, approach and order for each feature | In work | Milestone 2, phase C |
 | XP, levels, streak, achievements; artifact viewer | In work | Milestone 2, phase D |
-| The "Quiet" look, light and dark | In work | Milestone 2, phase A (first 3 tasks done) |
+| The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
 | Home page, settings, notifications, agents page, logo, `.app` bundle | Spec and plan part 1 written; build started | Branch `claude/app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
@@ -70,6 +70,7 @@ Last update: 2026-12-24 14:00
 | 13:35 | The owner saw the first office map and rejected it. The governor first prepared art from `pixel-office` (MIT licence). |
 | 13:40 | The owner decided: "redesign to avoid copyrights. even the sprites." The governor deleted that art before any commit, and drew its own rooms and people with a script. |
 | 13:50 | The new office map is committed on `office-view` (`6e80724`). The app shell builder continues with part 1. |
+| 14:10 | Milestone 2, phases A and B, landed on `main` with 2 fixes from the review. Usage is above the line; the office view pauses after its task in hand. |
 
 Sessions that work now:
 
@@ -192,12 +193,15 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at `2ee4180` |
+| Check | `main` at `3a3dab5` (code of milestone 2, phases A and B) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 123 passed, 0 failed, 4 ignored (the 4 are live tests that need `SDP_LIVE=1`) |
-| Pushed to `origin/main` | yes, `2ee4180` |
+| `cargo test --workspace` | green: 305 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
+| App run, light and dark | chat, live runs, Summary and command pop-up looked at in captures, with demo data. Not tried by hand: clicks and typing |
+| Pushed to `origin/main` | yes |
+
+Known faults on `main`, with the builder of milestone 2: a question that the critic asks again under an answered id stays hidden; a fork of a chat also remembers messages that came after the fork; a run that waits for the limit cannot be cancelled and leaves no note when the app closes; `/research` with no name below the score bar starts a run for every feature; and 7 small ones.
 
 `main` is now at a later commit that adds only files under `docs/` (this page, the 2 new specs and the research notes). No code changed after `2ee4180`, so the checks above still hold.
 
