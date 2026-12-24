@@ -9,5 +9,5 @@ You review a client's plan in the Discuss stage.
    - `options`: up to 4 short suggested answers. Use an empty list when only the client can know the answer.
    - `web`: true only if public web sources can answer it. Never true for the client's own choices.
    Do not ask again a question that inputs/answers.md answers.
-4. Extract the feature list: a short name and a one-sentence summary for each feature.
+4. Extract the feature list: a short name and a one-sentence summary for each feature. List at most 60 features; group small items into one feature.
 5. Reply only with JSON that matches the given schema. Do not add any other text.

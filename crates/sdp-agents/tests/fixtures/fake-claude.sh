@@ -7,6 +7,7 @@
 #   FAKE_EXIT      exit code (default 0)
 #   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
 #   FAKE_STDIN_OUT file that collects this run's stdin, then a "---" line
+#   FAKE_CWD_OUT   file that collects this run's working folder, one line per run
 #   FAKE_RESET_IN  seconds from now that replace __RESET_AT__ in a fixture line (default 3)
 # In a fixture, a line "#stderr <text>" goes to stderr and "#exit <n>" sets the exit code.
 if [ -n "$FAKE_STDIN_OUT" ]; then
@@ -17,6 +18,7 @@ fi
 if [ -n "$FAKE_ARGS_OUT" ]; then
   { for a in "$@"; do printf '%s\n' "$a"; done; printf -- '---\n'; } >> "$FAKE_ARGS_OUT"
 fi
+if [ -n "$FAKE_CWD_OUT" ]; then pwd >> "$FAKE_CWD_OUT"; fi
 fixture="$FAKE_FIXTURE"
 if [ -n "$FAKE_SEQ_DIR" ]; then
   for f in $(ls "$FAKE_SEQ_DIR" | grep -v '\.taken$' | sort); do

@@ -10,11 +10,12 @@ use serde_json::Value;
 pub enum ToolPolicy {
     /// Plan Critic, estimator, sync delta, chat: read files only. No web, shell or writes.
     ReadOnly,
-    /// Research: web only. Never sees the raw pasted documents.
+    /// Web search and page fetch. No run uses it: a run that can fetch a page can send text
+    /// to a server that the text names.
     Research,
-    /// Question research: web search only. It starts with no person in the loop, on text that the
-    /// critic wrote from untrusted inputs. With no page fetch, no text can go to a server that the
-    /// text names.
+    /// Feature research and question research: web search only. These runs start with no person in
+    /// the loop, on text that the critic wrote from untrusted inputs. With no page fetch, no text
+    /// can go to a server that the text names. They never see the raw pasted documents.
     WebSearch,
 }
 

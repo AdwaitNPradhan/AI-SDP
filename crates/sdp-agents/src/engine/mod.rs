@@ -13,7 +13,7 @@ use sdp_core::{
     AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, Level, LimitState, LimitStatus, MachineCtx,
     ModelChoice, PlanReview, ProjectConfig, Refusal, RunPurpose, RunStatus, RunUsage, StageAction, StageKind,
     StageState, StageStatus, StoreError, Studio, ThreadEntry, ThreadItem, apply, auto_level, compose_system_prompt,
-    docx_to_markdown, fold_thread, hash_file, is_gate_run, stages_to_mark_stale,
+    docx_to_markdown, fold_thread, hash_file, is_gate_run, sanitize_file_name, stages_to_mark_stale,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -305,7 +305,7 @@ impl Engine {
             }
             discuss::save_answers(self, project, stage, &answers)?
         };
-        self.send_message(project, stage, PersonMessage { text: message, attachments: vec![], model: None })
+        self.send(project, stage, PersonMessage { text: message, attachments: vec![], model: None }, false)
     }
 
     pub fn send_message(
@@ -313,6 +313,18 @@ impl Engine {
         project: &str,
         stage: StageKind,
         msg: PersonMessage,
+    ) -> Result<(), EngineError> {
+        self.send(project, stage, msg, true)
+    }
+
+    /// `paste`: a long text becomes an input file, and the message only names the file. That is
+    /// for text from the person; a message that the app wrote goes to the agent as it is.
+    fn send(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        msg: PersonMessage,
+        paste: bool,
     ) -> Result<(), EngineError> {
         let _io = lock(&self.io);
         let cfg = self.studio.read_project(project)?;
@@ -322,7 +334,7 @@ impl Engine {
         let (agent, mut agent_text) = route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
 
         let mut thread_text = msg.text.clone();
-        if msg.text.chars().count() > PASTE_LIMIT {
+        if paste && msg.text.chars().count() > PASTE_LIMIT {
             let name = self.next_paste_name(project, stage);
             self.studio.save_input(project, stage, &name, msg.text.as_bytes())?;
             thread_text = format!("Pasted text saved as inputs/{name}.");
@@ -334,14 +346,15 @@ impl Engine {
         for path in &msg.attachments {
             let bytes = std::fs::read(path).map_err(StoreError::from)?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let dest = self.studio.save_input(project, stage, &name, &bytes)?;
+            let dest = self.studio.save_input(project, stage, &self.attachment_name(project, stage, &name), &bytes)?;
             let dest_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             saved.push(format!("inputs/{dest_name}"));
             if dest_name.to_lowercase().ends_with(".docx") {
                 match docx_to_markdown(&bytes) {
                     Ok(md) => {
                         let stem = &dest_name[..dest_name.len() - ".docx".len()];
-                        let md_path = self.studio.save_input(project, stage, &format!("{stem}.md"), md.as_bytes())?;
+                        let md_name = self.attachment_name(project, stage, &format!("{stem}.md"));
+                        let md_path = self.studio.save_input(project, stage, &md_name, md.as_bytes())?;
                         saved.push(format!("inputs/{}", md_path.file_name().unwrap_or_default().to_string_lossy()));
                     }
                     Err(e) => {
@@ -932,6 +945,19 @@ impl Engine {
         }
         let list: String = files.iter().map(|f| format!("\n- inputs/{f}")).collect();
         Ok(format!("\n\nFiles in inputs/ (read each one with the Read tool):{list}"))
+    }
+
+    /// The name to save an attachment under. `inputs/answers.md` is the app's record of the person's
+    /// answers, so a file from outside never takes that name.
+    fn attachment_name(&self, project: &str, stage: StageKind, name: &str) -> String {
+        // Upper case first: a disk that ignores case also reads the long s ("ſ") as "s".
+        let poses = |saved: String| saved.to_uppercase().to_lowercase() == discuss::ANSWERS_MD;
+        if !sanitize_file_name(name).is_some_and(poses) {
+            return name.to_string();
+        }
+        let inputs = self.studio.stage_dir(project, stage).join("inputs");
+        let nth = |n: u32| if n == 1 { "client-answers.md".to_string() } else { format!("client-answers-{n}.md") };
+        (1..).map(nth).find(|name| !inputs.join(name).exists()).expect("unbounded range")
     }
 
     fn next_paste_name(&self, project: &str, stage: StageKind) -> String {

@@ -104,6 +104,15 @@ impl LineParser for ClaudeParser {
                     out.push(AgentEvent::Init { model: model.to_string() });
                 }
             }
+            // The usage limit refused a call and the CLI tries again: the same news as a "rejected"
+            // rate_limit_event. A retry for another reason has no `usage_limit`.
+            Some("system") if v["subtype"] == "api_retry" => {
+                let secs = v["usage_limit"]["resets_at"].as_i64();
+                if let Some(at) = secs.and_then(|s| Utc.timestamp_opt(s, 0).single()) {
+                    let status = LimitState::Rejected;
+                    out.push(AgentEvent::Limit(LimitStatus { status, resets_at: Some(at), used_pct: None }));
+                }
+            }
             Some("rate_limit_event") => {
                 let info = &v["rate_limit_info"];
                 if let Some(status) = info["status"].as_str() {
@@ -154,14 +163,16 @@ impl LineParser for ClaudeParser {
                     cost_usd: v["total_cost_usd"].as_f64(),
                 }));
                 let result = v["result"].as_str().unwrap_or_default().to_string();
-                let ok = v["subtype"] == "success" && !v["is_error"].as_bool().unwrap_or(false);
-                if ok {
+                let failed = v["is_error"].as_bool().unwrap_or(false);
+                if v["subtype"] == "success" && !failed {
                     let structured = v.get("structured_output").filter(|s| !s.is_null()).cloned();
                     out.push(AgentEvent::Done { result, structured });
-                } else if result.is_empty() {
-                    out.push(AgentEvent::Error(v["subtype"].as_str().unwrap_or("error").to_string()));
+                } else if failed && !result.is_empty() {
+                    // An API failure (a rate limit) can come as subtype "success": the result is the reason.
+                    out.push(AgentEvent::Error(result.chars().take(300).collect()));
                 } else {
-                    out.push(AgentEvent::Error(result));
+                    let subtype = v["subtype"].as_str().filter(|s| *s != "success").unwrap_or("error");
+                    out.push(AgentEvent::Error(subtype.to_string()));
                 }
             }
             _ => {}
@@ -179,8 +190,9 @@ fn limit_status(info: &Value, status: &str) -> LimitStatus {
         s if s.contains("warning") => LimitState::Warning,
         _ => LimitState::Ok,
     };
-    // The share of the 5-hour window that is used, as a part of 1.
-    let used = info["unifiedWindows"]["five_hour"]["utilization"].as_f64();
+    // The used share: of the 5-hour window (what the CLI sent in the live check), or else the
+    // top-level field (what its types document). Up to 1 it is a part of 1; above 1, a percent.
+    let used = info["unifiedWindows"]["five_hour"]["utilization"].as_f64().or_else(|| info["utilization"].as_f64());
     let used_pct = used.map(|u| (if u > 1.0 { u } else { u * 100.0 }).round().clamp(0.0, 100.0) as u8);
     let resets_at = info["resetsAt"].as_i64().and_then(|secs| Utc.timestamp_opt(secs, 0).single());
     LimitStatus { status, resets_at, used_pct }
@@ -228,6 +240,62 @@ mod tests {
         assert_eq!(status("rejected"), (LimitState::Rejected, None, None));
         assert_eq!(status("something_new"), (LimitState::Ok, None, None));
         assert!(ClaudeParser::default().parse(r#"{"type":"rate_limit_event"}"#).is_empty());
+    }
+
+    #[test]
+    fn used_share_is_read_from_both_places() {
+        let used = |info: &str| {
+            let line = format!(r#"{{"type":"rate_limit_event","rate_limit_info":{info}}}"#);
+            match ClaudeParser::default().parse(&line).as_slice() {
+                [AgentEvent::Limit(l)] => l.used_pct,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(used(r#"{"status":"allowed","utilization":0.42}"#), Some(42));
+        assert_eq!(used(r#"{"status":"allowed","utilization":1}"#), Some(100), "up to 1 it is a part of 1");
+        assert_eq!(used(r#"{"status":"allowed","utilization":73}"#), Some(73), "above 1 it is a percent");
+        let both = r#"{"status":"allowed","utilization":0.5,"unifiedWindows":{"five_hour":{"utilization":0.85}}}"#;
+        assert_eq!(used(both), Some(85), "the share of the 5-hour window is read first");
+        assert_eq!(used(r#"{"status":"allowed","utilization":"much"}"#), None);
+    }
+
+    #[test]
+    fn api_retry_with_a_usage_limit_reads_as_rejected() {
+        use chrono::TimeZone as _;
+        use sdp_core::{LimitState, LimitStatus};
+        let parse = |line: &str| ClaudeParser::default().parse(line);
+        let line = r#"{"type":"system","subtype":"api_retry","error":"rate_limit","usage_limit":{"resets_at":1798761600,"rate_limit_type":"five_hour"}}"#;
+        let limit = LimitStatus {
+            status: LimitState::Rejected,
+            resets_at: Some(chrono::Utc.timestamp_opt(1_798_761_600, 0).unwrap()),
+            used_pct: None,
+        };
+        assert_eq!(parse(line), [AgentEvent::Limit(limit)]);
+        // A retry for another reason, or a field in a form that the parser does not know, says nothing.
+        for quiet in [
+            r#"{"type":"system","subtype":"api_retry","error":"overloaded"}"#,
+            r#"{"type":"system","subtype":"api_retry","error":"rate_limit","usage_limit":{}}"#,
+            r#"{"type":"system","subtype":"api_retry","error":"rate_limit","usage_limit":"none"}"#,
+            r#"{"type":"system","subtype":"api_retry","usage_limit":{"resets_at":"soon"}}"#,
+            r#"{"type":"system","subtype":"api_retry","usage_limit":{"resets_at":99999999999999999}}"#,
+        ] {
+            assert!(parse(quiet).is_empty(), "{quiet}");
+        }
+    }
+
+    /// An API failure (a rate limit) can come as subtype "success" with `is_error`.
+    #[test]
+    fn error_text_is_the_reason_and_never_the_word_success() {
+        let error = |result: &str| {
+            let line = format!(r#"{{"type":"result","subtype":"success","is_error":true,"result":"{result}"}}"#);
+            match ClaudeParser::default().parse(&line).last() {
+                Some(AgentEvent::Error(e)) => e.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(error("API Error: rate limit reached"), "API Error: rate limit reached");
+        assert_eq!(error(""), "error", "no reason given");
+        assert_eq!(error(&"é".repeat(400)), "é".repeat(300), "a long reason is cut to 300 characters");
     }
 
     fn parse_all(f: &str) -> Vec<AgentEvent> {
