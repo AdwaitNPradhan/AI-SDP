@@ -192,7 +192,34 @@ fn first_line(text: &str) -> String {
             || line.starts_with("Warning: Permanently added")
     };
     let line = text.lines().map(str::trim).find(|line| !says_nothing(line)).unwrap_or_default();
-    line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")).unwrap_or(line).to_string()
+    redact(line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")).unwrap_or(line))
+}
+
+/// `text` with each URL and each `user@host:path` word cut to its host, because a user name can be a token.
+fn redact(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
+    text.split_inclusive(ends)
+        .map(|part| {
+            let word = part.trim_end_matches(ends);
+            redact_word(word) + &part[word.len()..]
+        })
+        .collect()
+}
+
+fn redact_word(word: &str) -> String {
+    let shown = |host: &str, ok: bool| if ok && is_name(host) { host.to_string() } else { "the remote".to_string() };
+    if let Some((before, rest)) = word.split_once("://") {
+        let before = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+        let login = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = login.rsplit('@').next().unwrap_or_default();
+        let (host, port) = host.split_once(':').unwrap_or((host, ""));
+        // A port that is not a number means that the URL is not what it seems, so its "host" can be a user name.
+        return before.to_string() + &shown(host, port.bytes().all(|b| b.is_ascii_digit()));
+    }
+    match word.rsplit_once('@').and_then(|(user, rest)| Some((user, rest.split_once(':')?))) {
+        Some((user, (host, path))) if !user.contains('/') => shown(host, true) + if path.is_empty() { ":" } else { "" },
+        _ => word.to_string(),
+    }
 }
 
 /// A git call in `root` that cannot ask on the terminal, cannot use a transport outside `ALLOWED_PROTOCOLS`,
@@ -206,7 +233,7 @@ fn command(root: &Path, args: &[&str]) -> Command {
 }
 
 fn failed(args: &[&str], stderr: &str) -> GitError {
-    GitError::Failed { cmd: format!("git {}", args.join(" ")), stderr: stderr.trim().to_string() }
+    GitError::Failed { cmd: redact(&format!("git {}", args.join(" "))), stderr: redact(stderr.trim()) }
 }
 
 fn not_started(args: &[&str], e: std::io::Error) -> GitError {
@@ -497,7 +524,7 @@ mod tests {
         );
         assert_eq!(
             classify_push_error("\nfatal: unable to access 'https://x/': Could not resolve host: x\n"),
-            PushProblem::Other("unable to access 'https://x/': Could not resolve host: x".into())
+            PushProblem::Other("unable to access 'x': Could not resolve host: x".into())
         );
         assert_eq!(PushProblem::Behind.to_string(), "The remote has changes that you do not have.");
     }
@@ -548,5 +575,31 @@ mod tests {
         assert_eq!(problem, PushProblem::SignIn);
         let shown = problem.to_string();
         assert!(!shown.contains("someone") && !shown.contains("https"), "{shown}");
+    }
+
+    #[test]
+    fn an_error_text_shows_no_url_and_no_login_name() {
+        let other = |line: &str| classify_push_error(line).to_string();
+        assert_eq!(
+            other("fatal: repository 'https://TOKEN@host/x.git/' not found"),
+            "Push failed: repository 'host' not found"
+        );
+        assert_eq!(other("fatal: no path in \"ssh://me@host:22/x.git\""), "Push failed: no path in \"host\"");
+        assert_eq!(other("me@host: no such repo me@host:team/x.git"), "Push failed: host: no such repo host");
+        assert_eq!(other("fatal: bad URL https://me:a/b@host/x"), "Push failed: bad URL the remote");
+        // The text of a `GitError` holds the arguments and the error text of git.
+        let e = failed(&["remote", "add", "origin", "https://TOKEN@host/x.git"], "error: 'me@host:x' is bad");
+        assert!(matches!(&e, GitError::Failed { cmd, stderr }
+            if cmd == "git remote add origin host" && stderr == "error: 'host' is bad"));
+    }
+
+    #[test]
+    fn a_push_to_a_missing_folder_stays_readable() {
+        let d = studio();
+        set_remote(d.path(), "/this/folder/does/not/exist").unwrap();
+        assert_eq!(
+            push_checked(d.path(), T),
+            Err(PushProblem::Other("'/this/folder/does/not/exist' does not appear to be a git repository".into()))
+        );
     }
 }
