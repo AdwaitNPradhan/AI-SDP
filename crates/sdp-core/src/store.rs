@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{ProjectConfig, StageKind, StageState, StageStatus, ThreadEntry};
+use crate::{ChatMeta, MAIN_CHAT, Memory, ProjectConfig, StageKind, StageState, StageStatus, ThreadEntry, is_chat_id};
 
 const RUNS_IGNORE: &str = "projects/*/runs/";
 
@@ -20,6 +20,8 @@ pub enum StoreError {
     ProjectExists(String),
     #[error("unsafe file name `{0}`")]
     UnsafeName(String),
+    #[error("there is no chat `{0}`")]
+    NoChat(String),
 }
 
 /// File store over the studio repo: `<root>/projects/<slug>/…`. Text files only.
@@ -121,7 +123,18 @@ impl Studio {
     }
 
     pub fn append_thread(&self, slug: &str, stage: StageKind, e: &ThreadEntry) -> Result<(), StoreError> {
-        let dir = self.stage_dir(slug, stage);
+        self.append_chat(slug, stage, None, e)
+    }
+
+    /// Adds 1 line to a chat. `None` is Main.
+    pub fn append_chat(
+        &self,
+        slug: &str,
+        stage: StageKind,
+        chat: Option<&str>,
+        e: &ThreadEntry,
+    ) -> Result<(), StoreError> {
+        let dir = self.chat_dir(slug, stage, chat)?;
         self.checked(slug, &dir.join("thread.jsonl"))?;
         fs::create_dir_all(&dir)?;
         let mut line = serde_json::to_string(e).map_err(|e| StoreError::Json(e.to_string()))?;
@@ -135,7 +148,12 @@ impl Studio {
 
     /// Reads the thread. A last line that does not parse was torn by a crash and is skipped.
     pub fn read_thread(&self, slug: &str, stage: StageKind) -> Result<Vec<ThreadEntry>, StoreError> {
-        let path = self.stage_dir(slug, stage).join("thread.jsonl");
+        self.read_chat(slug, stage, None)
+    }
+
+    /// The lines of a chat. `None` is Main.
+    pub fn read_chat(&self, slug: &str, stage: StageKind, chat: Option<&str>) -> Result<Vec<ThreadEntry>, StoreError> {
+        let path = self.chat_dir(slug, stage, chat)?.join("thread.jsonl");
         self.checked(slug, &path)?;
         let raw = match fs::read_to_string(path) {
             Ok(s) => s,
@@ -152,6 +170,77 @@ impl Studio {
             }
         }
         Ok(out)
+    }
+
+    /// The folder of a chat. Every chat id goes through here, so a bad one never becomes a path.
+    fn chat_dir(&self, slug: &str, stage: StageKind, chat: Option<&str>) -> Result<PathBuf, StoreError> {
+        let dir = self.stage_dir(slug, stage);
+        match chat {
+            None | Some(MAIN_CHAT) => Ok(dir),
+            Some(id) if is_chat_id(id) => Ok(dir.join("chats").join(id)),
+            Some(id) => Err(StoreError::NoChat(id.to_string())),
+        }
+    }
+
+    pub fn read_chat_meta(&self, slug: &str, stage: StageKind, chat: Option<&str>) -> Result<ChatMeta, StoreError> {
+        let id = match chat {
+            None | Some(MAIN_CHAT) => return Ok(ChatMeta::main()),
+            Some(id) => id,
+        };
+        let path = self.chat_dir(slug, stage, chat)?.join("chat.toml");
+        self.checked(slug, &path)?;
+        let raw = match fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NoChat(id.to_string())),
+            other => other?,
+        };
+        let meta: ChatMeta = from_toml(&raw)?;
+        if meta.id != id {
+            return Err(StoreError::NoChat(id.to_string()));
+        }
+        Ok(meta)
+    }
+
+    /// Main first, then the others by age. A folder with a damaged `chat.toml` is left out.
+    pub fn list_chats(&self, slug: &str, stage: StageKind) -> Result<Vec<ChatMeta>, StoreError> {
+        let dir = self.stage_dir(slug, stage).join("chats");
+        self.checked(slug, &dir)?;
+        let mut chats = Vec::new();
+        if dir.is_dir() {
+            for entry in fs::read_dir(dir)? {
+                let id = entry?.file_name().to_string_lossy().into_owned();
+                if id != MAIN_CHAT
+                    && let Ok(meta) = self.read_chat_meta(slug, stage, Some(&id))
+                {
+                    chats.push(meta);
+                }
+            }
+        }
+        chats.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        chats.insert(0, ChatMeta::main());
+        Ok(chats)
+    }
+
+    pub fn create_chat(
+        &self,
+        slug: &str,
+        stage: StageKind,
+        title: &str,
+        memory: Memory,
+    ) -> Result<ChatMeta, StoreError> {
+        let meta = ChatMeta::new(title, memory);
+        self.write_chat(slug, stage, &meta)?;
+        Ok(meta)
+    }
+
+    /// Main has no `chat.toml`.
+    pub fn write_chat(&self, slug: &str, stage: StageKind, chat: &ChatMeta) -> Result<(), StoreError> {
+        if chat.is_main() {
+            return Err(StoreError::NoChat(chat.id.clone()));
+        }
+        let path = self.chat_dir(slug, stage, Some(&chat.id))?.join("chat.toml");
+        self.checked(slug, &path)?;
+        write_atomic(&path, to_toml(chat)?.as_bytes())?;
+        Ok(())
     }
 
     /// Saves an attachment under `inputs/` with a safe, unique name.
@@ -402,6 +491,78 @@ mod tests {
         let link = s.stage_dir("acme-crm", StageKind::Discuss).join("inputs/link.png");
         std::os::unix::fs::symlink(&outside, link).unwrap();
         assert!(s.input_path("acme-crm", StageKind::Discuss, "inputs/link.png").is_err());
+    }
+
+    fn note(text: &str) -> ThreadEntry {
+        ThreadEntry::System { ts: Utc::now(), text: text.into() }
+    }
+
+    #[test]
+    fn main_chat_is_thread_jsonl() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        s.append_chat(slug, stage, None, &note("a")).unwrap();
+        s.append_chat(slug, stage, Some("main"), &note("b")).unwrap();
+        assert_eq!(s.read_thread(slug, stage).unwrap().len(), 2);
+        assert_eq!(s.read_chat(slug, stage, Some("main")).unwrap(), s.read_thread(slug, stage).unwrap());
+        assert!(s.stage_dir(slug, stage).join("thread.jsonl").is_file());
+        assert_eq!(s.list_chats(slug, stage).unwrap(), [ChatMeta::main()]);
+        assert!(s.write_chat(slug, stage, &ChatMeta::main()).is_err());
+    }
+
+    #[test]
+    fn chat_round_trip() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        let mut chat = s.create_chat(slug, stage, "Pricing", Memory::Separate).unwrap();
+        for text in ["a", "b"] {
+            s.append_chat(slug, stage, Some(&chat.id), &note(text)).unwrap();
+        }
+        assert_eq!(s.read_chat(slug, stage, Some(&chat.id)).unwrap().len(), 2);
+        assert!(s.read_thread(slug, stage).unwrap().is_empty());
+        chat.sessions.insert("product-manager".into(), "s1".into());
+        chat.brief = Some("Line 1\nLine 2".into());
+        s.write_chat(slug, stage, &chat).unwrap();
+        let toml = fs::read_to_string(s.stage_dir(slug, stage).join("chats").join(&chat.id).join("chat.toml")).unwrap();
+        assert!(toml.contains("memory = \"separate\""), "{toml}");
+        assert_eq!(s.list_chats(slug, stage).unwrap(), [ChatMeta::main(), chat]);
+    }
+
+    #[test]
+    fn a_damaged_chat_does_not_hide_the_others() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        let good = s.create_chat(slug, stage, "Good", Memory::Shared).unwrap();
+        let bad = s.create_chat(slug, stage, "Bad", Memory::Shared).unwrap();
+        let chats = s.stage_dir(slug, stage).join("chats");
+        fs::write(chats.join(&bad.id).join("chat.toml"), "not toml = = =").unwrap();
+        fs::create_dir(chats.join("c-0191e2b0-0000-7000-8000-000000000000")).unwrap();
+        // A copy of a good file under another name does not count twice.
+        let copy = chats.join("c-0191e2b0-0000-7000-8000-000000000001");
+        fs::create_dir(&copy).unwrap();
+        fs::copy(chats.join(&good.id).join("chat.toml"), copy.join("chat.toml")).unwrap();
+        assert_eq!(s.list_chats(slug, stage).unwrap(), [ChatMeta::main(), good]);
+    }
+
+    #[test]
+    fn bad_chat_id_refused() {
+        let (dir, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        for bad in ["../x", "", "c-1", "/etc"] {
+            assert!(s.read_chat(slug, stage, Some(bad)).is_err(), "{bad}");
+            assert!(s.append_chat(slug, stage, Some(bad), &note("a")).is_err(), "{bad}");
+            assert!(s.read_chat_meta(slug, stage, Some(bad)).is_err(), "{bad}");
+        }
+        // A link in place of a chat folder is refused, as for every other path of the store.
+        let chats = s.stage_dir(slug, stage).join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        let id = "c-0191e2b0-0000-7000-8000-000000000002";
+        std::os::unix::fs::symlink(dir.path(), chats.join(id)).unwrap();
+        assert!(s.append_chat(slug, stage, Some(id), &note("a")).is_err());
     }
 
     #[test]
