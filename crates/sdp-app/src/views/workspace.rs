@@ -15,7 +15,7 @@ use sdp_core::{
     ChatMeta, Memory, NeedItem, RowKey, RunPurpose, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry,
 };
 
-use super::achievements::{new_badges, render_toast, toast_text};
+use super::achievements::{new_badges, toast_text};
 use super::composer::{Composer, ComposerEvent};
 use super::feature_table::FeatureTableEvent;
 use super::header::render_header;
@@ -34,6 +34,7 @@ use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
 use crate::shell::history::History;
 use crate::shell::home_model::HomeModel;
+use crate::shell::notifier::{Notifier, badge_note, push_note};
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::shell::store::SettingsStore;
 use crate::state::{LATER_STAGE, Place, header_actions, is_complete, open_args};
@@ -81,6 +82,7 @@ pub struct Workspace {
     pub summary: Option<Summary>,
     pub page: Page,
     pub alerts: Alerts,
+    pub notifier: Notifier,
     pub home: Entity<HomeModel>,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
@@ -109,13 +111,11 @@ pub struct Workspace {
     pub progress: Option<Progress>,
     /// Where the person was, for Back.
     pub history: History,
-    pub toast: Option<String>,
     /// The file in the wide pane, in place of the right panel.
     pub viewer: Option<Viewer>,
     /// The badges whose toast was shown. None: no toasts.
     seen_badges: Option<BTreeSet<String>>,
     reading: Option<Task<()>>,
-    toast_timer: Option<Task<()>>,
     pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -189,6 +189,7 @@ impl Workspace {
             summary: None,
             page: Page::Home,
             alerts: Alerts::default(),
+            notifier: Notifier::new(window),
             home,
             checks: None,
             settings_page: None,
@@ -204,16 +205,16 @@ impl Workspace {
             refocus: false,
             progress: None,
             history: History::default(),
-            toast: None,
             viewer: None,
             seen_badges: None,
             reading: None,
-            toast_timer: None,
             focus,
             me: cx.weak_entity(),
             _subs: vec![sub, cards_sub, table_sub, thread_sub, home_sub],
         };
         ws.reload();
+        let subs = ws.start_notes(window, cx);
+        ws._subs.extend(subs);
         if let Some(p) = ws.projects.first() {
             ws.select(p.config.slug.clone(), StageKind::Discuss, cx);
         }
@@ -250,23 +251,26 @@ impl Workspace {
     }
 
     pub fn set_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
-        let new = self.seen_badges.as_ref().map(|seen| new_badges(&progress.badges, seen)).unwrap_or_default();
+        // A badge has no macOS notification: its toast waits until the window is in front.
+        let seen = self.seen_badges.as_ref().filter(|_| self.notifier.window_active);
+        let new = seen.map(|seen| new_badges(&progress.badges, seen)).unwrap_or_default();
         if let Some(seen) = self.seen_badges.as_mut().filter(|_| !new.is_empty()) {
-            self.toast = Some(toast_text(&new));
+            let note = badge_note(toast_text(&new));
             seen.extend(new.iter().map(|b| b.id.to_string()));
             if let Err(text) = SettingsStore::change(cx, |s| s.seen_badges.extend(seen.iter().cloned())) {
                 self.notice = Some(text);
             }
-            self.toast_timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.toast = None;
-                    cx.notify();
-                });
-            }));
+            self.add_note(note, cx);
         }
         self.progress = Some(progress);
         cx.notify();
+    }
+
+    /// A badge that came while the window was not in front.
+    pub fn show_missed_badges(&mut self, cx: &mut Context<Self>) {
+        if self.seen_badges.is_some() {
+            self.read_progress(cx);
+        }
     }
 
     pub fn show_achievements(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -791,6 +795,7 @@ impl Workspace {
     }
 
     pub fn apply_updates(&mut self, updates: Vec<EngineUpdate>, cx: &mut Context<Self>) {
+        self.note_updates(&updates, cx);
         let (mut reload, mut refresh, mut steps) = (false, false, false);
         // Only these can come with an event that gives XP.
         let earns = |u: &EngineUpdate| match u {
@@ -942,6 +947,7 @@ impl Workspace {
                 this.push_status = pushed.is_ok().then(|| "Pushed to the team.".to_string());
                 if let Err(problem) = pushed {
                     this.alerts.raise(push_alert(&problem, this.engine.studio_root()));
+                    this.add_note(push_note(&problem), cx);
                 }
                 this.count_unpushed(cx);
                 cx.notify();
@@ -952,7 +958,7 @@ impl Workspace {
     }
 
     /// The keys of a stage work only when nothing covers it.
-    fn stage_on_screen(&self) -> bool {
+    pub fn stage_on_screen(&self) -> bool {
         self.page == Page::Stage && !self.sheet_open && self.new_project.is_none()
     }
 
@@ -1119,14 +1125,12 @@ impl Render for Workspace {
             .text_color(t.ink)
             .children(alert)
             .child(
-                div().flex().flex_1().min_h_0().child(render_sidebar(self, t, cx)).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(main)
-                        .children(self.toast.clone().map(|text| render_toast(text, t))),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(render_sidebar(self, t, cx))
+                    .child(div().relative().flex_1().min_w_0().child(main)),
             )
             .children(notice)
             .children(sheet);
@@ -1856,10 +1860,12 @@ mod tests {
         std::fs::write(&path, "studio_repo = \"/s\"\nfuture = 1\n").unwrap();
         let read = || SettingsStore::open(path.clone()).0;
         cx.update(|_, cx| cx.set_global(read()));
+        cx.update(|window, _| window.activate_window());
+        let toast = |ws: &Workspace| ws.notifier.toast().map(|note| note.title.clone());
         ws.update(cx, |ws, cx| ws.watch_badges(cx));
         wait(cx, 1000);
         ws.read_with(cx, |ws, _| {
-            assert_eq!(ws.toast, None);
+            assert_eq!(toast(ws), None);
             assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 0)]);
         });
         let table = table(&ws, cx);
@@ -1867,24 +1873,31 @@ mod tests {
         table.update(cx, |t, cx| t.save(cx));
         pump(&mut te, &ws, cx);
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        // Another app is in front: the badge waits for the person.
+        cx.deactivate_window();
         pump(&mut te, &ws, cx);
         wait(cx, 1000);
+        assert!(read().settings.seen_badges.is_empty());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        wait(cx, 1000);
+        wait(cx, 2000);
         ws.read_with(cx, |ws, _| {
-            assert_eq!(ws.toast.as_deref(), Some("Badge unlocked: First Lock"));
+            assert_eq!(toast(ws).as_deref(), Some("Badge unlocked: First Lock"));
             // The gate and the lock of 1 stage.
             assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 150)]);
         });
         assert!(read().settings.seen_badges.contains("first-lock"));
         assert!(std::fs::read_to_string(&path).unwrap().contains("future = 1"), "the other keys stay");
         wait(cx, 4000);
-        ws.read_with(cx, |ws, _| assert_eq!(ws.toast, None, "it goes away by itself"));
+        ws.read_with(cx, |ws, _| assert_eq!(toast(ws), None, "it goes away by itself"));
         // The next start does not show it again.
         let engine = te.engine.clone();
         cx.update(|_, cx| cx.set_global(read()));
         let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
         again.update(cx, |ws, cx| ws.watch_badges(cx));
         wait(cx, 1000);
-        again.read_with(cx, |ws, _| assert!(ws.toast.is_none() && ws.progress.is_some()));
+        again.read_with(cx, |ws, _| assert!(toast(ws).is_none() && ws.progress.is_some()));
     }
 
     #[gpui_kit::test]

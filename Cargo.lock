@@ -6469,12 +6469,14 @@ dependencies = [
 name = "sdp-app"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "chrono",
  "dirs 7.0.0",
  "gpui-kit",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "sdp-agents",
  "sdp-core",
  "serde",

@@ -1,5 +1,6 @@
 //! The settings keys that the app shell adds to `settings.toml`.
 
+use chrono::NaiveDate;
 use sdp_core::{MAX_RUN_MINUTES, MAX_RUN_USD, MIN_RUN_MINUTES, MIN_RUN_USD, NotifyPrefs, valid_model_name};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,9 @@ pub struct ShellPrefs {
     pub run_minutes: u32,
     pub run_usd: Option<f64>,
     pub day_warn_usd: Option<f64>,
+    /// The day of the last warning about the cost: 1 for each day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_warned_on: Option<NaiveDate>,
     pub day_pause_usd: Option<f64>,
     pub question_research_max: u8,
     pub lower_level_near_limit: bool,
@@ -76,6 +80,7 @@ impl Default for ShellPrefs {
             run_minutes: 30,
             run_usd: None,
             day_warn_usd: None,
+            day_warned_on: None,
             day_pause_usd: None,
             question_research_max: 5,
             lower_level_near_limit: true,

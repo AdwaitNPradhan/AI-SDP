@@ -1,4 +1,4 @@
-//! The XP line of the sidebar, the page with the 8 badges, and the toast for a new badge.
+//! The XP line of the sidebar, the page with the 8 badges, and the text of the toast for a new badge.
 
 use std::collections::BTreeSet;
 
@@ -86,24 +86,6 @@ pub fn render_achievements(ws: &Workspace, t: Tokens) -> AnyElement {
             ),
         )
         .into_any_element()
-}
-
-pub fn render_toast(text: String, t: Tokens) -> impl IntoElement {
-    div()
-        .absolute()
-        // Under the header, so that it covers no button.
-        .top(px(72.))
-        .right_6()
-        .px_4()
-        .py_2()
-        .rounded(t.radius_card)
-        .bg(t.accent)
-        .text_color(t.on_accent)
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .shadow_md()
-        .child(text)
-        .with_animation("toast", Animation::new(std::time::Duration::from_millis(200)), |d, at| d.opacity(at))
 }
 
 #[cfg(test)]
