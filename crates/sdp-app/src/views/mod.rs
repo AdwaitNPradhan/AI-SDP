@@ -1,5 +1,6 @@
 pub mod achievements;
 pub mod composer;
+pub mod diff_view;
 pub mod feature_table;
 pub mod header;
 pub mod new_project;
