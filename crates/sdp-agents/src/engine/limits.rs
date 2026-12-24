@@ -101,7 +101,8 @@ pub(super) struct Paused {
 }
 
 impl Engine {
-    pub(super) fn limits(&self) -> RunLimits {
+    /// What the next runs get.
+    pub fn limits(&self) -> RunLimits {
         lock(&self.limits).clone()
     }
 
@@ -176,6 +177,17 @@ impl Engine {
     /// A new score decides again what research the project needs. A locked stage needs none.
     pub(super) fn forget_paused(&self, project: &str, stage: StageKind) {
         lock(&self.inner).paused.retain(|p| !(p.project == project && p.stage == stage));
+    }
+
+    /// For the engine that replaces `old`: the research that waits for a click goes on here. Gives the number of runs
+    /// that stay behind, because this engine has another studio folder.
+    pub fn take_paused(&self, old: &Engine) -> usize {
+        let paused = std::mem::take(&mut lock(&old.inner).paused);
+        if self.cfg.studio_root != old.cfg.studio_root {
+            return paused.len();
+        }
+        lock(&self.inner).paused = paused;
+        0
     }
 
     fn paused(&self, project: &str) -> Vec<(StageKind, RunPurpose)> {

@@ -899,6 +899,11 @@ impl Engine {
         }
     }
 
+    /// The runs of all projects that wait for the usage limit. They live in memory only.
+    pub fn waiting_runs(&self) -> usize {
+        lock(&self.inner).held.len()
+    }
+
     pub fn live_run_ids(&self) -> HashSet<String> {
         lock(&self.inner).live.keys().cloned().collect()
     }

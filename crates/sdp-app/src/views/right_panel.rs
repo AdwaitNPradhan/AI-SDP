@@ -2,12 +2,14 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::{PlanReview, RunView, StageKind, research_file};
 
 use super::parts::run_dot;
 use super::workspace::Workspace;
+use crate::pages::settings::{ADD_REMOTE, push_label};
 use crate::state::{CardStatus, dot_of, run_hint};
 use crate::theme::Tokens;
 
@@ -98,8 +100,11 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
         .children(ws.push_status.clone().map(|s| div().text_xs().text_color(t.mute).child(s)))
         .child(
             Button::new("push")
+                .debug_selector(|| "push".to_string())
                 .small()
-                .label("Push to team")
+                .label(push_label(ws.unpushed))
+                .disabled(ws.no_remote)
+                .when(ws.no_remote, |b| b.tooltip(ADD_REMOTE))
                 .on_click(cx.listener(|this, _, _, cx| this.push_to_team(cx))),
         )
 }

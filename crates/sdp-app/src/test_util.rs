@@ -33,6 +33,12 @@ pub fn limit_engine() -> TestEngine {
     ))
 }
 
+/// Each run answers with a score that passes and has 2 features to research.
+pub fn score_engine() -> TestEngine {
+    let score = concat!(env!("CARGO_MANIFEST_DIR"), "/../sdp-agents/tests/fixtures/claude/schema-v2.jsonl");
+    script_engine(&format!("cat > /dev/null; cat '{score}'"))
+}
+
 fn script_engine(script: &str) -> TestEngine {
     let te = engine_with("fake-cli");
     let program = te.dir.path().join("fake-cli");

@@ -323,6 +323,12 @@ impl FeatureTable {
         self.draft.features != self.saved.features || self.editing.as_ref().is_some_and(typed)
     }
 
+    /// The project with changes that are not saved. A new engine would lose them.
+    pub fn unsaved(&self, cx: &App) -> Option<&str> {
+        let shown = self.project.as_deref().filter(|_| self.is_dirty(cx));
+        shown.or_else(|| self.drafts.keys().next().map(String::as_str))
+    }
+
     /// A newer list came in while the person had changes.
     pub fn is_behind(&self, cx: &App) -> bool {
         self.is_dirty(cx) && self.draft.version != self.saved.version
@@ -641,40 +647,47 @@ impl Render for FeatureTable {
             div().text_xs().text_color(t.warn).child(text)
         });
         let notes = Some(self.saved.notes.trim()).filter(|n| !n.is_empty()).map(str::to_string);
-        let bar = self.enabled.then(|| {
+        // A lock can come in while there are changes: the person must be able to give them up.
+        let bar = (self.enabled || dirty).then(|| {
             h_flex()
                 .pt_2()
                 .gap_2()
                 .border_t_1()
                 .border_color(t.line)
-                .child(Button::new("add-feature").small().label("Add feature").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.change(cx, |e| {
-                            add_feature(e);
-                            Ok(())
-                        })
-                    },
-                )))
+                .when(self.enabled, |d| {
+                    d.child(Button::new("add-feature").small().label("Add feature").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.change(cx, |e| {
+                                add_feature(e);
+                                Ok(())
+                            })
+                        },
+                    )))
+                })
                 .child(div().flex_1())
                 .when(dirty, |d| {
                     d.child(
-                        Button::new("discard-features")
-                            .small()
-                            .ghost()
-                            .label("Discard changes")
-                            .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                        div().debug_selector(|| "discard-features".to_string()).child(
+                            Button::new("discard-features")
+                                .small()
+                                .ghost()
+                                .label("Discard changes")
+                                .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                        ),
                     )
                 })
-                .child(
-                    div().debug_selector(|| "save-features".to_string()).child(
-                        Button::new("save-features")
-                            .small()
-                            .primary()
-                            .label("Save")
-                            .disabled(!dirty)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-                )
+                .when(self.enabled, |d| {
+                    d.child(
+                        div().debug_selector(|| "save-features".to_string()).child(
+                            Button::new("save-features")
+                                .small()
+                                .primary()
+                                .label("Save")
+                                .disabled(!dirty)
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                    )
+                })
         });
         v_flex()
             .w_full()

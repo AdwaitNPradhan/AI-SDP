@@ -6,6 +6,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use sdp_core::{ProjectConfig, Track, slugify};
 
+use crate::shell::store::SettingsStore;
 use crate::theme::Tokens;
 
 pub enum NewProjectEvent {
@@ -17,6 +18,8 @@ pub struct NewProjectForm {
     name: Entity<InputState>,
     client: Entity<InputState>,
     score_bar: Entity<InputState>,
+    /// The score that the form started with.
+    first_score: String,
     stack: Entity<TextareaState>,
     track: Track,
     error: Option<String>,
@@ -26,10 +29,12 @@ impl EventEmitter<NewProjectEvent> for NewProjectForm {}
 
 impl NewProjectForm {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> NewProjectForm {
+        let score = cx.try_global::<SettingsStore>().map_or(80, |s| s.settings.prefs.new_project_score_bar);
         NewProjectForm {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Acme CRM")),
             client: cx.new(|cx| InputState::new(window, cx).placeholder("Acme Ltd")),
-            score_bar: cx.new(|cx| InputState::new(window, cx).default_value("80")),
+            first_score: score.to_string(),
+            score_bar: cx.new(|cx| InputState::new(window, cx).default_value(score.to_string())),
             stack: cx.new(|cx| TextareaState::new(window, cx).placeholder("Rust, Postgres, React … (optional)")),
             track: Track::Fixed,
             error: None,
@@ -40,9 +45,23 @@ impl NewProjectForm {
         self.name.update(cx, |name, cx| name.focus(window, cx));
     }
 
+    /// The person typed something here. A new engine would lose it.
+    pub fn has_text(&self, cx: &App) -> bool {
+        let typed = |text: &str| !text.trim().is_empty();
+        typed(&self.name.read(cx).value())
+            || typed(&self.client.read(cx).value())
+            || typed(&self.stack.read(cx).value())
+            || self.score_bar.read(cx).value().trim() != self.first_score
+    }
+
     #[cfg(test)]
     pub fn name_text(&self, cx: &App) -> String {
         self.name.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn score_text(&self, cx: &App) -> String {
+        self.score_bar.read(cx).value().to_string()
     }
 
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {

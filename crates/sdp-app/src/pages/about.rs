@@ -41,12 +41,15 @@ pub struct Checks {
     first_run: bool,
     /// Why the last choice was not saved.
     pub error: Option<String>,
+    /// The app that a new program restarts. None on the first-run card.
+    pub app: Option<WeakEntity<Workspace>>,
     runner: Runner,
 }
 
 impl Checks {
     pub fn new(studio: Option<PathBuf>, first_run: bool, runner: Runner, cx: &mut Context<Self>) -> Checks {
-        let mut this = Checks { studio, claude: None, results: None, run: 0, first_run, error: None, runner };
+        let mut this =
+            Checks { studio, claude: None, results: None, run: 0, first_run, error: None, app: None, runner };
         this.check(cx);
         this
     }
@@ -57,11 +60,7 @@ impl Checks {
         self.error = None;
         let run = self.run;
         let claude = self.claude.clone().unwrap_or_else(|| checks::claude_program(cx));
-        let mut settings = SettingsStore::settings(cx).clone();
-        if self.first_run {
-            // Start drops an agents folder that is gone, so the count does too.
-            settings.agents_dir = settings.agents_dir.filter(|dir| dir.is_dir());
-        }
+        let settings = SettingsStore::settings(cx).clone();
         let (studio, runner) = (self.studio.clone(), self.runner.clone());
         let work = cx.background_spawn(async move {
             let input = ChecksInput {
@@ -95,7 +94,12 @@ impl Checks {
     }
 
     pub fn can_start(&self) -> bool {
-        self.studio.is_some() && self.results.as_deref().is_some_and(checks::can_start)
+        self.studio.is_some() && self.results.as_deref().is_some_and(checks::can_start) && !self.bad_agents()
+    }
+
+    /// The engine does not open with these agents.
+    pub fn bad_agents(&self) -> bool {
+        self.results.iter().flatten().any(|c| c.id == CheckId::Agents && c.state == CheckState::Bad)
     }
 
     /// Asks for a folder (the studio) or a file (the CLI), then runs the checks again.
@@ -121,6 +125,11 @@ impl Checks {
         if self.first_run {
             self.claude = Some(path);
         } else {
+            let app = self.app.as_ref().and_then(|ws| ws.upgrade());
+            if let Some(why) = app.and_then(|ws| ws.read(cx).restart_block(cx)) {
+                self.error = Some(why);
+                return cx.notify();
+            }
             let program = path.to_string_lossy().into_owned();
             if let Err(e) = SettingsStore::change(cx, |s| s.prefs.claude_program = program) {
                 self.error = Some(e);
@@ -144,6 +153,9 @@ impl Render for Checks {
 /// (all agents, the person's own agents), or the load error.
 fn agent_counts(settings: &Settings, studio: Option<&Path>) -> Result<(usize, usize), String> {
     let failed = |e: String| format!("The agents could not be loaded: {e}. Check the agents folder, then check again.");
+    if let Some(dir) = &settings.agents_dir {
+        crate::agents::check_folder(dir).map_err(|why| format!("Agents folder {}: {why}", dir.display()))?;
+    }
     let base = settings.agents().map_err(|e| failed(e.to_string()))?;
     let own = studio.map(|s| s.join("agents")).unwrap_or_default(); // an empty path is a folder that is not there
     let catalog = AgentCatalog::load(&base, &own).map_err(|e| failed(e.to_string()))?;
@@ -274,8 +286,13 @@ pub fn render_about(ws: &mut Workspace, t: Tokens, cx: &mut Context<Workspace>) 
         .child(Button::new("check-setup").small().outline().label("Check setup").on_click(cx.listener(
             move |ws, _, _, cx| {
                 let studio = studio.clone();
-                ws.checks =
-                    Some(cx.new(|cx| Checks::new(Some(studio), false, Arc::new(checks::SystemRunner::default()), cx)));
+                let app = cx.weak_entity();
+                ws.checks = Some(cx.new(|cx| {
+                    let runner = Arc::new(checks::SystemRunner::default());
+                    let mut checks = Checks::new(Some(studio), false, runner, cx);
+                    checks.app = Some(app);
+                    checks
+                }));
                 cx.notify();
             },
         )));
@@ -306,6 +323,7 @@ pub fn render_about(ws: &mut Workspace, t: Tokens, cx: &mut Context<Workspace>) 
     let heading = |text: &'static str| div().pt_2().text_xs().text_color(t.mute).child(text);
     div()
         .id("about")
+        .debug_selector(|| "about".to_string())
         .size_full()
         .overflow_y_scroll()
         .child(
@@ -438,6 +456,28 @@ mod tests {
         checks.update(cx, |c, cx| c.use_claude("/opt/claude".into(), cx));
         cx.run_until_parked();
         checks.read_with(cx, |c, _| assert!(c.error.as_ref().unwrap().contains("could not be saved")));
+    }
+
+    #[gpui_kit::test]
+    fn a_program_from_the_card_waits_for_the_draft(cx: &mut TestAppContext) {
+        let (te, ws, cx) = start(cx);
+        let config = sdp_core::ProjectConfig::new("Acme CRM", "Acme", sdp_core::Track::Fixed);
+        te.engine.create_project(config).unwrap();
+        ws.update(cx, |ws, cx| {
+            ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx);
+            ws.select("acme-crm".into(), sdp_core::StageKind::Discuss, cx);
+        });
+        cx.run_until_parked();
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.set_text("my draft", window, cx)));
+        let checks = cx.new(|cx| {
+            let mut checks = Checks::new(None, false, Arc::new(Cli(false)), cx);
+            checks.app = Some(ws.downgrade());
+            checks
+        });
+        checks.update(cx, |c, cx| c.use_claude("/opt/claude".into(), cx));
+        checks.read_with(cx, |c, _| assert!(c.error.as_ref().unwrap().contains("Send or clear the draft")));
+        cx.update(|_, cx| assert_eq!(SettingsStore::settings(cx).prefs.claude_program, "claude"));
     }
 
     #[gpui_kit::test]
