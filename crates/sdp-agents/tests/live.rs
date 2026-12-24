@@ -113,6 +113,26 @@ async fn live_read_only_run() {
     save(d.path(), "live-text.jsonl");
 }
 
+/// Keeps the raw `system`/`init` and `rate_limit_event` lines of 1 short run in
+/// `target/live-limit.jsonl`, to read the real field names. The file stays out of the repo: it
+/// holds account limits and local paths.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn records_rate_limit_event() {
+    if !live() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let ev = run(spec(d.path(), "Reply with the word ok.", ToolPolicy::ReadOnly, None)).await;
+    assert!(done(&ev).is_some(), "run did not end Done: {:?}", ev.last());
+    let raw = std::fs::read_to_string(d.path().join("runs/live/raw.log")).expect("raw.log");
+    let wanted = |l: &&str| l.contains("\"rate_limit_event\"") || l.contains("\"subtype\":\"init\"");
+    let lines: Vec<&str> = raw.lines().filter(wanted).collect();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/live-limit.jsonl");
+    std::fs::write(&out, lines.join("\n")).unwrap();
+    eprintln!("saved {} lines to {}", lines.len(), out.display());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_schema_run() {
@@ -193,7 +213,8 @@ async fn live_discuss_flow() {
             studio_root: studio.clone(),
             agents_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/agents"),
             max_parallel: 4,
-            default_model: MODEL.into(),
+            default_model: sdp_core::ModelChoice::parse(MODEL),
+            purpose_levels: Default::default(),
             claude_program: "claude".into(),
             run_timeout: Duration::from_secs(600),
             rt: tokio::runtime::Handle::current(),
@@ -213,7 +234,7 @@ async fn live_discuss_flow() {
          Not in scope: payments, recipes.\nConstraints: 2 weeks, web app.\n",
     )
     .unwrap();
-    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], model: None };
+    let msg = PersonMessage { text: "Here is the plan.".into(), attachments: vec![plan], ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(900);
@@ -232,11 +253,8 @@ async fn live_discuss_flow() {
     let lead = "specialized-master-plan-architect";
     let view = engine.stage_view("live-check", StageKind::Discuss).unwrap();
     let session = view.state.sessions.get(lead).cloned().expect("critic session");
-    let msg = PersonMessage {
-        text: "One change: the budget is fixed. Score the plan again.".into(),
-        attachments: vec![],
-        model: None,
-    };
+    let msg =
+        PersonMessage { text: "One change: the budget is fixed. Score the plan again.".into(), ..Default::default() };
     engine.send_message("live-check", StageKind::Discuss, msg).unwrap();
     let scores = |v: &sdp_agents::StageView| -> Vec<RunView> {
         v.thread

@@ -1,8 +1,9 @@
 //! The stage thread: person messages, streaming run cards, the score card and system notes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
@@ -10,11 +11,17 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
-use sdp_core::{PlanReview, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
+use sdp_core::WebAnswer;
+use sdp_core::{
+    Chapter, PlanReview, Question, RowKey, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem,
+};
+
+use super::question_cards::{QuestionCards, QuestionCardsEvent};
+use super::rail::{Rail, render_rail};
 
 use crate::state::is_image;
-use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
-use crate::theme::Tokens;
+use crate::state::{CardStatus, LiveRun, Place, apply_run_event, purpose_label, score_rows, time_label};
+use crate::theme::{MONO, Tokens};
 
 pub struct ThreadView {
     engine: Arc<Engine>,
@@ -25,32 +32,157 @@ pub struct ThreadView {
     scroller: Entity<MessageScrollerState>,
     score_bar: u8,
     research: (usize, usize),
-    /// The shown project and stage; attachment paths are relative to its folder.
-    place: Option<(String, StageKind)>,
+    /// The shown chat; attachment paths are relative to the folder of its stage.
+    place: Option<Place>,
+    /// The chat that keeps the conversations of its agents, when the shown one does.
+    keeper: Option<String>,
+    /// Where the person stopped to read in the chats that are not on screen.
+    tops: HashMap<Place, ListOffset>,
+    /// What an empty chat says.
+    hint: Option<&'static str>,
+    /// The open questions of the latest review; drawn under the latest score card only.
+    cards: Entity<QuestionCards>,
+    /// The run id of the latest score card that holds a valid review.
+    latest_score: Option<String>,
+    /// False when the stage is locked.
+    open: bool,
+    /// The row whose text was copied last.
+    copied: Option<usize>,
+    chapters: Vec<Chapter>,
+    chapters_open: bool,
+    _subs: Vec<Subscription>,
 }
+
+pub enum ThreadEvent {
+    /// The person wants an ended run to start again.
+    Retry(String),
+    /// The person sends the same message again.
+    Resend(String),
+    /// The person changes this message; the new text goes to a new chat.
+    Edit { at: RowKey, text: String },
+    /// A new chat goes on from this message.
+    Fork(RowKey),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAction {
+    Copy,
+    Retry,
+    Edit,
+    Fork,
+}
+
+impl EventEmitter<ThreadEvent> for ThreadView {}
 
 impl ThreadView {
     pub fn new(engine: Arc<Engine>, cx: &mut Context<Self>) -> ThreadView {
+        let cards = cx.new(|_| QuestionCards::new(engine.clone()));
+        let sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
+            if let QuestionCardsEvent::Resized = ev {
+                this.remeasure_latest_score(cx);
+            }
+        });
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        // The rail marks the chapter on screen.
+        let scrolled = cx.observe(&scroller, |_, _, cx| cx.notify());
         ThreadView {
             engine,
             items: vec![],
             live: HashMap::new(),
             open_tools: HashSet::new(),
-            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            scroller,
             score_bar: 80,
             research: (0, 0),
             place: None,
+            keeper: None,
+            tops: HashMap::new(),
+            hint: None,
+            cards,
+            latest_score: None,
+            open: true,
+            copied: None,
+            chapters: vec![],
+            chapters_open: false,
+            _subs: vec![sub, scrolled],
         }
     }
 
-    pub fn set_place(&mut self, slug: String, stage: StageKind) {
-        self.place = Some((slug, stage));
+    pub fn cards(&self) -> Entity<QuestionCards> {
+        self.cards.clone()
+    }
+
+    /// The open questions and web answers of the shown stage, for the cards.
+    pub fn set_questions(
+        &mut self,
+        questions: Vec<Question>,
+        web: BTreeMap<String, WebAnswer>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.open = enabled;
+        // The questions belong to the stage: typed answers stay while the person looks at another chat.
+        let place = self.place.as_ref().map(|p| (p.project.clone(), p.stage));
+        self.cards.update(cx, |c, cx| c.set_data(place, questions, web, enabled, cx));
+    }
+
+    fn find_latest_score(&self) -> Option<String> {
+        let scored = |item: &ThreadItem| match item {
+            ThreadItem::Run(r) if r.purpose == RunPurpose::Score && r.review().is_some() => Some(r.run_id.clone()),
+            _ => None,
+        };
+        self.items.iter().rev().find_map(scored)
+    }
+
+    /// The cards move to the newest score card: both rows change height.
+    fn update_latest_score(&mut self, cx: &mut Context<Self>) {
+        let latest = self.find_latest_score();
+        if latest != self.latest_score {
+            let before = std::mem::replace(&mut self.latest_score, latest);
+            if let Some(i) = before.and_then(|id| self.index_of(&id)) {
+                self.remeasure(i, cx);
+            }
+            self.remeasure_latest_score(cx);
+        }
+    }
+
+    fn remeasure_latest_score(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.latest_score.clone().and_then(|id| self.index_of(&id)) {
+            self.remeasure(i, cx);
+        }
+    }
+
+    pub fn set_place(&mut self, place: Place, keeper: Option<String>, hint: Option<&'static str>, cx: &App) {
+        (self.keeper, self.hint) = (keeper, hint);
+        if self.place.as_ref() == Some(&place) {
+            return;
+        }
+        if let Some(left) = self.place.replace(place) {
+            let scroller = self.scroller.read(cx);
+            // At the end, the chat opens at its end again: new lines can come.
+            if !scroller.is_following_tail() {
+                self.tops.insert(left, scroller.logical_scroll_top());
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
+        self.latest_score = self.find_latest_score();
+        self.copied = None;
+        self.chapters = sdp_core::chapters(&self.items);
+        self.chapters_open = false;
         let n = self.items.len();
-        self.scroller.update(cx, |s, cx| s.reset(n, cx));
+        let top = self.place.as_ref().and_then(|p| self.tops.remove(p));
+        self.scroller.update(cx, |s, cx| {
+            s.reset(n, cx);
+            if let Some(top) = top {
+                s.scroll_to_offset(top, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -68,7 +200,7 @@ impl ThreadView {
                 self.push(ThreadItem::Person { ts, author, text, attachments, to_agent }, cx)
             }
             ThreadEntry::System { ts, text } => self.push(ThreadItem::System { ts, text }, cx),
-            ThreadEntry::RunStarted { ts, run_id, agent, purpose } => {
+            ThreadEntry::RunStarted { ts, run_id, agent, purpose, level, model, .. } => {
                 self.live.entry(run_id.clone()).or_default();
                 let run = RunView {
                     run_id,
@@ -78,21 +210,51 @@ impl ThreadView {
                     text: String::new(),
                     structured: None,
                     started: ts,
+                    ended: None,
+                    level,
+                    model,
+                    usage: None,
                 };
                 self.push(ThreadItem::Run(run), cx)
             }
-            ThreadEntry::RunEnded { run_id, status, text, structured, .. } => {
+            ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 self.forget_live(&run_id, status, &text);
                 if let Some(i) = self.index_of(&run_id) {
                     if let ThreadItem::Run(r) = &mut self.items[i] {
                         r.state = RunState::Ended(status);
+                        r.ended = Some(ts);
                         r.text = text;
                         r.structured = structured;
+                        r.usage = usage;
+                        r.model = model.or(r.model.take());
                     }
                     self.remeasure(i, cx);
+                    self.update_latest_score(cx);
                 }
             }
         }
+        self.chapters = sdp_core::chapters(&self.items);
+    }
+
+    pub fn show_chapters(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.chapters_open != open {
+            self.chapters_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to the row where a chapter starts.
+    pub fn go_to_chapter(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.chapters_open = false;
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(index, cx));
+        cx.notify();
+    }
+
+    /// The chapter on screen: the last one that starts at or above the top row.
+    fn chapter_now(&self, cx: &App) -> usize {
+        let scroller = self.scroller.read(cx);
+        let top = if scroller.is_following_tail() { usize::MAX } else { scroller.logical_scroll_top().item_ix };
+        self.chapters.iter().rposition(|c| c.index <= top).unwrap_or(0)
     }
 
     /// A run of a stage that is not on screen ended: keep its final status for when it is shown.
@@ -109,17 +271,182 @@ impl ThreadView {
         }
     }
 
-    /// Runs of this stage that have started and not ended.
-    pub fn live_count(&self) -> usize {
-        self.items.iter().filter(|i| matches!(i, ThreadItem::Run(r) if r.state == RunState::Running)).count()
+    /// The state of a run. The run card, the circles and their hover text all read it here.
+    pub fn status_of(&self, run: &RunView) -> CardStatus {
+        match run.state {
+            RunState::Ended(s) => CardStatus::from_ended(s, &run.text),
+            RunState::Running => self.live.get(&run.run_id).map(|l| l.status.clone()).unwrap_or_default(),
+        }
     }
 
+    pub fn runs(&self) -> impl DoubleEndedIterator<Item = &RunView> {
+        self.items.iter().filter_map(|i| match i {
+            ThreadItem::Run(r) => Some(r),
+            _ => None,
+        })
+    }
+
+    /// No later run did the same work.
+    fn is_latest(&self, run: &RunView) -> bool {
+        let same = |r: &&RunView| r.agent == run.agent && r.purpose == run.purpose;
+        self.runs().rev().find(same).is_some_and(|r| r.run_id == run.run_id)
+    }
+
+    /// A failed or interrupted run, when no later run did the same work.
+    pub fn can_retry(&self, run: &RunView) -> bool {
+        let RunState::Ended(status) = run.state else { return false };
+        let unfinished = match run.purpose {
+            // The brief is the first message of its chat: after that message it has no use.
+            RunPurpose::ChatBrief => {
+                (status != RunStatus::Done || run.text.trim().is_empty())
+                    && !self.items.iter().any(|i| matches!(i, ThreadItem::Person { .. }))
+            }
+            _ => matches!(status, RunStatus::Failed | RunStatus::Interrupted),
+        };
+        unfinished && self.is_latest(run)
+    }
+
+    /// The actions under a message, and whether each is on. A run that is not over has none.
+    pub fn actions(&self, i: usize) -> Vec<(MessageAction, bool)> {
+        use MessageAction::*;
+        // The agent can also work for another chat that shares its conversation.
+        let busy = |agent: &str| {
+            self.runs().any(|r| r.agent == agent && r.state == RunState::Running)
+                || self
+                    .place
+                    .as_ref()
+                    .is_some_and(|p| self.engine.agent_busy(&p.project, p.stage, self.keeper.as_deref(), agent))
+        };
+        let free = |agent: &str| self.open && !busy(agent);
+        match self.items.get(i) {
+            Some(ThreadItem::Person { to_agent, .. }) => {
+                let free = to_agent.as_deref().map_or(self.open, free);
+                vec![(Copy, true), (Retry, free), (Edit, self.open), (Fork, free)]
+            }
+            Some(ThreadItem::Run(r)) if r.state != RunState::Running => {
+                let mut acts = vec![(Copy, true)];
+                if r.purpose != RunPurpose::ChatBrief {
+                    // A failed run has its Retry at the top of the card.
+                    acts.extend((!self.can_retry(r)).then(|| (Retry, free(&r.agent))));
+                    acts.push((Fork, free(&r.agent)));
+                }
+                acts
+            }
+            _ => vec![],
+        }
+    }
+
+    fn act(&mut self, i: usize, action: MessageAction, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(i) else { return };
+        let (text, run_id) = match item {
+            ThreadItem::Person { text, .. } => (text.clone(), None),
+            // The source text, not the drawn one.
+            ThreadItem::Run(r) => {
+                (r.review().map_or_else(|| r.text.clone(), |v| v.to_markdown()), Some(r.run_id.clone()))
+            }
+            ThreadItem::System { .. } => return,
+        };
+        match (action, run_id) {
+            (MessageAction::Copy, _) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.copied = Some(i);
+                cx.notify();
+            }
+            (MessageAction::Retry, Some(id)) => cx.emit(ThreadEvent::Retry(id)),
+            (MessageAction::Retry, None) => cx.emit(ThreadEvent::Resend(text)),
+            (MessageAction::Edit, _) => cx.emit(ThreadEvent::Edit { at: item.key(), text }),
+            (MessageAction::Fork, _) => cx.emit(ThreadEvent::Fork(item.key())),
+        }
+    }
+
+    /// The time and the actions of a message. The row keeps its height; the text shows on hover.
+    fn render_actions(&self, i: usize, ts: DateTime<Utc>, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
+        let group = SharedString::from(format!("row-{i}"));
+        // Look checks: SDP_SEED_ACTS=1 shows the row without the mouse.
+        let seen = cfg!(feature = "dev-seed") && std::env::var_os("SDP_SEED_ACTS").is_some();
+        let rest = if seen { 1. } else { 0. };
+        let shy = |d: Div| d.opacity(rest).group_hover(group.clone(), |s| s.opacity(1.));
+        let mut row = h_flex()
+            .h(px(20.))
+            .gap_1p5()
+            .text_xs()
+            .text_color(t.mute)
+            .child(shy(div()).font_family(MONO).child(time_label(ts, Utc::now())));
+        for (action, on) in self.actions(i) {
+            let me = me.clone();
+            let label = match action {
+                MessageAction::Copy if self.copied == Some(i) => "Copied",
+                MessageAction::Copy => "Copy",
+                MessageAction::Retry => "Retry",
+                MessageAction::Edit => "Edit",
+                MessageAction::Fork => "Fork",
+            };
+            let button = div()
+                .id(SharedString::from(format!("act-{i}-{action:?}")))
+                .debug_selector(|| format!("act-{i}-{action:?}"))
+                .px_0p5()
+                .rounded_sm()
+                .opacity(if on { rest } else { rest * 0.45 })
+                .group_hover(group.clone(), move |s| s.opacity(if on { 1. } else { 0.45 }))
+                .child(label)
+                .when(on, |d| {
+                    d.cursor_pointer()
+                        .tab_index(0)
+                        .hover(move |s| s.text_color(t.ink))
+                        .focus_visible(move |s| s.opacity(1.).bg(t.wash))
+                        .on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |v, cx| v.act(i, action, cx));
+                        })
+                });
+            row = row.child(shy(div()).child("·")).child(button);
+        }
+        row
+    }
+
+    #[cfg(test)]
+    pub fn items_for_test(&self) -> &[ThreadItem] {
+        &self.items
+    }
+
+    /// The latest run of each research.
+    pub fn research_runs(&self) -> impl Iterator<Item = &RunView> {
+        let research =
+            |r: &&RunView| matches!(r.purpose, RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. });
+        self.runs().filter(research).filter(|r| self.is_latest(r))
+    }
+
+    #[cfg(test)]
+    pub fn top_row_for_test(&self, cx: &App) -> usize {
+        self.scroller.read(cx).logical_scroll_top().item_ix
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to_row_for_test(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(i, cx));
+    }
+
+    /// Adds a row, unless the read of the file was later than this news and holds it already.
     fn push(&mut self, item: ThreadItem, cx: &mut Context<Self>) {
+        let key = item.key();
+        if self.items.iter().rev().any(|i| i.is(&key)) {
+            return;
+        }
         self.items.push(item);
         self.scroller.update(cx, |s, cx| {
             s.append(1, cx);
         });
         cx.notify();
+    }
+
+    /// Brings a run card to the top. False when the thread has no such run.
+    pub fn scroll_to_run(&mut self, run_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.index_of(run_id) else { return false };
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(i, cx))
+    }
+
+    /// Brings the question cards into view; they are part of the latest score card.
+    pub fn scroll_to_questions(&mut self, cx: &mut Context<Self>) -> bool {
+        self.latest_score.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
     }
 
     fn index_of(&self, run_id: &str) -> Option<usize> {
@@ -154,60 +481,80 @@ impl ThreadView {
         let t = Tokens::get(cx);
         let Some(item) = self.items.get(i) else { return div().into_any_element() };
         let row = match item {
-            ThreadItem::Person { author, text, attachments, to_agent, .. } => {
+            ThreadItem::Person { ts, author, text, attachments, to_agent } => {
                 let to = to_agent.as_ref().map(|a| format!(" → {}", self.engine.agent_name(a))).unwrap_or_default();
-                h_flex().justify_end().child(
-                    v_flex()
-                        .max_w(px(560.))
-                        .gap_1()
-                        .p_3()
-                        .rounded_lg()
-                        .bg(t.accent.opacity(0.10))
-                        .child(div().text_xs().text_color(t.muted).child(format!("{author}{to}")))
-                        .child(div().text_sm().child(text.clone()))
-                        .when_some(self.place.as_ref(), |d, (slug, stage)| {
-                            // Thread files can come from teammates: draw only plain files inside this stage.
-                            let images = attachments
-                                .iter()
-                                .filter(|a| is_image(a))
-                                .filter_map(|a| self.engine.input_path(slug, *stage, a))
-                                .map(|p| img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md());
-                            d.child(h_flex().gap_2().flex_wrap().children(images))
-                        })
-                        .when(attachments.iter().any(|a| !is_image(a)), |d| {
-                            let files: Vec<&str> =
-                                attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
-                            d.child(
-                                div().text_xs().text_color(t.muted).child(format!("Attached: {}", files.join(", "))),
-                            )
-                        }),
-                )
+                v_flex()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        v_flex()
+                            .max_w(px(560.))
+                            .gap_1()
+                            .px_4()
+                            .py_2p5()
+                            .rounded(t.radius_card)
+                            .bg(t.soft)
+                            .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
+                            .child(div().text_sm().child(text.clone()))
+                            .when_some(self.place.as_ref(), |d, place| {
+                                // Thread files can come from teammates: draw only plain files inside this stage.
+                                let images = attachments
+                                    .iter()
+                                    .filter(|a| is_image(a))
+                                    .filter_map(|a| self.engine.input_path(&place.project, place.stage, a))
+                                    .map(|p| {
+                                        img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md()
+                                    });
+                                d.child(h_flex().gap_2().flex_wrap().children(images))
+                            })
+                            .when(attachments.iter().any(|a| !is_image(a)), |d| {
+                                let files: Vec<&str> =
+                                    attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
+                                d.child(
+                                    div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))),
+                                )
+                            }),
+                    )
+                    .child(self.render_actions(i, *ts, me, t))
             }
             ThreadItem::System { text, .. } => {
-                h_flex().justify_center().child(div().text_xs().text_color(t.muted).child(text.clone()))
+                h_flex().justify_center().child(div().text_xs().text_color(t.mute).child(text.clone()))
             }
-            ThreadItem::Run(run) => h_flex().child(self.render_card(run, me, t)),
+            ThreadItem::Run(run) => {
+                let latest = self.latest_score.as_deref() == Some(run.run_id.as_str());
+                let cards = (latest && !self.cards.read(cx).is_empty()).then(|| self.cards.clone());
+                let over = run.state != RunState::Running;
+                v_flex()
+                    .gap_1()
+                    .child(self.render_card(run, cards, me, t))
+                    .children(over.then(|| self.render_actions(i, run.started, me, t)))
+            }
         };
-        row.px_4().py_2().into_any_element()
+        // One centred reading column, at most 760 px wide.
+        let group = SharedString::from(format!("row-{i}"));
+        h_flex().group(group).justify_center().px_6().py_1().child(row.w_full().max_w(px(760.))).into_any_element()
     }
 
-    fn render_card(&self, run: &RunView, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
+    fn render_card(
+        &self,
+        run: &RunView,
+        cards: Option<Entity<QuestionCards>>,
+        me: &WeakEntity<ThreadView>,
+        t: Tokens,
+    ) -> Div {
         let live = self.live.get(&run.run_id).cloned().unwrap_or_default();
-        let status = match &run.state {
-            RunState::Ended(s) => CardStatus::from_ended(*s, &run.text),
-            RunState::Running => live.status.clone(),
-        };
+        let status = self.status_of(run);
         let status_color = match status {
-            CardStatus::Done => t.ok,
+            CardStatus::Done => t.accent,
             CardStatus::Failed(_) | CardStatus::Interrupted => t.danger,
-            CardStatus::Cancelled => t.muted,
+            CardStatus::Cancelled => t.mute,
             CardStatus::Waiting | CardStatus::Running => t.accent,
         };
         let run_id = run.run_id.clone();
         let header = h_flex()
             .gap_2()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.engine.agent_name(&run.agent)))
-            .child(div().text_xs().text_color(t.muted).child(purpose_label(&run.purpose)))
+            .child(div().text_xs().text_color(t.mute).child(purpose_label(&run.purpose)))
             .child(div().flex_1())
             .child(div().text_xs().text_color(status_color).child(status.label()))
             .when(status.is_live(), |h| {
@@ -219,15 +566,29 @@ impl ThreadView {
                         .label("Cancel")
                         .on_click(move |_, _, _| engine.cancel_run(&id)),
                 )
+            })
+            .when(self.can_retry(run), |h| {
+                let (me, id) = (me.clone(), run_id.clone());
+                h.child(Button::new(SharedString::from(format!("retry-{run_id}"))).xsmall().label("Retry").on_click(
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |_, cx| cx.emit(ThreadEvent::Retry(id.clone())));
+                    },
+                ))
             });
 
+        // Level, model, time, tokens and cost of the run, as far as they are known.
+        let line = crate::state::readout(run.level, run.model.as_deref(), run.usage.as_ref());
+        let readout =
+            (!line.is_empty()).then(|| div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(line));
+
         let body: AnyElement = match &status {
-            CardStatus::Waiting => div().text_sm().text_color(t.muted).child("Waiting to start…").into_any_element(),
+            CardStatus::Waiting => div().text_sm().text_color(t.mute).child("Waiting to start…").into_any_element(),
             // Plain text while streaming: no Markdown parse on every chunk.
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
-            CardStatus::Done if run.purpose == RunPurpose::Score => match valid_review(run) {
-                Some(review) => self.render_score(&review, t).into_any_element(),
+            CardStatus::Done if run.purpose == RunPurpose::Score => match run.review() {
+                // The cards show the open questions, so the plain list stays only on earlier cards.
+                Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
                 None => markdown(run).into_any_element(),
             },
             _ => markdown(run).into_any_element(),
@@ -243,7 +604,7 @@ impl ThreadView {
                     div()
                         .id(SharedString::from(format!("tools-{}", run.run_id)))
                         .text_xs()
-                        .text_color(t.muted)
+                        .text_color(t.mute)
                         .cursor_pointer()
                         .child(format!(
                             "{} {} tool call{}",
@@ -255,26 +616,15 @@ impl ThreadView {
                             let _ = me.update(cx, |v, cx| v.toggle_tools(&id, cx));
                         }),
                 )
-                .when(open, |d| d.child(div().text_xs().text_color(t.muted).child(live.tool_names.join(", "))))
+                .when(open, |d| d.child(div().text_xs().text_color(t.mute).child(live.tool_names.join(", "))))
         });
 
-        v_flex()
-            .w_full()
-            .max_w(px(760.))
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(t.border)
-            .bg(t.panel)
-            .child(header)
-            .children(tools)
-            .child(body)
+        v_flex().w_full().gap_2().child(header).children(readout).children(tools).child(body).children(cards)
     }
 
-    fn render_score(&self, review: &PlanReview, t: Tokens) -> Div {
+    fn render_score(&self, review: &PlanReview, list_questions: bool, t: Tokens) -> Div {
         let total = review.total();
-        let total_color = if total >= self.score_bar { t.ok } else { t.warn };
+        let total_color = if total >= self.score_bar { t.accent } else { t.warn };
         let mut rows = v_flex().gap_1();
         for (label, weight, score, reason) in score_rows(review) {
             // The reason gets its own line: in the bar row it could not wrap and ran past the card.
@@ -291,12 +641,12 @@ impl ThreadView {
                                     .w(px(100.))
                                     .h(px(6.))
                                     .rounded_full()
-                                    .bg(t.border)
+                                    .bg(t.line)
                                     .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
                             )
-                            .child(div().w(px(28.)).child(score.to_string())),
+                            .child(div().w(px(28.)).font_family(MONO).child(score.to_string())),
                     )
-                    .child(div().w_full().text_color(t.muted).child(reason)),
+                    .child(div().w_full().text_color(t.mute).child(reason)),
             );
         }
         let (done, n) = self.research;
@@ -306,27 +656,27 @@ impl ThreadView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().text_2xl().font_weight(FontWeight::BOLD).text_color(total_color).child(total.to_string()),
+                        div()
+                            .font_family(MONO)
+                            .text_2xl()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(total_color)
+                            .child(total.to_string()),
                     )
-                    .child(div().text_sm().text_color(t.muted).child(format!("of 100 · bar {}", self.score_bar))),
+                    .child(div().text_sm().text_color(t.mute).child(format!("of 100 · bar {}", self.score_bar))),
             )
             .child(div().text_sm().child(review.summary.clone()))
             .child(rows)
-            .when(!review.missing_questions.is_empty(), |d| {
+            .when(list_questions && !review.questions.is_empty(), |d| {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
-                    .children(review.missing_questions.iter().map(|q| div().text_sm().child(format!("• {q}"))))
+                    .children(review.questions.iter().map(|q| div().text_sm().child(format!("• {}", q.text))))
             })
-            .child(div().text_xs().text_color(t.muted).child(if total >= self.score_bar {
+            .child(div().text_xs().text_color(t.mute).child(if total >= self.score_bar {
                 format!("Research {done}/{n}")
             } else {
                 format!("Research starts when the score reaches {}.", self.score_bar)
             }))
     }
-}
-
-fn valid_review(run: &RunView) -> Option<PlanReview> {
-    let review: PlanReview = serde_json::from_value(run.structured.clone()?).ok()?;
-    review.validate().ok().map(|_| review)
 }
 
 impl Render for ThreadView {
@@ -339,7 +689,24 @@ impl Render for ThreadView {
         })
         .jump_button(true)
         .with_bottom_fade(t.bg);
-        div().size_full().child(rows)
+        let hint = self.hint.filter(|_| self.items.is_empty());
+        // Look checks: SDP_SEED_RAIL=1 shows the open list without the mouse.
+        let seen = cfg!(feature = "dev-seed") && std::env::var_os("SDP_SEED_RAIL").is_some();
+        // 1 chapter is no choice.
+        let rail = (self.chapters.len() > 1).then(|| Rail {
+            chapters: &self.chapters,
+            rows: self.items.len(),
+            now: self.chapter_now(cx),
+            open: self.chapters_open || seen,
+        });
+        div()
+            .size_full()
+            .relative()
+            .when_some(hint, |d, hint| {
+                d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint)
+            })
+            .when(hint.is_none(), |d| d.child(rows))
+            .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)))
     }
 }
 
@@ -370,7 +737,7 @@ mod tests {
                 .iter()
                 .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 90, reason: "ok".into() })
                 .collect(),
-            missing_questions: vec!["Who signs off?".into()],
+            questions: vec![],
             features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
         };
         view.update(cx, |v, cx| {
@@ -385,15 +752,7 @@ mod tests {
                 },
                 cx,
             );
-            v.on_entry(
-                ThreadEntry::RunStarted {
-                    ts: now,
-                    run_id: "r1".into(),
-                    agent: "lead".into(),
-                    purpose: RunPurpose::Score,
-                },
-                cx,
-            );
+            v.on_entry(ThreadEntry::run_started(now, "r1", "lead", RunPurpose::Score), cx);
             v.on_run_event("r1", AgentEvent::Spawned { pid: 1 }, cx);
             v.on_run_event("r1", AgentEvent::Text("thinking".into()), cx);
         });
@@ -405,28 +764,14 @@ mod tests {
         view.update(cx, |v, cx| {
             v.on_run_event("r1", AgentEvent::Done { result: String::new(), structured: None }, cx);
             let structured = Some(serde_json::to_value(&review).unwrap());
-            v.on_entry(
-                ThreadEntry::RunEnded {
-                    ts: now,
-                    run_id: "r1".into(),
-                    status: RunStatus::Done,
-                    text: String::new(),
-                    structured,
-                },
-                cx,
-            );
+            v.on_entry(ThreadEntry::run_ended(now, "r1", RunStatus::Done, "", structured), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |v, _| {
+            assert_eq!(v.latest_score.as_deref(), Some("r1"), "the question cards go under this card");
             assert_eq!(v.items.len(), 2);
             assert!(matches!(&v.items[1], ThreadItem::Run(r) if r.structured.is_some()));
-            assert!(
-                super::valid_review(match &v.items[1] {
-                    ThreadItem::Run(r) => r,
-                    _ => unreachable!(),
-                })
-                .is_some()
-            );
+            assert!(matches!(&v.items[1], ThreadItem::Run(r) if r.review().is_some() && r.ended.is_some()));
         });
     }
 }

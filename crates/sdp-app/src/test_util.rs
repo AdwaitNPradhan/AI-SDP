@@ -7,7 +7,7 @@ use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 pub struct TestEngine {
     pub engine: Arc<Engine>,
     pub dir: tempfile::TempDir,
-    pub _rx: tokio::sync::mpsc::UnboundedReceiver<EngineUpdate>,
+    pub rx: tokio::sync::mpsc::UnboundedReceiver<EngineUpdate>,
     pub _rt: tokio::runtime::Runtime,
 }
 
@@ -15,7 +15,22 @@ fn git(root: &std::path::Path, args: &[&str]) {
     assert!(std::process::Command::new("git").arg("-C").arg(root).args(args).status().unwrap().success());
 }
 
+/// The CLI does not exist: runs fail fast with "claude not found".
 pub fn test_engine() -> TestEngine {
+    engine_with("no-such-claude")
+}
+
+/// The CLI takes its time: runs stay live until the test ends.
+pub fn slow_engine() -> TestEngine {
+    let te = engine_with("slow-claude");
+    let program = te.dir.path().join("slow-claude");
+    std::fs::write(&program, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    te
+}
+
+/// Never the real CLI: `program` is a file in the temp folder of the test.
+fn engine_with(program: &str) -> TestEngine {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let studio = dir.path().join("studio");
@@ -40,11 +55,11 @@ pub fn test_engine() -> TestEngine {
         studio_root: studio,
         agents_dir: dir.path().join("agents"),
         max_parallel: 1,
-        default_model: "opus".into(),
-        // Never the real CLI: runs fail fast with "claude not found".
-        claude_program: dir.path().join("no-such-claude").to_string_lossy().into_owned().into(),
+        default_model: sdp_core::ModelChoice::Auto,
+        purpose_levels: Default::default(),
+        claude_program: dir.path().join(program).to_string_lossy().into_owned().into(),
         run_timeout: std::time::Duration::from_secs(5),
         rt: rt.handle().clone(),
     };
-    TestEngine { engine: Engine::new(cfg, tx).unwrap(), dir, _rx: rx, _rt: rt }
+    TestEngine { engine: Engine::new(cfg, tx).unwrap(), dir, rx, _rt: rt }
 }

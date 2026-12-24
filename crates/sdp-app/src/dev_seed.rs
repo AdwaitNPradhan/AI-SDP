@@ -49,19 +49,8 @@ pub fn seed(engine: &Engine) {
                 to_agent: None,
             }],
             1 => vec![
-                ThreadEntry::RunStarted {
-                    ts,
-                    run_id: format!("seed-{i}"),
-                    agent: "seed-agent".into(),
-                    purpose: RunPurpose::Chat,
-                },
-                ThreadEntry::RunEnded {
-                    ts,
-                    run_id: format!("seed-{i}"),
-                    status: RunStatus::Done,
-                    text: body.into(),
-                    structured: None,
-                },
+                ThreadEntry::run_started(ts, &format!("seed-{i}"), "seed-agent", RunPurpose::Chat),
+                ThreadEntry::run_ended(ts, &format!("seed-{i}"), RunStatus::Done, body, None),
             ],
             _ => vec![ThreadEntry::System { ts, text: format!("Note {i}") }],
         };
@@ -71,8 +60,158 @@ pub fn seed(engine: &Engine) {
         }
         i += if i % 4 == 1 { 2 } else { 1 };
     }
-    let path = engine.stage_dir(&slug, StageKind::Discuss).join("thread.jsonl");
+    let stage = engine.stage_dir(&slug, StageKind::Discuss);
+    if std::env::var_os("SDP_SEED_REVIEW").is_some() {
+        lines.push_str(&seed_review(&stage));
+    }
+    let path = stage.join("thread.jsonl");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("thread file");
     std::io::Write::write_all(&mut f, lines.as_bytes()).expect("write seed");
+    seed_chats(&stage, &slug);
     eprintln!("dev-seed: {slug} has {n} thread entries");
+}
+
+/// 2 more chats in Discuss: 1 with a message and a reply, 1 with nothing in it.
+fn seed_chats(stage: &std::path::Path, slug: &str) {
+    use sdp_core::Memory;
+    let root = stage.ancestors().nth(4).expect("studio root");
+    let studio = sdp_core::Studio::open(root).expect("studio");
+    let new = |title, memory| studio.create_chat(slug, StageKind::Discuss, title, memory).expect("chat");
+    let pricing = new("Pricing", Memory::Shared);
+    new("Data migration", Memory::Separate);
+    let (ts, agent) = (Utc::now(), "product-manager");
+    let entries = [
+        ThreadEntry::Person {
+            ts,
+            author: "Seed".into(),
+            text: "@product-manager Is a price per seat right for this client?".into(),
+            attachments: vec![],
+            to_agent: Some(agent.into()),
+        },
+        ThreadEntry::run_started(ts, "seed-chat", agent, RunPurpose::Chat),
+        ThreadEntry::run_ended(
+            ts,
+            "seed-chat",
+            RunStatus::Done,
+            "Yes, with a floor of 5 seats:\n\n- the team has 12 people today\n- the client wants 1 invoice each month",
+            None,
+        ),
+    ];
+    for e in &entries {
+        studio.append_chat(slug, StageKind::Discuss, pricing.place(), e).expect("chat line");
+    }
+}
+
+/// Look checks: `SDP_SEED_CHAT=1` opens the second chat (0 is Main), `SDP_SEED_PICK=1` opens the picker.
+pub fn show_chat(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    let n = std::env::var("SDP_SEED_CHAT").ok().and_then(|v| v.parse::<usize>().ok());
+    if let Some(chat) = n.and_then(|n| ws.chats.get(n).cloned())
+        && let Some((slug, stage)) = ws.selected.clone()
+    {
+        ws.open_chat(slug, stage, chat.place().map(str::to_string), cx);
+    }
+    if std::env::var_os("SDP_SEED_PICK").is_some() {
+        ws.pick_chats(cx);
+        for chat in ws.chats.clone().iter().take(2) {
+            ws.toggle_pick(&chat.id, cx);
+        }
+    }
+}
+
+/// `SDP_SEED_REVIEW=1`: the thread ends with a plan review that has 3 open questions, 1 of them
+/// with a web answer, so the question cards can be looked at without a real run.
+fn seed_review(stage: &std::path::Path) -> String {
+    use sdp_core::{CriterionScore, FeatureBrief, PlanReview, Question, RUBRIC, Source, WebAnswer};
+    let q = |n: u8, text: &str, criterion: &str, gain: u8, options: &[&str], web: bool| Question {
+        id: format!("r1-q{n}"),
+        text: text.into(),
+        criterion: criterion.into(),
+        gain,
+        options: options.iter().map(|o| o.to_string()).collect(),
+        web,
+    };
+    let review = PlanReview {
+        summary: "A CRM for a small B2B sales team. The scope is clear; sign-off and dates are open.".into(),
+        criteria: RUBRIC
+            .iter()
+            .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 72, reason: "Mostly covered.".into() })
+            .collect(),
+        questions: vec![
+            q(1, "Who signs off each release?", "acceptance", 5, &["Client PM", "You", "Both"], false),
+            q(2, "Which payment provider fits an EU B2B CRM?", "integrations", 3, &["Stripe", "Adyen"], true),
+            q(3, "What is the target launch date?", "constraints", 4, &[], false),
+        ],
+        features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
+    };
+    let web = WebAnswer {
+        answer: "Stripe covers cards, SEPA Direct Debit and invoices in 1 account.".into(),
+        options: vec!["Stripe".into(), "Adyen".into()],
+        sources: vec![Source {
+            title: "SEPA Direct Debit".into(),
+            url: "https://stripe.com/payments/sepa-debit".into(),
+        }],
+    };
+    let artifacts = stage.join("artifacts");
+    std::fs::create_dir_all(artifacts.join("answers")).expect("artifacts folder");
+    std::fs::write(artifacts.join("plan-review.json"), serde_json::to_vec_pretty(&review).expect("review"))
+        .expect("write review");
+    std::fs::write(artifacts.join("answers/r1-q2.json"), serde_json::to_vec_pretty(&web).expect("answer"))
+        .expect("write web answer");
+    let ts = Utc::now();
+    let entries = [
+        ThreadEntry::RunStarted {
+            ts,
+            run_id: "seed-score".into(),
+            agent: "specialized-master-plan-architect".into(),
+            purpose: RunPurpose::Score,
+            level: Some(sdp_core::Level::Deep),
+            model: Some("opus".into()),
+            chat: None,
+            asked: None,
+        },
+        ThreadEntry::RunEnded {
+            ts,
+            run_id: "seed-score".into(),
+            status: RunStatus::Done,
+            text: String::new(),
+            structured: Some(serde_json::to_value(&review).expect("review")),
+            model: Some("claude-opus-5-6".into()),
+            usage: Some(sdp_core::RunUsage { tokens: 12_400, cost_usd: Some(0.18), duration_ms: 41_000 }),
+        },
+    ];
+    // Runs in other states: 1 done, 1 failed, and 1 with no end, which the app shows as interrupted.
+    let run = |id: &str, feature: &str| {
+        ThreadEntry::run_started(ts, id, "product-trend-researcher", RunPurpose::Research { feature: feature.into() })
+    };
+    let more = [
+        run("seed-r1", "Login"),
+        ThreadEntry::run_ended(ts, "seed-r1", RunStatus::Done, "Login research is saved.", None),
+        run("seed-r2", "Billing"),
+        ThreadEntry::run_ended(ts, "seed-r2", RunStatus::Failed, "The run stopped with an error.", None),
+        run("seed-r3", "Import"),
+    ];
+    let (before, last) = (&more[..], &entries[..]);
+    before.iter().chain(last).map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()
+}
+
+/// 1 running and 2 waiting research runs. They are on screen only, not in the studio files.
+pub fn show_live_runs(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    use sdp_agents::{AgentEvent, EngineUpdate};
+    let Some((project, stage)) = ws.selected.clone() else { return };
+    let mut updates = vec![];
+    for (id, feature) in [("live-1", "Reports"), ("live-2", "Search"), ("live-3", "Payments")] {
+        let purpose = RunPurpose::Research { feature: feature.into() };
+        let entry = ThreadEntry::run_started(Utc::now(), id, "product-trend-researcher", purpose);
+        updates.push(EngineUpdate::Thread { project: project.clone(), stage, chat: None, entry });
+    }
+    let event = AgentEvent::Spawned { pid: 0 };
+    updates.push(EngineUpdate::Run { project, stage, run_id: "live-1".into(), event });
+    ws.apply_updates(updates, cx);
+    ws.toggle_right_panel(cx);
 }

@@ -1,7 +1,9 @@
 //! Pure UI helpers: no GPUI types, so they test without a window.
 
+use chrono::{DateTime, Local, Utc};
 use sdp_agents::{AgentEvent, EngineUpdate};
-use sdp_core::{GateReport, PlanReview, RUBRIC, RunPurpose, RunStatus, StageState, StageStatus};
+use sdp_core::{Level, LimitState, LimitStatus, RunDot, RunUsage, RunView};
+use sdp_core::{PlanReview, RUBRIC, RunPurpose, RunStatus, StageKind, StageState, StageStatus};
 
 /// Text files open in the text editor; passive documents open in their viewer.
 const TEXT_EXT: [&str; 6] = ["md", "txt", "json", "jsonl", "csv", "toml"];
@@ -48,12 +50,7 @@ pub fn save_pasted_image(
     }
 }
 
-/// Agent text is untrusted (research reads the web): only http(s) links with a host stay
-/// clickable. Other schemes (file:, app URL schemes) would launch local programs.
-pub fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false };
-    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
-}
+pub use sdp_core::web_link;
 
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
@@ -65,6 +62,14 @@ pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
         _ => Some("-R"),
     };
     flag.map(Into::into).into_iter().chain([path.as_os_str().to_owned()]).collect()
+}
+
+/// 1 chat of 1 stage. What the person does in a chat stays with it. `chat`: None is Main.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub project: String,
+    pub stage: StageKind,
+    pub chat: Option<String>,
 }
 
 /// Which header buttons and inputs are on.
@@ -86,13 +91,13 @@ pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: 
     }
 }
 
-pub fn gate_label(g: &GateReport) -> String {
-    let ok = g.checks.iter().filter(|c| c.ok).count();
-    match (g.checks.len(), g.passed) {
-        (0, _) => String::new(),
-        (n, true) => format!("Gate ✓ {ok}/{n}"),
-        (n, false) => format!("Gate {ok}/{n}"),
-    }
+/// The stage a project is at: the first one that is not locked (the last one when all are).
+pub fn current_stage(stages: &[(StageKind, StageState)]) -> StageKind {
+    stages
+        .iter()
+        .find(|(_, s)| s.status != StageStatus::Locked)
+        .or(stages.last())
+        .map_or(StageKind::Discuss, |(k, _)| *k)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -133,6 +138,37 @@ impl CardStatus {
     }
 }
 
+/// The circle of a run. It comes from the same status as the run card.
+pub fn dot_of(card: &CardStatus) -> RunDot {
+    match card {
+        CardStatus::Waiting => RunDot::Waiting,
+        CardStatus::Running => RunDot::Running,
+        CardStatus::Done => RunDot::Done,
+        CardStatus::Failed(_) => RunDot::Failed,
+        CardStatus::Cancelled => RunDot::Cancelled,
+        CardStatus::Interrupted => RunDot::Interrupted,
+    }
+}
+
+/// When a message was sent, in the time zone of this computer: "Just now", "10:42" or "24 Dec".
+pub fn time_label(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (at, today) = (ts.with_timezone(&Local), now.with_timezone(&Local));
+    if (now - ts).num_seconds() < 60 {
+        "Just now".to_string()
+    } else if at.date_naive() == today.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%-d %b").to_string()
+    }
+}
+
+/// The hover text of a circle: "Trend researcher · Research: Login · Done · fast · haiku · 41 s".
+pub fn run_hint(agent: &str, run: &RunView, card: &CardStatus) -> String {
+    let mut parts = vec![agent.to_string(), purpose_label(&run.purpose), card.label().to_string()];
+    parts.extend(readout_parts(run.level, run.model.as_deref(), run.usage.as_ref()));
+    parts.join(" · ")
+}
+
 /// What the UI has seen of one run's stream.
 #[derive(Debug, Clone, Default)]
 pub struct LiveRun {
@@ -150,7 +186,7 @@ pub fn apply_run_event(live: &mut LiveRun, ev: &AgentEvent) {
             live.tool_calls += 1;
             live.tool_names.push(name.clone());
         }
-        AgentEvent::ToolResult { .. } | AgentEvent::Usage(_) => {}
+        AgentEvent::ToolResult { .. } | AgentEvent::Usage(_) | AgentEvent::Init { .. } | AgentEvent::Limit(_) => {}
         AgentEvent::Done { .. } => live.status = CardStatus::Done,
         AgentEvent::Error(e) if e == "cancelled" => live.status = CardStatus::Cancelled,
         AgentEvent::Error(e) => live.status = CardStatus::Failed(e.clone()),
@@ -168,11 +204,61 @@ pub fn score_rows(review: &PlanReview) -> Vec<(String, u8, u8, String)> {
         .collect()
 }
 
+/// A model id of the CLI without the vendor prefix and the date: "claude-opus-5-6-20260301" gives "opus-5-6".
+fn short_model(model: &str) -> &str {
+    let model = model.strip_prefix("claude-").unwrap_or(model);
+    match model.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => model,
+    }
+}
+
+/// The parts of the small line under a run's name: level, model, time, tokens, cost. A part that is
+/// not known, or is 0, is left out.
+fn readout_parts(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> Vec<String> {
+    let mut parts: Vec<String> = level.map(|l| l.as_str().to_string()).into_iter().collect();
+    parts.extend(model.map(|m| short_model(m).to_string()));
+    if let Some(u) = usage {
+        let secs = u.duration_ms / 1000;
+        parts.push(if secs < 60 { format!("{secs} s") } else { format!("{} min {} s", secs / 60, secs % 60) });
+        match u.tokens {
+            0 => {}
+            n if n < 1000 => parts.push(format!("{n} tok")),
+            n if n < 1_000_000 => parts.push(format!("{:.1}k tok", n as f64 / 1000.0)),
+            n => parts.push(format!("{:.1}M tok", n as f64 / 1_000_000.0)),
+        }
+        parts.extend(u.cost_usd.filter(|c| *c > 0.0).map(|c| format!("${c:.2}")));
+    }
+    parts
+}
+
+pub fn readout(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsage>) -> String {
+    readout_parts(level, model, usage).join(" · ")
+}
+
+/// The usage note of the top bar, and whether it needs attention: the share of the 5-hour limit
+/// when the CLI reports it, or else the cost of today's runs. None: nothing to show.
+pub fn usage_note(limit: Option<&LimitStatus>, today_cost: f64) -> Option<(String, bool)> {
+    match limit {
+        Some(l) if l.status == LimitState::Rejected => {
+            let reset = l.resets_at.map(|at| format!(", resets {}", at.with_timezone(&chrono::Local).format("%H:%M")));
+            Some((format!("Limit reached{}", reset.unwrap_or_default()), true))
+        }
+        Some(LimitStatus { status, used_pct: Some(pct), .. }) => {
+            Some((format!("5h {pct}%"), *status == LimitState::Warning))
+        }
+        _ => (today_cost > 0.0).then(|| (format!("Today ${today_cost:.2}"), false)),
+    }
+}
+
 pub fn purpose_label(p: &RunPurpose) -> String {
     match p {
         RunPurpose::Score => "Plan review".to_string(),
         RunPurpose::Research { feature } => format!("Research: {feature}"),
+        RunPurpose::QuestionResearch { question_id } => format!("Question research: {question_id}"),
         RunPurpose::Chat => "Chat".to_string(),
+        RunPurpose::FeatureList => "Feature list".to_string(),
+        RunPurpose::ChatBrief => "Chat brief".to_string(),
     }
 }
 
@@ -220,7 +306,56 @@ mod tests {
     use super::*;
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
-    use sdp_core::{StageKind, StageStatus};
+    use sdp_core::StageStatus;
+
+    #[test]
+    fn waiting_until_spawned() {
+        let mut live = LiveRun::default();
+        assert_eq!(dot_of(&live.status), RunDot::Waiting);
+        apply_run_event(&mut live, &AgentEvent::Spawned { pid: 1 });
+        assert_eq!(dot_of(&live.status), RunDot::Running);
+    }
+
+    /// A thread of milestone 1 has no level, model or usage.
+    #[test]
+    fn run_hint_works_without_a_readout() {
+        let mut run = RunView {
+            run_id: "r1".into(),
+            agent: "a".into(),
+            purpose: RunPurpose::Research { feature: "Login".into() },
+            state: sdp_core::RunState::Running,
+            text: String::new(),
+            structured: None,
+            started: chrono::Utc::now(),
+            ended: None,
+            level: None,
+            model: None,
+            usage: None,
+        };
+        assert_eq!(run_hint("Researcher", &run, &CardStatus::Done), "Researcher · Research: Login · Done");
+        (run.level, run.model) = (Some(Level::Fast), Some("haiku".into()));
+        let hint = run_hint("Researcher", &run, &CardStatus::Running);
+        assert_eq!(hint, "Researcher · Research: Login · Running · fast · haiku");
+    }
+
+    #[test]
+    fn time_labels() {
+        use chrono::{Duration, Local, NaiveDate, TimeZone as _, Utc};
+        let day = |d: u32, h: u32, m: u32| {
+            let naive = NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+            Local.from_local_datetime(&naive).earliest().unwrap().with_timezone(&Utc)
+        };
+        let now = day(24, 12, 0);
+        assert_eq!(time_label(now - Duration::seconds(59), now), "Just now");
+        assert_eq!(time_label(now - Duration::seconds(60), now), "11:59");
+        assert_eq!(time_label(day(24, 0, 0), now), "00:00");
+        assert_eq!(time_label(day(23, 23, 59), now), "23 Dec");
+        assert_eq!(time_label(day(4, 10, 42), now), "4 Dec");
+        // Midnight is no border for a message of a moment ago.
+        assert_eq!(time_label(day(23, 23, 59) + Duration::seconds(30), day(24, 0, 0)), "Just now");
+        // The clock of a teammate can be ahead.
+        assert_eq!(time_label(now + Duration::seconds(90), now), "Just now");
+    }
 
     #[test]
     fn marks_are_distinct() {
@@ -301,7 +436,7 @@ mod tests {
                     reason: format!("{id} why"),
                 })
                 .collect(),
-            missing_questions: vec![],
+            questions: vec![],
             features: vec![],
         };
         let rows = score_rows(&review);
@@ -312,6 +447,38 @@ mod tests {
 
     fn st(status: StageStatus) -> sdp_core::StageState {
         sdp_core::StageState { status, ..Default::default() }
+    }
+
+    #[test]
+    fn usage_note_prefers_the_limit() {
+        use chrono::TimeZone as _;
+        use sdp_core::{LimitState, LimitStatus};
+        let limit = |status, used_pct| LimitStatus { status, resets_at: None, used_pct };
+        assert_eq!(usage_note(Some(&limit(LimitState::Ok, Some(38))), 4.2), Some(("5h 38%".to_string(), false)));
+        assert_eq!(usage_note(Some(&limit(LimitState::Warning, Some(85))), 0.0), Some(("5h 85%".to_string(), true)));
+        // No share from the CLI: the cost of today, and nothing at all when that is 0.
+        assert_eq!(usage_note(Some(&limit(LimitState::Ok, None)), 1.5), Some(("Today $1.50".to_string(), false)));
+        assert_eq!(usage_note(None, 0.0), None);
+        let reset = chrono::Utc.with_ymd_and_hms(2026, 12, 24, 14, 5, 0).unwrap();
+        let rejected = LimitStatus { status: LimitState::Rejected, resets_at: Some(reset), used_pct: Some(100) };
+        let time = reset.with_timezone(&chrono::Local).format("%H:%M");
+        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets {time}"), true)));
+        let no_time = limit(LimitState::Rejected, None);
+        assert_eq!(usage_note(Some(&no_time), 0.0), Some(("Limit reached".to_string(), true)));
+    }
+
+    #[test]
+    fn readout_formats() {
+        use sdp_core::{Level, RunUsage};
+        let usage = RunUsage { tokens: 12_400, cost_usd: Some(0.18), duration_ms: 41_000 };
+        assert_eq!(readout(Some(Level::Fast), Some("haiku"), Some(&usage)), "fast · haiku · 41 s · 12.4k tok · $0.18");
+        // The CLI's full model id is cut to its family and version.
+        assert_eq!(readout(Some(Level::Deep), Some("claude-opus-5-6-20260301"), None), "deep · opus-5-6");
+        assert_eq!(readout(None, None, None), "");
+        let long = RunUsage { tokens: 950, cost_usd: None, duration_ms: 125_400 };
+        assert_eq!(readout(None, Some("sonnet"), Some(&long)), "sonnet · 2 min 5 s · 950 tok");
+        let big = RunUsage { tokens: 2_340_000, cost_usd: Some(12.0), duration_ms: 400 };
+        assert_eq!(readout(None, None, Some(&big)), "0 s · 2.3M tok · $12.00");
     }
 
     #[test]
@@ -332,12 +499,13 @@ mod tests {
     }
 
     #[test]
-    fn gate_labels() {
-        use sdp_core::{GateCheck, GateReport};
-        let check = |ok| GateCheck { label: "x".into(), ok };
-        assert_eq!(gate_label(&GateReport { passed: true, checks: vec![check(true), check(true)] }), "Gate ✓ 2/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![check(true), check(false)] }), "Gate 1/2");
-        assert_eq!(gate_label(&GateReport { passed: false, checks: vec![] }), "");
+    fn current_stage_is_the_first_unlocked_one() {
+        use StageStatus::*;
+        let mk = |a, b| vec![(StageKind::Discuss, st(a)), (StageKind::FeatureLock, st(b))];
+        assert_eq!(current_stage(&mk(Locked, Active)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&mk(Active, NotStarted)), StageKind::Discuss);
+        assert_eq!(current_stage(&mk(Locked, Locked)), StageKind::FeatureLock);
+        assert_eq!(current_stage(&[]), StageKind::Discuss);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use sdp_core::LimitStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -9,20 +10,31 @@ use serde_json::Value;
 pub enum ToolPolicy {
     /// Plan Critic, estimator, sync delta, chat: read files only. No web, shell or writes.
     ReadOnly,
-    /// Research: web only. Never sees the raw pasted documents.
+    /// Web search and page fetch. No run uses it: a run that can fetch a page can send text
+    /// to a server that the text names.
     Research,
+    /// Feature research and question research: web search only. These runs start with no person in
+    /// the loop, on text that the critic wrote from untrusted inputs. With no page fetch, no text
+    /// can go to a server that the text names. They never see the raw pasted documents.
+    WebSearch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionMode {
     New(String),
     Resume(String),
+    /// A copy of a conversation, up to its end. CLI 2.1.357 (`--help`): `--fork-session` works with
+    /// `--resume` and makes a new session id, which the init line gives. No flag resumes at an
+    /// earlier message, so a fork at such a point opens with a brief instead (`Engine::fork_chat`).
+    Fork {
+        from: String,
+    },
 }
 
 impl SessionMode {
     pub fn id(&self) -> &str {
         match self {
-            SessionMode::New(id) | SessionMode::Resume(id) => id,
+            SessionMode::New(id) | SessionMode::Resume(id) | SessionMode::Fork { from: id } => id,
         }
     }
 }
@@ -58,6 +70,13 @@ pub enum AgentEvent {
     Spawned {
         pid: u32,
     },
+    /// The CLI named the model that serves the run, and the conversation it is in.
+    Init {
+        model: String,
+        session: Option<String>,
+    },
+    /// The CLI reported where the subscription stands against its usage limit.
+    Limit(LimitStatus),
     Text(String),
     ToolUse {
         name: String,

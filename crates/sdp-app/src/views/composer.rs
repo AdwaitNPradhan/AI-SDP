@@ -1,20 +1,29 @@
 //! The message box: text, attached or pasted files, model choice, Send.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
-use sdp_core::StageKind;
+use sdp_core::{Level, ModelChoice, RowKey};
 
-use crate::state::{is_image, save_pasted_image};
+use super::popups::{COMMANDS, Command, Popup, Row, Trigger, filter_agents, parse_command, render_popup, trigger};
+use crate::state::{Place, is_image, save_pasted_image};
 use crate::theme::Tokens;
 
-const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+fn choice_label(choice: &ModelChoice) -> &str {
+    match choice {
+        ModelChoice::Auto => "Auto",
+        ModelChoice::Level(level) => level.label(),
+        ModelChoice::Exact(name) => name,
+    }
+}
 
 /// Pasted images wait here until they are sent; the engine copies them into the stage inputs.
 fn pasted_dir() -> PathBuf {
@@ -23,15 +32,46 @@ fn pasted_dir() -> PathBuf {
 
 pub enum ComposerEvent {
     Notice(String),
+    /// The sent text is in a new chat, with this id.
+    Opened(String),
+    /// A `/` command that the workspace runs.
+    Command(Command),
+}
+
+/// What the person typed and attached, while something else is in the box.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    attachments: Vec<PathBuf>,
+    model: ModelChoice,
+    edit: Option<Box<Edit>>,
+}
+
+/// The box holds an earlier message. Send puts the new text in a new chat; the old chat stays.
+struct Edit {
+    at: RowKey,
+    before: Draft,
 }
 
 pub struct Composer {
     engine: Arc<Engine>,
     input: Entity<TextareaState>,
     attachments: Vec<PathBuf>,
-    model: String,
-    target: Option<(String, StageKind)>,
-    enabled: bool,
+    /// The person's choice for the next message. It goes back to Auto after a send.
+    model: ModelChoice,
+    edit: Option<Box<Edit>>,
+    /// Some when the typed message goes to the critic: its level, which the person cannot change.
+    fixed: Option<Level>,
+    target: Option<Place>,
+    drafts: HashMap<Place, Draft>,
+    /// A text for the box that waits for the window: only the window can write into the box.
+    load: Option<String>,
+    /// The chats whose brief is already in the box or in a draft.
+    briefed: HashSet<Place>,
+    /// The open list of agents or commands.
+    popup: Option<Popup>,
+    /// Why the box takes no text. None: it is open.
+    closed: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
@@ -41,46 +81,264 @@ impl Composer {
     pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Composer {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Paste a plan or ask a question. Use @name to ask one agent. ⌘↩ sends.")
+                .placeholder("Paste a plan or ask a question. @ for agents, / for commands. ⌘↩ sends.")
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = ev {
-                this.send(window, cx);
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
+            InputEvent::Change => {
+                this.update_fixed(cx);
+                this.update_popup(cx);
             }
+            _ => {}
         });
-        let model = engine.default_model().to_string();
-        Composer { engine, input, attachments: vec![], model, target: None, enabled: true, _subs: vec![sub] }
+        Composer {
+            engine,
+            input,
+            attachments: vec![],
+            model: ModelChoice::Auto,
+            edit: None,
+            fixed: None,
+            target: None,
+            drafts: HashMap::new(),
+            load: None,
+            briefed: HashSet::new(),
+            popup: None,
+            closed: None,
+            _subs: vec![sub],
+        }
     }
 
-    pub fn set_target(&mut self, target: Option<(String, StageKind)>, enabled: bool, cx: &mut Context<Self>) {
-        if self.target != target {
-            self.attachments.clear();
+    /// The first word of the message decides who gets it, and so whether the level is fixed.
+    fn update_fixed(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let level = |p: &Place| self.engine.fixed_level(&p.project, p.stage, p.chat.as_deref(), text.trim());
+        // An edit goes to a separate chat, and no message there is a score.
+        let fixed = self.target.as_ref().filter(|_| self.edit.is_none()).and_then(level);
+        if fixed != self.fixed {
+            self.fixed = fixed;
+            cx.notify();
         }
-        (self.target, self.enabled) = (target, enabled);
+    }
+
+    fn update_popup(&mut self, cx: &mut Context<Self>) {
+        let was = self.popup.take().is_some();
+        let input = self.input.read(cx);
+        let text = input.value();
+        if let (Some((kind, at)), Some(place)) = (trigger(&text, input.cursor()), &self.target) {
+            let query = &text[at.start + 1..at.end];
+            let rows = match kind {
+                Trigger::Agents => {
+                    let stage = self.engine.stage_agents(&place.project, place.stage);
+                    let lead = stage.first().cloned().unwrap_or_default();
+                    filter_agents(query, &stage, &lead, self.engine.agents()).into_iter().map(Row::Agent).collect()
+                }
+                Trigger::Commands => {
+                    let named = COMMANDS.into_iter().filter(|(name, _)| name[1..].starts_with(query));
+                    named.map(|(name, about)| Row::Command(name, about)).collect()
+                }
+            };
+            self.popup = Popup::new(rows, self.engine.agents().count());
+        }
+        if was || self.popup.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Puts the row in the box. A command that needs no more words runs at once.
+    pub fn pick(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.popup.take().and_then(|p| p.rows.into_iter().nth(row)) else { return };
+        let (text, cursor) = (self.input.read(cx).value(), self.input.read(cx).cursor());
+        // The cursor can be somewhere else by now.
+        if let Some((_, at)) = trigger(&text, cursor) {
+            let word = match &row {
+                Row::Agent(a) => format!("@{} ", a.id),
+                Row::Command(name, _) => format!("{name} "),
+            };
+            // A command that runs takes the whole text out of the box: it must not take a message with it.
+            let alone = text[at.end..].trim().is_empty();
+            let (before, after) = (format!("{}{word}", &text[..at.start]), text[at.end..].trim_start().to_string());
+            self.input.update(cx, |s, cx| {
+                // `insert` leaves the cursor behind the new text.
+                s.set_value(after, window, cx);
+                s.insert(before, window, cx);
+                s.focus(window, cx);
+            });
+            self.update_fixed(cx);
+            if matches!(row, Row::Command(name, _) if alone && !["/research", "/model", "/features"].contains(&name)) {
+                self.send(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_edit(cx) {
+            self.load = Some(String::new());
+        }
+        self.settle(window, cx);
+        match command {
+            Command::Model(choice) => self.choose_model(choice, cx),
+            // An edit is over now, and the draft before it is back in the box.
+            Command::Help if !self.text(cx).is_empty() => {
+                let names = COMMANDS.map(|(name, _)| name).join(" ");
+                cx.emit(ComposerEvent::Notice(format!("Commands: {names}")));
+            }
+            Command::Help => {
+                self.input.update(cx, |s, cx| s.insert("/", window, cx));
+                self.update_popup(cx);
+            }
+            command => cx.emit(ComposerEvent::Command(command)),
+        }
+        cx.notify();
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.load.clone().unwrap_or_else(|| self.input.read(cx).value().to_string())
+    }
+
+    /// Puts a draft in the box and gives back what was there.
+    fn swap(&mut self, next: Draft, cx: &App) -> Draft {
+        let text = self.text(cx);
+        self.load = Some(next.text);
+        Draft {
+            text,
+            attachments: std::mem::replace(&mut self.attachments, next.attachments),
+            model: std::mem::replace(&mut self.model, next.model),
+            edit: std::mem::replace(&mut self.edit, next.edit),
+        }
+    }
+
+    /// The person changes a message of the thread. Their draft waits.
+    pub fn begin_edit(&mut self, at: RowKey, text: String, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        let before = self.swap(Draft { text, ..Default::default() }, cx);
+        self.edit = Some(Box::new(Edit { at, before }));
+        self.update_fixed(cx);
+        cx.notify();
+    }
+
+    /// False when no edit is open.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.edit.take() else { return false };
+        self.swap(edit.before, cx);
+        self.update_fixed(cx);
+        cx.notify();
+        true
+    }
+
+    /// Writes a waiting text into the box. Every use of the box with a window starts here.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.load.take() {
+            self.set_text(&text, window, cx);
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// The brief of a new chat goes below what the person typed there, once.
+    pub fn offer_brief(&mut self, place: Place, brief: &str, cx: &mut Context<Self>) {
+        if !self.briefed.insert(place.clone()) {
+            return;
+        }
+        let below = |text: &str| if text.is_empty() { brief.to_string() } else { format!("{text}\n\n{brief}") };
+        if self.target.as_ref() == Some(&place) {
+            self.load = Some(below(self.text(cx).trim_end()));
+            self.update_fixed(cx);
+            cx.notify();
+        } else {
+            let draft = self.drafts.entry(place).or_default();
+            draft.text = below(draft.text.trim_end());
+        }
+    }
+
+    /// Puts text in the box. The library sends no change event for this, so the target is read here.
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.load = None;
+        self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+        self.update_fixed(cx);
+    }
+
+    pub fn choose_model(&mut self, choice: ModelChoice, cx: &mut Context<Self>) {
+        self.model = choice;
+        cx.notify();
+    }
+
+    /// The choice that goes with the next message. None: the app decides.
+    pub fn asked_model(&self) -> Option<ModelChoice> {
+        (self.fixed.is_none() && self.model != ModelChoice::Auto).then(|| self.model.clone())
+    }
+
+    pub fn model_label(&self) -> String {
+        match self.fixed {
+            Some(level) => format!("critic: {} (fixed)", level.label()),
+            None => choice_label(&self.model).to_string(),
+        }
+    }
+
+    pub fn set_target(&mut self, target: Option<Place>, closed: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.target != target {
+            self.popup = None;
+            let next = target.as_ref().and_then(|t| self.drafts.remove(t)).unwrap_or_default();
+            let left = self.swap(next, cx);
+            if let Some(place) = self.target.take() {
+                self.drafts.insert(place, left);
+            }
+        }
+        (self.target, self.closed) = (target, closed);
+        self.update_fixed(cx);
         cx.notify();
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = self.target.clone().filter(|_| self.enabled) else { return };
+        self.settle(window, cx);
+        let Some(place) = self.target.clone().filter(|_| self.closed.is_none()) else { return };
         let mut text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        self.popup = None;
+        match parse_command(&text) {
+            Some(Ok(command)) => return self.run_command(command, window, cx),
+            Some(Err(help)) => {
+                cx.emit(ComposerEvent::Notice(help));
+                return cx.notify();
+            }
+            None => {}
+        }
         if text.is_empty() {
             text = "See the attached files.".to_string();
         }
-        // The default goes as None, so a model set per agent in project.toml still applies.
-        let model = (self.model != self.engine.default_model()).then(|| self.model.clone());
-        let msg = PersonMessage { text, attachments: self.attachments.clone(), model };
-        match self.engine.send_message(&slug, stage, msg) {
-            Ok(()) => {
-                let pasted = pasted_dir();
-                for p in self.attachments.drain(..) {
-                    if p.starts_with(&pasted) {
-                        let _ = std::fs::remove_file(&p);
+        self.update_fixed(cx);
+        // Auto goes as None, so a model set per agent in project.toml still applies.
+        let (attachments, model) = (self.attachments.clone(), self.asked_model());
+        let msg = PersonMessage { text, attachments, model, chat: place.chat.clone() };
+        let (project, stage) = (place.project.as_str(), place.stage);
+        let done = match &self.edit {
+            None => self.engine.send_message(project, stage, msg).map(|()| None),
+            Some(edit) => self.engine.fork_chat(project, stage, place.chat.clone(), &edit.at, Some(msg)).map(Some),
+        };
+        match done {
+            Ok(fork) => {
+                let before = self.edit.take().map(|e| e.before).unwrap_or_default();
+                let sent = self.swap(before, cx);
+                self.settle(window, cx);
+                if let Some(fork) = &fork
+                    && !fork.from.is_empty()
+                {
+                    // A brief of the earlier messages is on its way: the person sends the text with it.
+                    self.drafts.insert(Place { chat: Some(fork.id.clone()), ..place }, sent);
+                } else {
+                    let pasted = pasted_dir();
+                    for p in sent.attachments.iter().filter(|p| p.starts_with(&pasted)) {
+                        let _ = std::fs::remove_file(p);
                     }
                 }
-                self.input.update(cx, |s, cx| s.set_value("", window, cx));
+                if let Some(fork) = fork {
+                    cx.emit(ComposerEvent::Opened(fork.id));
+                }
             }
             Err(e) => cx.emit(ComposerEvent::Notice(format!("Message not sent: {e}"))),
         }
@@ -92,9 +350,21 @@ impl Composer {
         self.input.clone()
     }
 
+    #[cfg(feature = "dev-seed")]
+    pub fn type_for_look(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
+        self.input.update(cx, |s, cx| s.insert(text.to_string(), window, cx));
+        self.update_popup(cx);
+    }
+
+    #[cfg(test)]
+    pub fn popup_for_test(&self) -> Option<&Popup> {
+        self.popup.as_ref()
+    }
+
     #[cfg(test)]
     pub fn enabled_for_test(&self) -> bool {
-        self.enabled && self.target.is_some()
+        self.closed.is_none() && self.target.is_some()
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -108,6 +378,14 @@ impl Composer {
             });
         })
         .detach();
+    }
+
+    fn step_popup(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(popup) = &mut self.popup {
+            popup.step(down);
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     /// ⌘V with a picture and no text on the clipboard attaches the picture. Text always pastes
@@ -141,7 +419,8 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle(window, cx);
         let t = Tokens::get(cx);
         let mut chips = h_flex().gap_1().flex_wrap();
         for (i, path) in self.attachments.iter().enumerate() {
@@ -151,10 +430,8 @@ impl Render for Composer {
                 h_flex()
                     .gap_1()
                     .px_2()
-                    .rounded_md()
-                    .bg(t.panel)
-                    .border_1()
-                    .border_color(t.border)
+                    .rounded(t.radius_btn)
+                    .bg(t.soft)
                     .text_xs()
                     .when(is_image(&name), |c| c.child(img(path.clone()).size(px(28.)).rounded_sm()))
                     .child(name)
@@ -168,63 +445,109 @@ impl Render for Composer {
                     ),
             );
         }
-        let mut models = h_flex().gap_1();
-        for (m, label) in MODELS {
-            let b = Button::new(SharedString::from(format!("model-{m}"))).xsmall().label(label);
-            let b = if self.model == m { b.primary() } else { b.ghost() };
-            models = models.child(b.on_click(cx.listener(move |this, _, _, cx| {
-                this.model = m.to_string();
-                cx.notify();
-            })));
-        }
-        let enabled = self.enabled && self.target.is_some();
-        v_flex()
-            .id("composer")
+        let enabled = self.closed.is_none() && self.target.is_some();
+        let model_button = Button::new("model").xsmall().ghost().label(self.model_label());
+        let models = if self.fixed.is_some() || !enabled {
+            model_button.disabled(true).into_any_element()
+        } else {
+            let (me, current) = (cx.entity().downgrade(), self.model.clone());
+            let choices = [ModelChoice::Auto].into_iter().chain(Level::ALL.map(ModelChoice::Level));
+            let choices: Vec<ModelChoice> = choices.collect();
+            model_button
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in &choices {
+                        let (me, picked) = (me.clone(), choice.clone());
+                        let item = PopupMenuItem::new(choice_label(choice).to_string()).checked(*choice == current);
+                        menu = menu.item(item.on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.choose_model(picked.clone(), cx));
+                        }));
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
+        let bar = h_flex()
             .gap_2()
-            .p_3()
-            .border_t_1()
-            .border_color(t.border)
+            .child(
+                Button::new("attach")
+                    .xsmall()
+                    .ghost()
+                    .label("Attach files…")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+            )
+            .child(models)
+            .child(div().flex_1())
+            .child(
+                Button::new("send")
+                    .small()
+                    .primary()
+                    .label("Send")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+            );
+        let field = v_flex()
+            .id("composer")
+            .relative()
+            .w_full()
+            .max_w(px(760.))
+            .gap_2()
+            .p_2()
+            .rounded(t.radius_card)
+            .border_1()
+            .border_color(t.line)
+            .bg(t.card)
             .capture_action(cx.listener(|this, _: &Paste, _, cx| this.paste_image(cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step_popup(true, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_popup(false, cx)))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if let Some(now) = this.popup.as_ref().map(|p| p.now).filter(|_| !enter.secondary && !enter.shift) {
+                    cx.stop_propagation();
+                    this.pick(now, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.popup.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .children(self.popup.as_ref().map(|p| render_popup(p, t, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths());
                 cx.notify();
             }))
+            .when(self.edit.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .text_xs()
+                        .text_color(t.mute)
+                        .child("You edit an earlier message. Send puts it in a new chat; this chat stays as it is.")
+                        .child(div().flex_1())
+                        .child(Button::new("cancel-edit").xsmall().ghost().label("Cancel").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cancel_edit(cx);
+                            },
+                        ))),
+                )
+            })
             .when(!self.attachments.is_empty(), |d| d.child(chips))
             .child(if enabled {
-                div().child(Textarea::new(&self.input).h(px(96.)))
+                div().child(Textarea::new(&self.input).appearance(false).h(px(72.)))
             } else {
                 div()
-                    .h(px(96.))
+                    .h(px(72.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.border)
                     .text_sm()
-                    .text_color(t.muted)
-                    .child("This stage is locked.")
+                    .text_color(t.mute)
+                    .children(self.closed)
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("attach")
-                            .xsmall()
-                            .ghost()
-                            .label("Attach files…")
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                    )
-                    .child(models)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("send")
-                            .primary()
-                            .label("Send")
-                            .disabled(!enabled)
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                    ),
-            )
+            .child(bar);
+        h_flex().flex_none().justify_center().px_6().pt_2().pb_4().child(field)
     }
 }

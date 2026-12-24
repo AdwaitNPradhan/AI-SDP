@@ -14,6 +14,8 @@ pub enum EventKind {
     StageEntered,
     GatePassed,
     StageLocked,
+    /// The person unlocked a stage. Data: `{ "reason": text, "version": n }`.
+    StageReopened,
     StageStale,
     RunStarted,
     AgentText,
@@ -23,6 +25,12 @@ pub enum EventKind {
     Usage,
     WaitingOnPerson,
     ChangeRequest,
+    /// A score round was saved. Data: `{ "round": n, "total": t }`.
+    ScoreRecorded,
+    /// Data: `{ "round": n, "count": n, "web_checked": n }`.
+    AnswersSubmitted,
+    /// The person accepted or edited a web answer. Data: `{ "question_id": id }`.
+    WebAnswerChecked,
 }
 
 /// One line of an event file. The visualizer and productivity numbers read only these.

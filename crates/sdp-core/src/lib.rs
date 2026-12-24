@@ -3,8 +3,14 @@
 
 pub mod agent_catalog;
 pub mod agents;
+pub mod answers;
+pub mod chapter;
+pub mod chat;
 pub mod docx;
+pub mod estimate;
 pub mod events;
+pub mod flow;
+pub mod level;
 pub mod machine;
 pub mod notify;
 pub mod project;
@@ -17,8 +23,14 @@ pub mod tuning;
 
 pub use agent_catalog::*;
 pub use agents::*;
+pub use answers::*;
+pub use chapter::*;
+pub use chat::*;
 pub use docx::*;
+pub use estimate::*;
 pub use events::*;
+pub use flow::*;
+pub use level::*;
 pub use machine::*;
 pub use notify::*;
 pub use project::*;

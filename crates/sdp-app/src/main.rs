@@ -14,7 +14,8 @@ mod views;
 
 use std::time::Duration;
 
-use gpui_kit::component::{TitleBar, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
@@ -66,6 +67,7 @@ impl AppRoot {
             agents_dir,
             max_parallel: s.max_parallel,
             default_model: s.default_model.clone(),
+            purpose_levels: s.purpose_levels.clone(),
             claude_program: "claude".into(),
             run_timeout: RUN_TIMEOUT,
             rt: self.rt.clone(),
@@ -74,10 +76,35 @@ impl AppRoot {
             Ok(engine) => {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
+                let live = engine.clone();
+                // Blocks for up to 3 seconds: a run must not go on after the window is gone.
+                cx.on_app_quit(move |_, _| {
+                    live.cancel_all();
+                    async {}
+                })
+                .detach();
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_PANEL").is_some() {
+                    ws.update(cx, dev_seed::show_live_runs);
+                }
+                // Look checks: SDP_SEED_SUMMARY=1 starts with the Summary open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_SUMMARY").is_some() {
+                    ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+                }
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_chat);
+                // Look checks: SDP_SEED_TYPE=@pro puts this text in the box as if the person typed it.
+                #[cfg(feature = "dev-seed")]
+                if let Ok(text) = std::env::var("SDP_SEED_TYPE") {
+                    let composer = ws.read(cx).composer.clone();
+                    composer.update(cx, |c, cx| c.type_for_look(&text, window, cx));
+                }
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {
@@ -93,16 +120,34 @@ impl Render for AppRoot {
         #[cfg(feature = "dev-seed")]
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
-        let (title, body) = match &self.screen {
-            Screen::Setup(v) => (None, v.clone().into_any_element()),
-            Screen::Work(v) => (v.read(cx).title(), v.clone().into_any_element()),
+        let (title, usage, body) = match &self.screen {
+            Screen::Setup(v) => (None, None, v.clone().into_any_element()),
+            Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
         };
-        let bar = TitleBar::new().child(
+        let usage = usage.map(|(text, warn)| {
+            let color = if warn { t.warn } else { t.mute };
+            div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
+        });
+        let summary =
+            match &self.screen {
+                Screen::Work(ws) if ws.read(cx).selected.is_some() => {
+                    let ws = ws.clone();
+                    Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
+                        ws.update(cx, |ws, cx| ws.set_summary_open(ws.summary.is_none(), cx))
+                    }))
+                }
+                _ => None,
+            };
+        let bar = TitleBar::new().h(px(48.)).child(
             h_flex()
+                .flex_1()
                 .gap_2()
                 .items_center()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
-                .children(title.map(|s| div().text_sm().text_color(t.muted).child(s))),
+                .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
+                .child(div().flex_1())
+                .children(summary)
+                .children(usage),
         );
         v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
     }
@@ -118,10 +163,21 @@ fn main() {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        theme::register_fonts(cx);
         theme::apply(cx);
+        // Look checks: SDP_THEME=dark shows the dark look whatever the system uses.
+        #[cfg(feature = "dev-seed")]
+        if std::env::var("SDP_THEME").is_ok_and(|v| v == "dark") {
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+        }
         views::workspace::bind_keys(cx);
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some("AI-SDP".into()), ..TitleBar::title_bar_options() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some("AI-SDP".into()),
+                // Centred in the 48 px top bar.
+                traffic_light_position: Some(point(px(16.), px(16.))),
+                ..TitleBar::title_bar_options()
+            }),
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
