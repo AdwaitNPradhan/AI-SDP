@@ -346,7 +346,7 @@ The light look shows the day pictures. The dark look shows the night pictures. A
 **Character of the owner ("You", §8.10).** Without a corridor, "You" walks inside the rooms and between the doors. This is the rule:
 
 - Its floor in each room is the front of the room, the aisle and the lane at the back, and between the rooms the hall in the middle of the building (`map::is_floor`). A walk to another room goes through the doors and the hall (`map::walk`).
-- 1 press of a move key is 1 step of 20 map pixels. At furniture or a wall the step is shorter, or "You" stays.
+- 1 press of a move key is 1 step of 20 map pixels. At furniture or a wall the step is shorter, or "You" stays. A step up or down ends on the lane at the back, so the keys reach it. A move key ends the walk of a double click.
 - "You" can pass a person. The queue stands at the door, so people who block would shut "You" in.
 - "You" starts at the door of the newest stage with work in it. After that, only the user moves it. It keeps its place when new data comes, on the way back to the page, and after a restart of the engine.
 - "You" takes no hover and no click: these go to the person or the name plate at that point. The ring, the texts of the people and the cards are drawn above it.

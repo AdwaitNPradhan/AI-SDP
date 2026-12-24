@@ -13,6 +13,8 @@ pub struct You {
     /// The middle of the feet, in map pixels.
     pub at: (f32, f32),
     path: Vec<(f32, f32)>,
+    /// The path is from a double click, not from the keys.
+    far: bool,
     /// The person next to "You" has the ring and the card. False until "You" moves, and after Escape.
     pub looks: bool,
 }
@@ -34,9 +36,12 @@ impl You {
         map::Rect { h: body.h + 20.0, ..body }
     }
 
-    /// 1 press of a move key. A key that the user holds is faster than the walk, so the steps do not pile up.
+    /// 1 press of a move key. It ends the walk of a double click. A key that the user holds is faster than the walk, so the steps do not pile up.
     pub fn step(&mut self, dir: (f32, f32)) {
         self.looks = true;
+        if std::mem::take(&mut self.far) {
+            self.path.clear();
+        }
         if self.path.len() < 3 {
             let from = self.goal();
             let to = map::step(from, dir);
@@ -51,7 +56,7 @@ impl You {
         let floor = map::is_floor(to);
         if floor {
             self.path = map::walk(self.at, to);
-            self.looks = true;
+            (self.far, self.looks) = (true, true);
         }
         floor
     }

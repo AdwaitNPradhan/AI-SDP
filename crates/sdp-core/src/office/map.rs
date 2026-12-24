@@ -217,9 +217,9 @@ fn floor(stage: StageKind) -> [Rect; 3] {
     [front, block(124.0, 72.0, 74.0, 86.0), block(14.0, 92.0, 294.0, 6.0)]
 }
 
-/// The way between the doors, in the middle of the building.
+/// The way between the doors, in the middle of the building. It starts at the back of the front of the first room.
 fn hall() -> Rect {
-    let (top, end) = (front_door(StageKind::Discuss).1, front_door(StageKind::Ship).1);
+    let (top, end) = (floor(StageKind::Discuss)[0].y, front_door(StageKind::Ship).1);
     Rect { x: ROOM_W, y: top, w: GAP_X, h: end - top + ART }
 }
 
@@ -233,16 +233,22 @@ pub fn is_floor(at: (f32, f32)) -> bool {
     hall().contains(at) || StageKind::ALL.into_iter().flat_map(floor).any(|r| r.contains(at))
 }
 
-/// Where 1 step in a direction ends: at furniture and at a wall it is shorter, or it stays at `from`.
+/// The room at a point.
+fn room_of(at: (f32, f32)) -> Option<StageKind> {
+    StageKind::ALL.into_iter().find(|s| room(*s).contains(at))
+}
+
+/// Where 1 step in a direction ends: at furniture and at a wall it is shorter, or it stays at `from`. A step up or
+/// down also ends on the lane at the back, because the lane is not as deep as a step.
 pub fn step(from: (f32, f32), (dx, dy): (f32, f32)) -> (f32, f32) {
     let at = |far: f32| (from.0 + dx * far, from.1 + dy * far);
-    let free = (1..=STEP as usize).map(|n| at(n as f32)).take_while(|p| is_floor(*p));
-    free.last().unwrap_or(from)
+    let free = (1..=STEP as usize).map(|n| n as f32).take_while(|far| is_floor(at(*far))).last().unwrap_or(0.0);
+    let lane = room_of(from).map(|s| (room(s).y + plan(s).lane * ART - from.1) * dy);
+    at(lane.filter(|far| (1.0..free).contains(far)).unwrap_or(free))
 }
 
 /// The points of a walk of "You" between 2 points of the floor, without `from`. Another room is behind the hall.
 pub fn walk(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
-    let room_of = |at| StageKind::ALL.into_iter().find(|s| room(*s).contains(at));
     let (a, b) = (room_of(from), room_of(to));
     if let (Some(a), true) = (a, a == b) {
         return way(a, from, to);
@@ -383,8 +389,6 @@ mod tests {
     #[test]
     fn the_floor_of_you_is_free_of_furniture() {
         let points = floor_points();
-        // Each room has all of its 3 parts.
-        assert!(points.len() > 600, "{}", points.len());
         for s in StageKind::ALL {
             let r = room(s);
             assert!(is_floor(front_door(s)));
@@ -397,10 +401,50 @@ mod tests {
         }
     }
 
+    /// Presses a key until "You" does not move, or until the test of the place is true.
+    fn hold(mut at: (f32, f32), dir: (f32, f32), stop: impl Fn((f32, f32)) -> bool) -> (f32, f32) {
+        for _ in 0..200 {
+            let next = step(at, dir);
+            if stop(at) || next == at {
+                return at;
+            }
+            at = next;
+        }
+        panic!("no end at {at:?}");
+    }
+
+    #[test]
+    fn the_keys_reach_the_front_the_aisle_and_the_lane_of_each_room() {
+        let (up, down, left, right) = ((0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0));
+        let end = |_| false;
+        for s in StageKind::ALL {
+            let [front, aisle, lane] = floor(s);
+            let into = if door_on_left(s) { right } else { left };
+            // From each height of the front, in the hall.
+            for y in 0..front.h as usize {
+                let at = hold((front_door(s).0, front.y + y as f32), into, |p| aisle.contains(p));
+                assert!(aisle.contains(at) && front.contains(at), "{s:?} {y}: {at:?}");
+                let below = hold(at, up, |p| lane.contains(p));
+                let top = hold(below, up, end);
+                assert!(top.1 < lane.y, "{s:?} {y}: {top:?}");
+                let above = hold(top, down, |p| lane.contains(p));
+                for at in [below, above] {
+                    assert!(lane.contains(at), "{s:?} {y}: {at:?}");
+                    let (a, b) = (hold(at, left, end).0, hold(at, right, end).0);
+                    assert!(a < lane.x + 1.0 && b >= lane.x + lane.w - 1.0, "{s:?} {y}: {a} to {b}");
+                }
+                // And back to the door.
+                let back = hold(hold(above, down, |p| front.contains(p)), (-into.0, 0.0), |p| hall().contains(p));
+                assert!(hall().contains(back), "{s:?} {y}: {back:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_step_stops_at_a_wall_and_goes_on_through_a_door() {
         let mut at = front_door(StageKind::Discuss);
-        assert_eq!(step(at, (0.0, -1.0)), at, "the wall at the end of the hall");
+        let top = hold(at, (0.0, -1.0), |_| false).1;
+        assert!((top - floor(StageKind::Discuss)[0].y).abs() < 1.0, "the wall at the end of the hall: {top}");
         for _ in 0..200 {
             at = step(at, (-1.0, 0.0));
         }

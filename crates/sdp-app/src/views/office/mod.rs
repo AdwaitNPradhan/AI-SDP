@@ -131,7 +131,8 @@ pub struct Kept {
     mode: Mode,
     /// None: the page was not on the screen yet, so the camera fits the map.
     camera: Option<Camera>,
-    you: Option<(f32, f32)>,
+    /// The project and the place of "You".
+    you: Option<(String, (f32, f32))>,
 }
 
 pub struct OfficePage {
@@ -160,8 +161,8 @@ pub struct OfficePage {
     menu_open: bool,
     walkers: Walkers,
     you: You,
-    /// The place of "You" from before a restart, until the first data.
-    you_was: Option<(f32, f32)>,
+    /// The project and the place of "You" from before a restart, until the first data.
+    you_was: Option<(String, (f32, f32))>,
     art: Art,
     /// The next data is the first since the page came on the screen, so it starts no walk.
     fresh: bool,
@@ -246,7 +247,7 @@ impl OfficePage {
             project: self.project().map(str::to_string),
             mode: self.mode,
             camera,
-            you: self.has_rooms().then(|| self.you.goal()).or(self.you_was),
+            you: self.project.clone().map(|project| (project, self.you.goal())).or(self.you_was.clone()),
         }
     }
 
@@ -333,7 +334,8 @@ impl OfficePage {
             // At the door of the newest stage with work in it.
             let open = input.rooms.iter().rev().find(|r| r.status != StageStatus::NotStarted);
             let door = map::front_door(open.map_or(StageKind::Discuss, |r| r.stage));
-            self.you = You::stand(self.you_was.take().unwrap_or(door));
+            let was = self.you_was.take().filter(|(of, _)| of == project);
+            self.you = You::stand(was.map_or(door, |(_, at)| at));
         }
         self.drop_lost_focus();
         self.builds += 1;
@@ -507,14 +509,23 @@ impl OfficePage {
             cx.emit(OfficeEvent::Open(open));
         } else {
             self.focused = None;
-            self.you.looks = false;
+            // A third click belongs to the double click, and a click during a walk leaves the card for its end.
+            self.you.looks &= e.click_count > 2 || self.you.heading().is_some();
             self.wake(cx);
             let floor = self.camera.to_map(self.view_point(e.position));
             if e.click_count == 2 && self.has_rooms() && self.you.go(floor) {
                 // The card is for the person next to "You", not for a pointer that rests on the map.
                 self.pointer = None;
+                self.jump(cx);
             }
             cx.notify();
+        }
+    }
+
+    /// With Reduced motion, "You" is at its new place before the next picture, so that picture has the card.
+    fn jump(&mut self, cx: &App) {
+        if reduced(cx) {
+            self.you.advance(f32::INFINITY);
         }
     }
 
@@ -530,6 +541,7 @@ impl OfficePage {
             self.wake(cx);
         }
         self.you.step(dir);
+        self.jump(cx);
         self.camera.keep_visible(self.you.block(), self.view_size());
         cx.notify();
     }
@@ -761,10 +773,11 @@ impl OfficePage {
         if self.menu_open {
             self.menu_open = false;
             window.focus(&self.focus, cx);
-        } else if self.focused.take().is_none() {
-            let card = self.mode == Mode::Map && self.you.next_to(&self.walkers).is_some();
-            self.you.looks = false;
-            if !card {
+        } else {
+            let card = self.mode == Mode::Map && self.marked().is_some();
+            // Below the card that shows, there can be another one.
+            (self.pointer, self.hover, self.you.looks) = (None, None, false);
+            if self.focused.take().is_none() && !card {
                 return cx.propagate();
             }
         }
@@ -1013,6 +1026,7 @@ impl OfficePage {
             .border_color(t.line)
             .rounded(t.radius_card)
             .shadow_md()
+            .debug_selector(|| "office-card".into())
             .child(div().font_weight(FontWeight::SEMIBOLD).child(text.title))
             .children((!text.role.is_empty()).then(|| div().text_color(t.mute).child(text.role)))
             .children(text.lines.into_iter().map(|line| div().child(line)))
@@ -2046,10 +2060,98 @@ mod tests {
     #[gpui_kit::test]
     fn with_reduced_motion_you_changes_place_with_no_walk(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::input());
-        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.update(|_, cx| {
+            crate::shell::actions::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
         let start = page.read_with(cx, |p, _| p.you.at);
         cx.simulate_keystrokes("right");
         page.read_with(cx, |p, _| assert_eq!((p.you.at, p.you.heading()), ((start.0 + 20.0, start.1), None)));
+        // The card shows at once, with no other picture.
+        assert!(cx.debug_bounds("office-card").is_none());
+        let spot = map::spot(StageKind::FeatureLock, Place::Front).unwrap();
+        double_click(&page, (spot.x + 40.0, spot.y), cx);
+        assert!(cx.debug_bounds("office-card").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("office-card").is_none());
+        cx.simulate_keystrokes("left");
+        assert!(cx.debug_bounds("office-card").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_move_key_ends_a_long_walk_and_the_camera_shows_you(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        cx.simulate_resize(size(px(500.0), px(400.0)));
+        cx.simulate_keystrokes("= = = =");
+        let room = map::room(StageKind::Discuss);
+        page.update(cx, |p, cx| {
+            assert!(p.you.go((room.x + 100.0, room.y + 168.0)));
+            cx.notify();
+        });
+        pictures(&page, 5, cx);
+        let at = page.read_with(cx, |p, _| p.you.at);
+        cx.simulate_keystrokes("down");
+        page.read_with(cx, |p, _| {
+            let goal = p.you();
+            assert!(goal.0 == at.0 && goal.1 > at.1 && goal.1 <= at.1 + 20.0, "{at:?} to {goal:?}");
+            let ((x, y), (w, h)) = (p.camera.to_view(goal), p.view_size());
+            assert!(x > 0.0 && x < w && y > 0.0 && y < h, "({x}, {y})");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_third_click_keeps_the_card_for_the_end_of_the_walk(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let spot = map::spot(StageKind::FeatureLock, Place::Front).unwrap();
+        let floor = (spot.x + 60.0, spot.y + 40.0);
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        let third = |cx: &mut VisualTestContext| {
+            let position = page.read_with(cx, |p, _| p.window_point(floor));
+            cx.simulate_event(MouseDownEvent { button, position, modifiers, click_count: 3, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { button, position, modifiers, click_count: 3 });
+        };
+        page.update(cx, |p, _| assert!(p.you.go((spot.x + 40.0, spot.y))));
+        third(cx);
+        pictures(&page, 100, cx);
+        page.read_with(cx, |p, _| assert!(p.you.heading().is_none() && p.marked().is_some()));
+        // Also when the walk was short.
+        third(cx);
+        page.read_with(cx, |p, _| assert!(p.marked().is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn one_escape_closes_the_card_that_shows(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        cx.update(|_, cx| crate::shell::actions::bind_keys(cx));
+        let spot = map::spot(StageKind::FeatureLock, Place::Front).unwrap();
+        page.update(cx, |p, _| assert!(p.you.go((spot.x + 40.0, spot.y))));
+        pictures(&page, 100, cx);
+        // A key press ends a hover, but a scroll after it brings the person under the pointer.
+        cx.simulate_keystrokes("=");
+        let position = page.read_with(cx, |p, _| p.person_point("03-prototype/run/r12").unwrap());
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(0.0)));
+        cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+        page.read_with(cx, |p, _| assert_eq!(p.marked(), Some("03-prototype/run/r12")));
+        assert!(cx.debug_bounds("office-card").is_some());
+        cx.simulate_keystrokes("escape");
+        page.read_with(cx, |p, _| assert_eq!(p.marked(), None));
+        assert!(cx.debug_bounds("office-card").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_place_from_before_a_restart_is_for_its_project_only(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        cx.simulate_keystrokes("right");
+        let there = page.read_with(cx, |p, _| p.you());
+        for (project, want) in [("acme-crm", there), ("north", map::front_door(StageKind::Prototype))] {
+            let kept = page.read_with(cx, |p, _| p.keep());
+            let next = cx.update(|_, cx| cx.new(OfficePage::new));
+            next.update(cx, |p, cx| {
+                p.restore(kept);
+                p.set_input(project, demo::input(), cx);
+                assert_eq!(p.you(), want, "{project}");
+            });
+        }
     }
 
     #[gpui_kit::test]
@@ -2066,7 +2168,7 @@ mod tests {
                 assert!(x > 0.0 && x < w && y > 0.0 && y < h, "({x}, {y})");
             });
         }
-        page.read_with(cx, |p, _| assert_eq!(p.you().1, map::front_door(StageKind::Discuss).1));
+        page.read_with(cx, |p, _| assert!(p.you().1 <= map::front_door(StageKind::Discuss).1));
     }
 
     #[gpui_kit::test]
