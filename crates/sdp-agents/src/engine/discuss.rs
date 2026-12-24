@@ -346,9 +346,7 @@ fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
 /// shared, and the review's text goes into messages for agents.
 pub(super) fn read_review(engine: &Engine, project: &str, stage: StageKind) -> Result<Option<PlanReview>, EngineError> {
     let bytes = engine.studio.read_artifact(project, stage, REVIEW_JSON)?;
-    Ok(bytes
-        .and_then(|b| serde_json::from_slice::<PlanReview>(&b).ok())
-        .filter(|review| review.validate().is_ok()))
+    Ok(bytes.and_then(|b| serde_json::from_slice::<PlanReview>(&b).ok()).filter(|review| review.validate().is_ok()))
 }
 
 /// How many of the review's features have a research file.

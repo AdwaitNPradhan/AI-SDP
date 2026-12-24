@@ -2,8 +2,8 @@
 //! No process spawning, no async runtime, no UI.
 
 pub mod agents;
-pub mod docx;
 pub mod answers;
+pub mod docx;
 pub mod estimate;
 pub mod events;
 pub mod flow;
@@ -16,8 +16,8 @@ pub mod store;
 pub mod thread;
 
 pub use agents::*;
-pub use docx::*;
 pub use answers::*;
+pub use docx::*;
 pub use estimate::*;
 pub use events::*;
 pub use flow::*;

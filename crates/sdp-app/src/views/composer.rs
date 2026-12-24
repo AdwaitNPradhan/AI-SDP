@@ -53,12 +53,10 @@ impl Composer {
             TextareaState::new(window, cx)
                 .placeholder("Paste a plan or ask a question. Use @name to ask one agent. ⌘↩ sends.")
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            match ev {
-                InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
-                InputEvent::Change => this.update_fixed(cx),
-                _ => {}
-            }
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
+            InputEvent::Change => this.update_fixed(cx),
+            _ => {}
         });
         Composer {
             engine,

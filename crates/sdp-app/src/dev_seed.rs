@@ -98,7 +98,10 @@ fn seed_review(stage: &std::path::Path) -> String {
     let web = WebAnswer {
         answer: "Stripe covers cards, SEPA Direct Debit and invoices in 1 account.".into(),
         options: vec!["Stripe".into(), "Adyen".into()],
-        sources: vec![Source { title: "SEPA Direct Debit".into(), url: "https://stripe.com/payments/sepa-debit".into() }],
+        sources: vec![Source {
+            title: "SEPA Direct Debit".into(),
+            url: "https://stripe.com/payments/sepa-debit".into(),
+        }],
     };
     let artifacts = stage.join("artifacts");
     std::fs::create_dir_all(artifacts.join("answers")).expect("artifacts folder");

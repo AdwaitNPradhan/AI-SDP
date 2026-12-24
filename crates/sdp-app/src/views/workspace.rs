@@ -353,9 +353,9 @@ impl Render for Workspace {
                     .child(render_sidebar(self, t, cx))
                     .child(div().flex_1().min_w_0().child(main)),
             )
-            .children(self.notice.clone().map(|n| {
-                div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)
-            }))
+            .children(
+                self.notice.clone().map(|n| div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)),
+            )
     }
 }
 
@@ -439,7 +439,8 @@ mod tests {
         std::fs::create_dir_all(stage.join("artifacts")).unwrap();
         std::fs::create_dir_all(stage.join("inputs")).unwrap();
         std::fs::write(stage.join("artifacts/plan-review.json"), serde_json::to_vec(&review).unwrap()).unwrap();
-        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n").unwrap();
+        std::fs::write(stage.join("inputs/answers.md"), "## Round 2\n- Q (goal, r1-q1): Question r1-q1?\n  A: Yes\n")
+            .unwrap();
         let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
         let update = sdp_agents::EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
         ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
@@ -467,7 +468,9 @@ mod tests {
         composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Fast"));
         // A message to the critic does not take the choice.
         type_text(cx, "Here is the plan");
-        composer.read_with(cx, |c, _| assert_eq!((c.model_label().as_str(), c.asked_model()), ("critic: Deep (fixed)", None)));
+        composer.read_with(cx, |c, _| {
+            assert_eq!((c.model_label().as_str(), c.asked_model()), ("critic: Deep (fixed)", None))
+        });
         type_text(cx, "@product-manager is the scope clear?");
         composer.read_with(cx, |c, _| assert_eq!(c.asked_model(), Some(ModelChoice::Level(Level::Fast))));
         cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));

@@ -1,7 +1,7 @@
 //! A small rounded suggestion button (next steps, commands).
 
-use gpui_kit::component::button::{Button, ButtonRounded};
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonRounded};
 use gpui_kit::*;
 
 use crate::theme::Tokens;

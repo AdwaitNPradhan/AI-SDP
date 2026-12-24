@@ -109,7 +109,8 @@ mod tests {
         let s = Settings::load_from(&path).unwrap();
         assert_eq!(s.default_model, ModelChoice::Auto);
         assert!(s.purpose_levels.is_empty());
-        let new = "studio_repo = \"/s\"\nmax_parallel = 4\ndefault_model = \"fast\"\n\n[purpose_levels]\nchat = \"deep\"\n";
+        let new =
+            "studio_repo = \"/s\"\nmax_parallel = 4\ndefault_model = \"fast\"\n\n[purpose_levels]\nchat = \"deep\"\n";
         std::fs::write(&path, new).unwrap();
         let s = Settings::load_from(&path).unwrap();
         assert_eq!(s.default_model, ModelChoice::Level(Level::Fast));

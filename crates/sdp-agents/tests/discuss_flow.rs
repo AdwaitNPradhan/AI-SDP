@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{LimitState, Level, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{Level, LimitState, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -236,7 +236,9 @@ async fn answers_append_and_rescore() {
     h.submit(vec![ans("r1-q1", "Both")]).unwrap();
     h.until_runs_end(1).await;
     let md = std::fs::read_to_string(h.stage_dir().join("inputs/answers.md")).unwrap();
-    assert!(md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both"));
+    assert!(
+        md.contains("## Round 2 ·") && md.contains("- Q (acceptance, r1-q1): Who signs off each release?\n  A: Both")
+    );
     assert_eq!(score_runs(&h), 2);
     let stdin = std::fs::read_to_string(h.dir.path().join("stdin.txt")).unwrap();
     assert!(stdin.contains("The person answered 1 question in inputs/answers.md (round 2)."), "{stdin}");
@@ -422,7 +424,11 @@ async fn run_entries_carry_level_model_and_usage() {
         })
         .unwrap();
     assert_eq!(model.as_deref(), Some("claude-haiku-4-5"), "the model that the CLI reported");
-    assert_eq!((usage.tokens, usage.cost_usd), (12_400, Some(0.18)), "new input and output; cache reads are not counted");
+    assert_eq!(
+        (usage.tokens, usage.cost_usd),
+        (12_400, Some(0.18)),
+        "new input and output; cache reads are not counted"
+    );
     assert!(usage.duration_ms < 20_000);
     assert_eq!(h.engine.cost_today(SLUG).unwrap(), 0.18, "runs that ended today, over all stages");
 }
@@ -526,11 +532,15 @@ async fn question_research_message_has_no_plan_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_question_research_retries_once_then_reports() {
-    let mut h =
-        Harness::new(&["low-v2.jsonl", "question-research-bad.jsonl", "question-research-bad.jsonl"], &[]);
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research-bad.jsonl", "question-research-bad.jsonl"], &[]);
     h.send("plan").unwrap();
     h.until_runs_end(3).await;
-    eventually(|| h.thread().iter().any(|e| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("Question research failed")))).await;
+    eventually(|| {
+        h.thread()
+            .iter()
+            .any(|e| matches!(e, ThreadEntry::System { text, .. } if text.starts_with("Question research failed")))
+    })
+    .await;
     assert!(answer_files(&h).is_empty());
 }
 

@@ -110,7 +110,10 @@ mod tests {
     pub(crate) fn review(score: u8, features: usize) -> PlanReview {
         PlanReview {
             summary: "A CRM.".into(),
-            criteria: RUBRIC.iter().map(|(id, _, _)| CriterionScore { id: id.to_string(), score, reason: "r".into() }).collect(),
+            criteria: RUBRIC
+                .iter()
+                .map(|(id, _, _)| CriterionScore { id: id.to_string(), score, reason: "r".into() })
+                .collect(),
             questions: vec![],
             features: (0..features).map(|i| FeatureBrief { name: format!("F{i}"), summary: "s".into() }).collect(),
         }
@@ -166,7 +169,10 @@ mod tests {
         let r = gate(StageKind::Discuss, &Fx::new(Some(review(72, 5)), 2, false).input());
         assert!(!r.passed);
         assert_eq!(r.checks[0].needs, "score 80 (now 72)");
-        assert_eq!(r.checks.iter().find(|c| !c.ok && c.label.starts_with("Research")).unwrap().needs, "research 2 of 5");
+        assert_eq!(
+            r.checks.iter().find(|c| !c.ok && c.label.starts_with("Research")).unwrap().needs,
+            "research 2 of 5"
+        );
         assert!(r.checks.last().unwrap().ok, "passed checks come last");
     }
 

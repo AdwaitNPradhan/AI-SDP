@@ -43,13 +43,16 @@ pub fn run_dot(s: DotState, t: Tokens) -> Div {
             "run-dot-spin",
             Animation::new(Duration::from_secs(1)).repeat(),
             move |d, delta| {
-                d.child(canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        paint_arc(bounds, 2.0, 0.0, 360.0, track, window);
-                        paint_arc(bounds, 2.0, delta * 360.0, 120.0, ring, window);
-                    },
-                ).size_full())
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            paint_arc(bounds, 2.0, 0.0, 360.0, track, window);
+                            paint_arc(bounds, 2.0, delta * 360.0, 120.0, ring, window);
+                        },
+                    )
+                    .size_full(),
+                )
             },
         ));
     }

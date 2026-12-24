@@ -10,8 +10,8 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
-use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
 use sdp_core::WebAnswer;
+use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
 
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 
@@ -244,9 +244,7 @@ impl ThreadView {
                         .when(attachments.iter().any(|a| !is_image(a)), |d| {
                             let files: Vec<&str> =
                                 attachments.iter().filter(|a| !is_image(a)).map(String::as_str).collect();
-                            d.child(
-                                div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))),
-                            )
+                            d.child(div().text_xs().text_color(t.mute).child(format!("Attached: {}", files.join(", "))))
                         }),
                 )
             }
@@ -301,9 +299,8 @@ impl ThreadView {
 
         // Level, model, time, tokens and cost of the run, as far as they are known.
         let parts = crate::state::readout_parts(run.level, run.model.as_deref(), run.usage.as_ref());
-        let readout = (!parts.is_empty()).then(|| {
-            div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(parts.join(" · "))
-        });
+        let readout = (!parts.is_empty())
+            .then(|| div().text_xs().font_family(crate::theme::MONO).text_color(t.mute).child(parts.join(" · ")));
 
         let body: AnyElement = match &status {
             CardStatus::Waiting => div().text_sm().text_color(t.mute).child("Waiting to start…").into_any_element(),

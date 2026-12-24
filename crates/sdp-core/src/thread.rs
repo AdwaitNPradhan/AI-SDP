@@ -11,9 +11,13 @@ use crate::Level;
 #[serde(rename_all = "snake_case")]
 pub enum RunPurpose {
     Score,
-    Research { feature: String },
+    Research {
+        feature: String,
+    },
     /// Web research for one question of the critic.
-    QuestionResearch { question_id: String },
+    QuestionResearch {
+        question_id: String,
+    },
     Chat,
     /// Writes the feature list and the estimate of Feature Lock.
     FeatureList,
@@ -48,7 +52,13 @@ pub enum RunStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ThreadEntry {
-    Person { ts: DateTime<Utc>, author: String, text: String, attachments: Vec<String>, to_agent: Option<String> },
+    Person {
+        ts: DateTime<Utc>,
+        author: String,
+        text: String,
+        attachments: Vec<String>,
+        to_agent: Option<String>,
+    },
     RunStarted {
         ts: DateTime<Utc>,
         run_id: String,
@@ -75,7 +85,10 @@ pub enum ThreadEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<RunUsage>,
     },
-    System { ts: DateTime<Utc>, text: String },
+    System {
+        ts: DateTime<Utc>,
+        text: String,
+    },
 }
 
 /// What a run used. `tokens` is new input plus output; text read again from the cache is not counted.
@@ -213,7 +226,8 @@ mod tests {
     /// Threads written before runs recorded their model and usage still load.
     #[test]
     fn old_run_lines_load() {
-        let started = r#"{"kind":"run_started","ts":"2026-01-01T10:00:00Z","run_id":"r1","agent":"critic","purpose":"score"}"#;
+        let started =
+            r#"{"kind":"run_started","ts":"2026-01-01T10:00:00Z","run_id":"r1","agent":"critic","purpose":"score"}"#;
         let ended = r#"{"kind":"run_ended","ts":"2026-01-01T10:00:41Z","run_id":"r1","status":"done","text":"ok","structured":null}"#;
         let entries: Vec<ThreadEntry> = [started, ended].iter().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert!(matches!(&entries[0], ThreadEntry::RunStarted { level: None, model: None, chat: None, .. }));
