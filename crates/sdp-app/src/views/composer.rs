@@ -260,6 +260,15 @@ impl Composer {
         }
     }
 
+    /// The place of a message that is not sent. A new engine would lose it.
+    pub fn unsent(&self, cx: &App) -> Option<Place> {
+        if !self.text(cx).trim().is_empty() || !self.attachments.is_empty() || self.edit.is_some() {
+            return self.target.clone();
+        }
+        let draft = |d: &Draft| !d.text.trim().is_empty() || !d.attachments.is_empty() || d.edit.is_some();
+        self.drafts.iter().find(|(_, d)| draft(d)).map(|(place, _)| place.clone())
+    }
+
     /// Puts text in the box. The library sends no change event for this, so the target is read here.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.load = None;

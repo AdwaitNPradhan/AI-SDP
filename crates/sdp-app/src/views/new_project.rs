@@ -6,6 +6,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use sdp_core::{ProjectConfig, Track, slugify};
 
+use crate::shell::store::SettingsStore;
 use crate::theme::Tokens;
 
 pub enum NewProjectEvent {
@@ -26,10 +27,11 @@ impl EventEmitter<NewProjectEvent> for NewProjectForm {}
 
 impl NewProjectForm {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> NewProjectForm {
+        let score = cx.try_global::<SettingsStore>().map_or(80, |s| s.settings.prefs.new_project_score_bar);
         NewProjectForm {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Acme CRM")),
             client: cx.new(|cx| InputState::new(window, cx).placeholder("Acme Ltd")),
-            score_bar: cx.new(|cx| InputState::new(window, cx).default_value("80")),
+            score_bar: cx.new(|cx| InputState::new(window, cx).default_value(score.to_string())),
             stack: cx.new(|cx| TextareaState::new(window, cx).placeholder("Rust, Postgres, React … (optional)")),
             track: Track::Fixed,
             error: None,
@@ -43,6 +45,11 @@ impl NewProjectForm {
     #[cfg(test)]
     pub fn name_text(&self, cx: &App) -> String {
         self.name.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn score_text(&self, cx: &App) -> String {
+        self.score_bar.read(cx).value().to_string()
     }
 
     pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {

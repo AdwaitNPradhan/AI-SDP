@@ -27,7 +27,8 @@ use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
 use super::viewer::{MAX_BYTES, Viewer, ask_text, render_viewer};
-use crate::pages::about::Checks;
+use crate::pages::about::{Checks, Runner};
+use crate::pages::settings::{EngineKeys, SettingsPage};
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
@@ -83,6 +84,15 @@ pub struct Workspace {
     pub home: Entity<HomeModel>,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
+    /// The Settings page, made at its first use.
+    pub settings_page: Option<Entity<SettingsPage>>,
+    /// Runs the check of the Claude program.
+    pub runner: Option<Runner>,
+    /// The settings of the engine. None: no restart is watched.
+    pub built_with: Option<EngineKeys>,
+    /// Commits that wait for a push. 0 also when the count is unknown.
+    pub unpushed: usize,
+    pub counting: Option<Task<()>>,
     /// The newest check of the Claude CLI.
     pub claude_check: Option<Task<()>>,
     /// The sheet with the keyboard shortcuts is open.
@@ -179,6 +189,11 @@ impl Workspace {
             alerts: Alerts::default(),
             home,
             checks: None,
+            settings_page: None,
+            runner: None,
+            built_with: None,
+            unpushed: 0,
+            counting: None,
             claude_check: None,
             sheet_open: false,
             sheet_focus: cx.focus_handle(),
@@ -204,6 +219,7 @@ impl Workspace {
         // Nothing of this start is a step of the person.
         ws.history = History::default();
         ws.home.update(cx, |home, cx| home.refresh(cx));
+        ws.count_unpushed(cx);
         ws
     }
 
@@ -766,6 +782,7 @@ impl Workspace {
         };
         if updates.iter().any(earns) {
             self.read_progress(cx);
+            self.count_unpushed(cx);
         }
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         // Text of a reply changes nothing on Home.
@@ -898,6 +915,7 @@ impl Workspace {
                 if let Err(problem) = pushed {
                     this.alerts.raise(push_alert(&problem, this.engine.studio_root()));
                 }
+                this.count_unpushed(cx);
                 cx.notify();
             });
         })

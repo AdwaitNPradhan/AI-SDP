@@ -47,8 +47,8 @@ impl SettingsSection {
             Self::General => "General",
             Self::Look => "Look",
             Self::Studio => "Studio",
-            Self::Models => "Models",
-            Self::Limits => "Limits",
+            Self::Models => "Agents and models",
+            Self::Limits => "Cost and limits",
             Self::Notifications => "Notifications",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
@@ -181,16 +181,16 @@ impl Workspace {
 }
 
 /// The only place that maps a page to a view.
-pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render_page(ws: &mut Workspace, t: Tokens, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     if let Some(form) = &ws.new_project {
         return div().size_full().child(form.clone()).into_any_element();
     }
     match ws.page {
         Page::Stage => ws.render_main(t, cx),
         Page::Home => crate::pages::home::render_home(ws, t, cx),
-        Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
+        Page::Settings(_) => crate::pages::settings::render_settings(ws, t, window, cx),
         Page::Achievements => crate::views::achievements::render_achievements(ws, t),
-        Page::Office | Page::Agents | Page::Settings(_) | Page::ProjectSettings(_) => {
+        Page::Office | Page::Agents | Page::ProjectSettings(_) => {
             crate::pages::unfinished::render_unfinished(&ws.page, t, cx)
         }
     }
@@ -379,9 +379,8 @@ mod tests {
     #[gpui_kit::test]
     fn an_unfinished_page_shows_its_text_and_back_goes_home(cx: &mut TestAppContext) {
         let (_te, ws, cx) = start(cx);
-        let settings = SettingsSection::ALL.into_iter().filter(|s| *s != SettingsSection::About).map(Page::Settings);
         let pages = [Page::Office, Page::Agents, Page::ProjectSettings("acme-crm".into())];
-        for open in pages.into_iter().chain(settings) {
+        for open in pages {
             ws.update(cx, |ws, cx| ws.open_page(open.clone(), cx));
             cx.run_until_parked();
             assert!(cx.debug_bounds("unfinished").is_some(), "{open:?}");

@@ -8,6 +8,7 @@ use sdp_core::{PlanReview, RunView, StageKind, research_file};
 
 use super::parts::run_dot;
 use super::workspace::Workspace;
+use crate::pages::settings::push_label;
 use crate::state::{CardStatus, dot_of, run_hint};
 use crate::theme::Tokens;
 
@@ -99,7 +100,7 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
         .child(
             Button::new("push")
                 .small()
-                .label("Push to team")
+                .label(push_label(ws.unpushed))
                 .on_click(cx.listener(|this, _, _, cx| this.push_to_team(cx))),
         )
 }

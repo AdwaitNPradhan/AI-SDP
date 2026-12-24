@@ -91,7 +91,8 @@ pub(super) struct Paused {
 }
 
 impl Engine {
-    pub(super) fn limits(&self) -> RunLimits {
+    /// What the next runs get.
+    pub fn limits(&self) -> RunLimits {
         lock(&self.limits).clone()
     }
 
