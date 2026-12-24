@@ -318,14 +318,19 @@ impl Studio {
         self.read_under(slug, stage, "inputs", rel)
     }
 
+    /// The size of a file under `inputs/` or `artifacts/`; None when it does not exist.
+    pub fn file_size(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<u64>, StoreError> {
+        found(fs::metadata(self.path_under(slug, stage, sub, rel)?).map(|m| m.len()))
+    }
+
     fn read_under(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let path = self.stage_dir(slug, stage).join(sub).join(safe_rel(rel)?);
+        found(fs::read(self.path_under(slug, stage, sub, rel)?))
+    }
+
+    fn path_under(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<PathBuf, StoreError> {
+        let path = self.stage_dir(slug, stage).join(safe_rel(sub)?).join(safe_rel(rel)?);
         self.checked(slug, &path)?;
-        match fs::read(path) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(path)
     }
 
     /// Files under `<stage>/<sub>/`, recursive, as `/`-joined paths relative to `sub`, sorted.
@@ -359,6 +364,14 @@ impl Studio {
             }
         }
         Ok(())
+    }
+}
+
+fn found<T>(result: std::io::Result<T>) -> Result<Option<T>, StoreError> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -690,6 +703,10 @@ mod tests {
             Some(&b"notes"[..])
         );
         assert_eq!(s.read_artifact("acme-crm", StageKind::Discuss, "nope.md").unwrap(), None);
+        let size = |rel| s.file_size("acme-crm", StageKind::Discuss, "artifacts", rel);
+        assert!(size("research/login.md").unwrap().is_some_and(|n| n > 0));
+        assert_eq!(size("nope.md").unwrap(), None);
+        assert!(size("../state.toml").is_err());
     }
 
     #[test]

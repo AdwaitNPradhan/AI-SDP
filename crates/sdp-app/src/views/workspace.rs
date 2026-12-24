@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
 use sdp_core::game::Progress;
-use sdp_core::{ChatMeta, Memory, RowKey, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry};
+use sdp_core::{ChatMeta, Memory, RowKey, RunPurpose, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry};
 
 use super::achievements::{new_badges, render_achievements, render_toast, toast_text};
 use super::composer::{Composer, ComposerEvent};
@@ -25,7 +25,7 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
-use super::viewer::{Viewer, ask_text, render_viewer};
+use super::viewer::{MAX_BYTES, Viewer, ask_text, render_viewer};
 use crate::settings::Settings;
 use crate::state::{Place, header_actions, open_args};
 use crate::theme::Tokens;
@@ -409,7 +409,7 @@ impl Workspace {
             StepAction::FillFeatures => self.show_features(&slug, cx),
             StepAction::MakeFeatureList => {
                 self.go_to(&slug, StageKind::FeatureLock, None, cx);
-                self.make_feature_list(&slug, "");
+                self.make_feature_list(&slug, "", cx);
             }
             StepAction::RetryRun(run_id) => {
                 // The Summary speaks of the active stage; the chips speak of the shown one.
@@ -443,28 +443,45 @@ impl Workspace {
     pub fn open_file(&mut self, sub: &'static str, file: &str, title: &str, cx: &mut Context<Self>) {
         let Some((slug, stage)) = &self.selected else { return };
         self.viewer = None;
-        match self.engine.read_file(slug, *stage, sub, file) {
-            Ok(Some(bytes)) => match Viewer::new(sub, file, title, &bytes) {
+        match self.read_short_file(slug, *stage, sub, file) {
+            Ok(bytes) => match bytes.and_then(|b| Viewer::new(sub, file, title, &b)) {
                 Some(viewer) => self.viewer = Some(viewer),
                 None => {
                     let path = self.engine.stage_dir(slug, *stage).join(sub).join(file);
                     let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
                 }
             },
-            Ok(None) => self.notice = Some(format!("{file} is gone.")),
-            Err(e) => self.notice = Some(format!("Could not read {file}: {e}")),
+            Err(text) => self.notice = Some(text),
         }
         cx.notify();
+    }
+
+    /// None: the file is too long for the viewer, so it is not read.
+    fn read_short_file(&self, slug: &str, stage: StageKind, sub: &str, file: &str) -> Result<Option<Vec<u8>>, String> {
+        let failed = |e| format!("Could not read {file}: {e}");
+        let gone = || format!("{file} is gone.");
+        if self.engine.file_size(slug, stage, sub, file).map_err(failed)?.ok_or_else(gone)? > MAX_BYTES {
+            return Ok(None);
+        }
+        self.engine.read_file(slug, stage, sub, file).map_err(failed)?.ok_or_else(gone).map(Some)
     }
 
     /// A run can write the open file again.
     fn refresh_viewer(&mut self, slug: &str, stage: StageKind) {
         let Some(v) = &self.viewer else { return };
-        if let Ok(Some(bytes)) = self.engine.read_file(slug, stage, v.sub, &v.file)
-            && let Some(new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
-            && (&new.text, &new.body) != (&v.text, &v.body)
-        {
-            self.viewer = Some(new);
+        match self.read_short_file(slug, stage, v.sub, &v.file) {
+            Ok(Some(bytes)) => {
+                if let Some(new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
+                    && (&new.text, &new.body) != (&v.text, &v.body)
+                {
+                    self.viewer = Some(new);
+                }
+            }
+            Ok(None) => {
+                self.notice = Some(format!("{} is too long to show here.", v.file));
+                self.viewer = None;
+            }
+            Err(text) => (self.notice, self.viewer) = (Some(text), None),
         }
     }
 
@@ -495,7 +512,23 @@ impl Workspace {
         }
     }
 
-    fn make_feature_list(&mut self, slug: &str, note: &str) {
+    /// Changes to the feature list that are not saved. A lock and an agent take the saved list, so
+    /// the changes would silently stay out. True: the person sees the table and the reason.
+    fn unsaved_features(&mut self, slug: &str, cx: &mut Context<Self>) -> bool {
+        let dirty = self.thread.read(cx).table().read(cx).is_dirty();
+        if dirty {
+            // This opens Main, which takes an earlier notice away.
+            self.show_features(slug, cx);
+            self.notice = Some("Save or discard your changes to the feature list first.".to_string());
+        }
+        dirty
+    }
+
+    /// Feature Lock is open.
+    fn make_feature_list(&mut self, slug: &str, note: &str, cx: &mut Context<Self>) {
+        if self.unsaved_features(slug, cx) {
+            return;
+        }
         if let Err(e) = self.engine.rerun_feature_list(slug, note) {
             self.notice = Some(format!("The feature list did not start: {e}"));
         }
@@ -533,7 +566,7 @@ impl Workspace {
             }
             Command::Features(note) if stage == StageKind::FeatureLock => {
                 self.go_to(slug, stage, None, cx);
-                self.make_feature_list(slug, note);
+                self.make_feature_list(slug, note, cx);
             }
             Command::Features(_) => self.notice = Some("/features works in Feature Lock only.".to_string()),
             // The box does these itself.
@@ -543,8 +576,12 @@ impl Workspace {
     }
 
     fn retry_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = &self.selected else { return };
-        if let Err(e) = self.engine.retry_run(slug, *stage, run_id) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        let list = |r: &sdp_core::RunView| r.run_id == run_id && r.purpose == RunPurpose::FeatureList;
+        if self.thread.read(cx).runs().any(list) && self.unsaved_features(&slug, cx) {
+            return;
+        }
+        if let Err(e) = self.engine.retry_run(&slug, stage, run_id) {
             self.notice = Some(format!("The run did not start again: {e}"));
         }
         cx.notify();
@@ -718,11 +755,7 @@ impl Workspace {
         self.confirm = None;
         let Some((slug, stage)) = self.selected.clone() else { return };
         match what {
-            // The lock takes the saved list. Changes on screen would silently stay out.
-            Confirm::Lock if stage == StageKind::FeatureLock && self.thread.read(cx).table().read(cx).is_dirty() => {
-                self.notice = Some("Save or discard your changes to the feature list first.".to_string());
-                self.show_features(&slug, cx);
-            }
+            Confirm::Lock if stage == StageKind::FeatureLock && self.unsaved_features(&slug, cx) => {}
             Confirm::Lock => match self.engine.lock(&slug, stage) {
                 Ok(_) => self.refresh_view(false, cx),
                 Err(e) => self.notice = Some(format!("Could not lock: {e}")),
@@ -1496,6 +1529,52 @@ mod tests {
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
         table.update(cx, |t, cx| t.set_cell(1, Column::Size, "S", cx));
         table.read_with(cx, |t, _| assert!(!t.is_dirty(), "a locked list does not change"));
+    }
+
+    /// The run starts from the saved list, so changes on screen would get lost.
+    #[gpui_kit::test]
+    fn no_agent_revises_the_list_while_there_are_unsaved_changes(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        table(&ws, cx).update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        let refused = |cx: &mut gpui_kit::VisualTestContext| {
+            let runs = te.engine.runs("acme-crm").unwrap();
+            assert_eq!(runs.len(), 1, "only the run that wrote the list: {runs:?}");
+            let text = ws.update(cx, |ws, _| ws.notice.take());
+            assert_eq!(text.as_deref(), Some("Save or discard your changes to the feature list first."));
+        };
+        type_in(&ws, cx, "/features split the import");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        refused(cx);
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::MakeFeatureList, cx));
+        refused(cx);
+        ws.update(cx, |ws, cx| ws.retry_run("fl", cx));
+        refused(cx);
+        // The table is in Main. From another chat the person sees the table and the reason.
+        let chat = te.engine.new_chat("acme-crm", StageKind::FeatureLock, Memory::Shared, None).unwrap();
+        ws.update(cx, |ws, cx| ws.open_chat("acme-crm".into(), StageKind::FeatureLock, Some(chat.id), cx));
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.chat, None));
+        refused(cx);
+    }
+
+    /// The size comes from the disk entry: a very large file is never read.
+    #[gpui_kit::test]
+    fn an_open_file_that_grows_too_long_says_so(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let dir = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.md"), "# A\nOne").unwrap();
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", "research/x.md", "X", cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_some()));
+        std::fs::File::create(dir.join("x.md")).unwrap().set_len(600_000).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.viewer.is_none());
+            assert_eq!(ws.notice.as_deref(), Some("research/x.md is too long to show here."));
+        });
     }
 
     #[gpui_kit::test]

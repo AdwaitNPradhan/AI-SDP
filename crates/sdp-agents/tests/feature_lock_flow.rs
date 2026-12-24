@@ -182,6 +182,28 @@ async fn no_second_pass_while_the_list_is_written() {
         }
     }
     assert!(told);
+    // Its list answers the earlier plan, so it does not come into the stale stage.
+    let said = |h: &Harness| format!("{:?}", h.engine.chat_items(SLUG, FL, None).unwrap());
+    eventually(|| said(&h).contains("The new feature list was not saved, because Discuss is open again.")).await;
+    assert_eq!(versions(&h), Vec::<u32>::new());
+    assert_eq!(fl_state(&h).status, StageStatus::Stale);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_list_run_does_not_start_when_the_plan_is_open_again() {
+    let mut h = in_feature_lock(&["feature-list.jsonl", "limit-rejected.jsonl", "feature-list.jsonl"]).await;
+    ready(&h).await;
+    h.engine.rerun_feature_list(SLUG, "").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.live_runs(SLUG, FL) == 0).await;
+    h.engine.rerun_feature_list(SLUG, "").unwrap();
+    h.engine.reopen(SLUG, StageKind::Discuss, "Client wants a map").unwrap();
+    let said = |h: &Harness| format!("{:?}", h.engine.chat_items(SLUG, FL, None).unwrap());
+    eventually(|| {
+        said(&h).contains("Discuss is open again. The waiting run of project-manager-senior does not start.")
+    })
+    .await;
+    assert_eq!((h.calls().len(), versions(&h)), (5, vec![1]));
 }
 
 /// The lock of a teammate comes in with a sync. A run that waited for the usage limit must not write after it.

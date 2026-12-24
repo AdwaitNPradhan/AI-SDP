@@ -668,7 +668,7 @@ async fn rejected_limit_holds_runs_until_reset() {
 /// The app closes while a run waits for the limit: the chat says that it did not start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_waits_at_quit_leaves_a_note() {
-    let mut h = Harness::new(&["limit-rejected.jsonl"], &[]);
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &["FAKE_RESET_IN=600"]);
     h.send("@product-manager hello").unwrap();
     h.until_runs_end(1).await;
     h.send("@product-manager again").unwrap();
@@ -684,7 +684,7 @@ async fn a_run_that_waits_at_quit_leaves_a_note() {
 /// A score retry that never runs leaves no valid reply for the round: the old gate must not stay.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_score_retry_that_waits_at_quit_fails_the_round() {
-    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_RESET_IN=600"]);
     h.pass_gate().await;
     let line =
         |name: &str, i: usize| std::fs::read_to_string(fixture(name)).unwrap().lines().nth(i).unwrap().to_string();
@@ -702,7 +702,7 @@ async fn a_score_retry_that_waits_at_quit_fails_the_round() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_that_wait_for_the_limit_can_be_cancelled() {
-    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl"], &["FAKE_RESET_IN=4"]);
+    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl"], &["FAKE_RESET_IN=8"]);
     h.send("@product-manager hello").unwrap();
     h.until_runs_end(1).await;
     let reset = h.engine.limit().unwrap().resets_at.unwrap();

@@ -75,6 +75,11 @@ fn parse_list(text: &str, structured: Option<&Value>) -> Result<Estimate, String
     Ok(list)
 }
 
+/// The list can change in an open stage only. A stale stage waits for the new plan.
+pub(super) fn takes_list(status: StageStatus) -> bool {
+    matches!(status, StageStatus::Active | StageStatus::GatePassed)
+}
+
 pub(super) fn after_feature_list(
     engine: &Arc<Engine>,
     info: &RunInfo,
@@ -86,9 +91,12 @@ pub(super) fn after_feature_list(
         return Ok(()); // The earlier list stands.
     }
     // `lock` refuses a stage with a live run. This is the second guard: a locked list never changes.
-    if engine.studio.read_stage(&info.project, STAGE)?.status == StageStatus::Locked {
-        let text = "The new feature list was not saved, because the stage is locked.";
-        return engine.note(&info.project, STAGE, None, text.to_string());
+    // A run that was live while the person opened Discuss again answers the earlier plan.
+    let status = engine.studio.read_stage(&info.project, STAGE)?.status;
+    if !takes_list(status) {
+        let why = if status == StageStatus::Locked { "the stage is locked" } else { "Discuss is open again" };
+        let text = format!("The new feature list was not saved, because {why}.");
+        return engine.note(&info.project, STAGE, None, text);
     }
     match parse_list(text, structured) {
         Ok(list) => write_list(engine, &info.project, list).map(|_| ()),
@@ -131,9 +139,9 @@ impl Engine {
     pub(super) fn check_list_open(&self, project: &str) -> Result<(), EngineError> {
         let refuse = |text: &str| Err(EngineError::NotAllowed(text.to_string()));
         match self.studio.read_stage(project, STAGE)?.status {
-            StageStatus::Active | StageStatus::GatePassed => {}
+            s if takes_list(s) => {}
             StageStatus::Locked => return refuse("Feature Lock is locked. Unlock it to change the list."),
-            StageStatus::NotStarted | StageStatus::Stale => return refuse("Lock Discuss and pass it on first."),
+            _ => return refuse("Lock Discuss and pass it on first."),
         }
         if self.purpose_live(project, STAGE, None, &RunPurpose::FeatureList) {
             return refuse("The feature list is being written. Wait for it, or stop the run.");

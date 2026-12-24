@@ -1,5 +1,7 @@
 //! The viewer: a result opens in a wide pane on the right, with its outline, sources and actions.
 
+use std::collections::HashSet;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -10,7 +12,10 @@ use super::workspace::Workspace;
 use crate::theme::{MONO, Tokens};
 
 /// A longer text makes the window slow, so another app opens it.
-const MAX_BYTES: usize = 500_000;
+pub const MAX_BYTES: u64 = 500_000;
+/// Limits for a file with very many links: characters of a link text, and links in the list.
+const MAX_TITLE: usize = 300;
+const MAX_SOURCES: usize = 200;
 
 /// A heading and the text up to the next one. `text` holds the heading line too.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,11 +65,11 @@ pub fn outline(md: &str) -> Vec<(u8, String)> {
     sections(md).into_iter().filter(|s| s.level > 0).map(|s| (s.level, s.title)).collect()
 }
 
-/// The text of the link whose "](" ends `before`.
+/// The text of the link whose "](" ends `before`. A longer text than this counts as no text.
 fn link_title(before: &str) -> Option<String> {
     let inside = before.strip_suffix("](")?;
     let mut depth = 0;
-    for (i, c) in inside.char_indices().rev() {
+    for (i, c) in inside.char_indices().rev().take(MAX_TITLE) {
         match c {
             ']' => depth += 1,
             '[' if depth == 0 => return Some(inside[i + 1..].trim().to_string()).filter(|t| !t.is_empty()),
@@ -75,11 +80,14 @@ fn link_title(before: &str) -> Option<String> {
     None
 }
 
-/// The web links of a document, each once: title and URL. A bare URL is its own title.
+/// The first web links of a document, each once: title and URL. A bare URL is its own title.
 pub fn sources(md: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
+    let mut seen = HashSet::new();
     let mut from = 0;
-    while let Some(at) = md[from..].find("http").map(|i| from + i) {
+    while out.len() < MAX_SOURCES
+        && let Some(at) = md[from..].find("http").map(|i| from + i)
+    {
         let mut depth = 0;
         let end = md[at..].find(|c: char| match c {
             '(' => {
@@ -99,7 +107,7 @@ pub fn sources(md: &str) -> Vec<(String, String)> {
         let url =
             if title.is_some() { raw } else { raw.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '\'']) };
         let web = url.starts_with("http://") || url.starts_with("https://");
-        if web && safe_link(url).is_some() && !out.iter().any(|(_, u)| u == url) {
+        if web && safe_link(url).is_some() && seen.insert(url) {
             out.push((title.unwrap_or_else(|| url.to_string()), url.to_string()));
         }
     }
@@ -120,7 +128,7 @@ pub enum Body {
 
 /// None: this file opens in another app.
 pub fn body_of(file: &str, bytes: &[u8]) -> Option<Body> {
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
     if file.starts_with("answers/") {
@@ -308,6 +316,16 @@ mod tests {
         );
         assert_eq!(urls("https://stripe.com@evil.test/x and https://"), Vec::<String>::new());
         assert_eq!(sources("[ü [b]](https://a.io)"), [("ü [b]".to_string(), "https://a.io".to_string())]);
+    }
+
+    /// Web research can hold thousands of links. The window must not wait for them.
+    #[test]
+    fn a_link_heavy_file_has_a_limit() {
+        let many: String = (0..300).map(|i| format!("[T{i}](https://a.io/{i}) ")).collect();
+        let found = sources(&many);
+        assert_eq!((found.len(), found[199].0.as_str()), (200, "T199"));
+        let far = format!("[{}](https://a.io/x)", "t".repeat(400));
+        assert_eq!(sources(&far), [("https://a.io/x".to_string(), "https://a.io/x".to_string())]);
     }
 
     #[test]

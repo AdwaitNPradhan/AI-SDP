@@ -384,6 +384,11 @@ impl Engine {
         })
     }
 
+    /// The size of a file, without a read of it. None when it does not exist.
+    pub fn file_size(&self, project: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<u64>, EngineError> {
+        Ok(self.studio.file_size(project, stage, sub, rel)?)
+    }
+
     /// A stage input named in the thread, if it is a plain file inside the stage folder.
     pub fn input_path(&self, project: &str, stage: StageKind, rel: &str) -> Option<PathBuf> {
         self.studio.input_path(project, stage, rel).ok()
@@ -646,6 +651,9 @@ impl Engine {
                 if s.status == StageStatus::Locked {
                     let text = notes::locked(&agent);
                     return self.note(&project, stage, chat.as_deref(), text);
+                }
+                if h.info.purpose == RunPurpose::FeatureList && !feature_lock::takes_list(s.status) {
+                    return self.note(&project, stage, chat.as_deref(), notes::plan_open(&agent));
                 }
                 self.start_run(h.info, h.message, h.policy, h.cwd)
             });
@@ -1619,6 +1627,9 @@ mod notes {
     }
     pub fn cancelled_message(agent: &str) -> String {
         format!("{}{agent}{}", CANCELLED.0, CANCELLED.1)
+    }
+    pub fn plan_open(agent: &str) -> String {
+        format!("Discuss is open again. The waiting run of {agent} does not start.")
     }
     /// The app closes while this run waits for the usage limit.
     pub fn closed(run: &super::RunInfo) -> String {
