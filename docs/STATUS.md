@@ -1,13 +1,13 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 15:41
+Last update: 2026-12-24 15:52
 
 **The work is not finished.** All 23 tasks of milestone 2 are on `main` since 15:05, checked, reviewed and pushed. The app shell, the office view and the release `.app` are not on `main`.
 
-| Part | State at 15:41 |
+| Part | State at 15:52 |
 |---|---|
-| Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 411 tests pass. No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
-| App shell | In work since 15:10, from `5119a85`. First step: join it with milestone 2 (8 files in conflict); then the Back button. Built before: navigation, settings storage, first run, limits for agent runs, Home (its builder reported 470 tests pass). Not built: Settings page, notifications, agent tuning, Agents page, command palette. Not done: its reviews, the landing, the release `.app`. Open fault: the "Not signed in" alert was missing in 2 of 14 starts, cause not known. |
+| Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 416 tests pass. No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
+| App shell | In work on its branch. Joined with milestone 2 (15:19). **The Back button on every page is built** (15:33); its builder reports 576 tests pass, not checked by the governor. Built before: navigation, settings storage, first run, limits for agent runs, Home. The review of these parts found no critical fault, 3 important ones and 8 small ones; the fixes are in work. Not built: Settings page, notifications, agent tuning, Agents page, command palette. Not done: the review of the whole, the landing, the release `.app`. The missing "Not signed in" alert was an old picture of a hidden window; 1 start is not explained and stays open for the final check. |
 | Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
 | Milestone 3 | Spec written and reviewed. Plan written (`docs/superpowers/plans/2026-12-24-milestone-3.md`, 30 tasks); nobody except its author reviewed it. No code. |
 
@@ -76,6 +76,7 @@ Last update: 2026-12-24 15:41
 | 15:05 | All of milestone 2 landed on `main` after 2 more reviews and their fixes. The app shell starts again. |
 | 15:15 | The owner asked for a way back from every page. The app shell builder has the order. |
 | 15:41 | Milestone 2 is complete: the last review fixes are on `main`. Its builder waits; milestone 3 starts after the review of its plan. |
+| 15:52 | **Security fix on `main`.** Before it, the error text of a failed run could hold a web address with a login in it; the app saved that text in the chat file, committed it, and "Push to team" could send it. Found by the review of the app shell. Now each error text is cleaned before it is shown or saved. Limits: a plain API key that stands alone is not found, and a secret that is already in the git history stays there. 1 test that failed on a busy computer is corrected too. |
 
 Sessions that work now:
 
@@ -198,11 +199,11 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `66e1dea` (all of milestone 2 with its fixes) |
+| Check | `main` at the code of `bfa96ba` (all of milestone 2 and the security fix) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 411 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 416 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 

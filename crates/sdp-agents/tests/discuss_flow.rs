@@ -346,7 +346,9 @@ async fn first_score_after_a_milestone_1_review_is_round_2() {
     assert!(!art.join("reviews").exists());
     h.submit(vec![ans("r1-q1", "The client PM")]).unwrap();
     h.until_runs_end(1).await;
-    eventually(|| art.join("reviews/round-2.json").is_file()).await;
+    // The event is the last of the records that this test reads: the round file comes before it.
+    eventually(|| !event_data(&h, "score_recorded").is_empty()).await;
+    assert!(art.join("reviews/round-2.json").is_file());
     assert!(!art.join("reviews/round-1.json").exists());
     let stdin = h.stdin();
     assert!(stdin.contains("This is score round 2. New question ids start with r2-q."), "{stdin}");
