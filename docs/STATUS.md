@@ -1,17 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 16:11
+Last update: 2026-12-24 16:20
 
 **The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). Not on `main`: Settings page, notifications, Agents page, the office view, and the stages from Prototype on.
 
-| Part | State at 16:11 |
+| Part | State at 16:20 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
-| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 613 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **Not built:** Settings page (in work), notifications, agent tuning, Agents page, command palette. Until then, Office, Agents and Settings say in plain words that they are not in this build, and what works today. |
+| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 615 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **Not built:** Settings page (in work), notifications, agent tuning, Agents page, command palette. Until then, Office, Agents and Settings say in plain words that they are not in this build, and what works today. The empty stages from Prototype on say it too. |
 | Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
-| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Task 1 of 30 is built. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
+| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 and 2 of 30 are built. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
 
-**Usage of the account at 16:01 (read from the app):** the 5-hour allowance is 73% used and resets at 18:20. The weekly limit is 12% used and resets at 19:30. Extra usage stays off (the owner keeps the limit).
+**Usage of the account at 16:15 (read from the app):** the 5-hour allowance is 82% used and resets at 18:20. When it is used up, the work stops, and it goes on after the reset. The weekly limit is 13% used and resets at 19:30. Extra usage stays off (the owner keeps the limit).
 
 ## 1. Where the product stands
 
@@ -202,11 +202,11 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `99b00d9` (milestone 2 and app shell part 1) |
+| Check | `main` at the code of `265db99` (milestone 2 and app shell part 1) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 613 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 615 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 
