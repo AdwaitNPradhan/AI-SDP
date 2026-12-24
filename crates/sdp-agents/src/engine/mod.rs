@@ -280,12 +280,16 @@ impl RunInfo {
 
 #[derive(Default)]
 struct Inner {
+    /// Event files that cannot be read. The person hears of each one 1 time.
+    closed_files: HashSet<PathBuf>,
     live: HashMap<String, LiveRun>,
     queues: HashMap<SessionKey, VecDeque<Queued>>,
     /// The latest word of the CLI on the usage limit.
     limit: Option<LimitStatus>,
     /// Runs that wait for the limit to reset, in start order. They live in memory only.
     held: VecDeque<Held>,
+    /// When the held runs start.
+    timer: Option<chrono::DateTime<Utc>>,
     /// The app closes: live runs end as interrupted, and no run starts.
     closing: bool,
 }
@@ -613,36 +617,47 @@ impl Engine {
         limit.resets_at.filter(|at| *at > Utc::now())
     }
 
-    /// Keeps a run until the limit resets. The first held run starts the timer.
+    /// Keeps a run until the limit resets.
     fn hold_run(self: &Arc<Self>, held: Held, at: chrono::DateTime<Utc>) -> Result<(), EngineError> {
         let RunInfo { project, stage, chat, agent, .. } = held.info.clone();
-        let first = {
-            let mut inner = lock(&self.inner);
-            inner.held.push_back(held);
-            inner.held.len() == 1
-        };
+        lock(&self.inner).held.push_back(held);
+        // Before the note: a chat that cannot be written must not leave the run without a timer.
+        self.set_timer(at);
         let time = sdp_core::reset_text(at, &chrono::Local::now());
         let text = format!("The usage limit is reached. The run of {agent} starts {time}, while the app is open.");
-        self.note(&project, stage, chat.as_deref(), text)?;
-        if first {
-            let engine = self.clone();
-            // A small margin: the clocks of this computer and of the service are not the same.
-            let wait = (at - Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(300);
-            self.cfg.rt.spawn(async move {
-                tokio::time::sleep(wait).await;
-                let _ = tokio::task::spawn_blocking(move || engine.release_held()).await;
-            });
+        self.note(&project, stage, chat.as_deref(), text)
+    }
+
+    /// Releases the held runs at this time. Only the newest timer counts: an older one belongs to a
+    /// limit that another one replaced.
+    fn set_timer(self: &Arc<Self>, at: chrono::DateTime<Utc>) {
+        if lock(&self.inner).timer.replace(at) == Some(at) {
+            return;
         }
-        Ok(())
+        let engine = self.clone();
+        // A small margin: the clocks of this computer and of the service are not the same.
+        let wait = (at - Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(300);
+        self.cfg.rt.spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = tokio::task::spawn_blocking(move || engine.release_held(at)).await;
+        });
     }
 
     /// Starts the held runs in order. A run that the limit refuses again sets the limit again.
     /// A stage that the person locked meanwhile takes no run: its files are fixed.
-    fn release_held(self: &Arc<Self>) {
+    fn release_held(self: &Arc<Self>, at: chrono::DateTime<Utc>) {
         let _io = lock(&self.io);
+        if lock(&self.inner).timer.take_if(|t| *t == at).is_none() {
+            return;
+        }
+        // A run that was still live met a limit with a later reset.
+        if let Some(later) = self.limit_reset() {
+            return self.set_timer(later);
+        }
         let held: Vec<Held> = {
             let mut inner = lock(&self.inner);
-            inner.limit = None;
+            // That limit is over. A warning that came after it is still true.
+            inner.limit.take_if(|l| l.status == LimitState::Rejected);
             inner.held.drain(..).collect()
         };
         for h in held {
@@ -655,38 +670,42 @@ impl Engine {
                 if h.info.purpose == RunPurpose::FeatureList && !feature_lock::takes_list(s.status) {
                     return self.note(&project, stage, chat.as_deref(), notes::plan_open(&agent));
                 }
-                self.start_run(h.info, h.message, h.policy, h.cwd)
+                self.start_run(h.info.clone(), h.message, h.policy, h.cwd)
             });
             if let Err(e) = started {
                 self.notice(format!("Could not start the waiting run of {agent}: {e}"));
+                if let Err(e) = self.second_try_lost(&h.info) {
+                    self.notice(format!("Could not write that the score round failed: {e}"));
+                }
             }
         }
     }
 
     /// The person does not want the runs of a stage that wait for the usage limit, nor the messages
     /// that wait behind them.
-    pub fn cancel_held(self: &Arc<Self>, project: &str, stage: StageKind) -> Result<(), EngineError> {
+    pub fn cancel_held(&self, project: &str, stage: StageKind) -> Result<(), EngineError> {
         let _io = lock(&self.io);
-        let dropped = self.drop_held(|i| i.in_stage(project, stage), |i| notes::cancelled(&i.agent))?;
-        let talks: Vec<_> = dropped.iter().filter(|i| i.talks()).collect();
-        for info in &talks {
-            let behind = lock(&self.inner).queues.remove(&info.key()).unwrap_or_default();
-            for q in behind {
-                self.note(project, stage, q.chat.as_deref(), notes::cancelled_message(&info.agent))?;
+        self.drop_waiting(project, stage, notes::cancelled)
+    }
+
+    /// Drops the held runs of a stage, and each message that waited for one of them: in the same
+    /// conversation, or in a fork that wanted to copy it. A message behind a live run stays.
+    fn drop_waiting(&self, project: &str, stage: StageKind, why: fn(&str) -> String) -> Result<(), EngineError> {
+        let mut result = self.drop_held(|i| i.in_stage(project, stage), |i| why(&i.agent));
+        let mut keys: Vec<SessionKey> = lock(&self.inner).queues.keys().cloned().collect();
+        keys.retain(|k| k.project == project && k.stage == stage && !self.must_wait(k));
+        for key in keys {
+            for q in lock(&self.inner).queues.remove(&key).unwrap_or_default() {
+                let said = self.note(project, stage, q.chat.as_deref(), notes::cancelled_message(&key.agent));
+                result = result.and(said);
             }
         }
-        for info in &talks {
-            self.start_waiting(&info.key());
-        }
-        Ok(())
+        result
     }
 
     /// Takes held runs out of the list and writes in the chat of each one why it does not start.
-    fn drop_held(
-        &self,
-        which: impl Fn(&RunInfo) -> bool,
-        why: impl Fn(&RunInfo) -> String,
-    ) -> Result<Vec<RunInfo>, EngineError> {
+    /// An error does not stop the rest: the first one comes back at the end.
+    fn drop_held(&self, which: impl Fn(&RunInfo) -> bool, why: impl Fn(&RunInfo) -> String) -> Result<(), EngineError> {
         let dropped: Vec<RunInfo> = {
             let mut inner = lock(&self.inner);
             let (dropped, kept): (Vec<_>, Vec<_>) =
@@ -694,17 +713,24 @@ impl Engine {
             inner.held = kept.into();
             dropped.into_iter().map(|h| h.info).collect()
         };
+        let mut result = Ok(());
         for info in &dropped {
-            self.note(&info.project, info.stage, info.chat.as_deref(), why(info))?;
-            // The first reply of this round was not valid, so nothing stands behind the earlier score.
-            if info.purpose == RunPurpose::Score
-                && info.retry
-                && self.studio.read_stage(&info.project, info.stage)?.status != StageStatus::Locked
-            {
-                discuss::score_round_failed(self, &info.project, info.stage)?;
-            }
+            let said = self.note(&info.project, info.stage, info.chat.as_deref(), why(info));
+            result = result.and(said).and(self.second_try_lost(info));
         }
-        Ok(dropped)
+        result
+    }
+
+    /// This run does not start. When it is the second try of a score, the first reply of the round
+    /// was not valid, so nothing stands behind the earlier score.
+    fn second_try_lost(&self, info: &RunInfo) -> Result<(), EngineError> {
+        if info.purpose == RunPurpose::Score
+            && info.retry
+            && self.studio.read_stage(&info.project, info.stage)?.status != StageStatus::Locked
+        {
+            discuss::score_round_failed(self, &info.project, info.stage)?;
+        }
+        Ok(())
     }
 
     /// Starts an ended run again: the same purpose, with the same input. A run of the person's
@@ -840,7 +866,13 @@ impl Engine {
     pub fn progress(&self) -> Result<sdp_core::game::Progress, EngineError> {
         let mut projects = vec![];
         for config in self.studio.list_projects()? {
-            let events = sdp_core::read_events(&self.studio.project_dir(&config.slug))?;
+            let (events, closed) = sdp_core::read_events(&self.studio.project_dir(&config.slug));
+            for file in closed {
+                if lock(&self.inner).closed_files.insert(file.clone()) {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.notice(format!("Could not read {name} of {}. Its events do not count.", config.name));
+                }
+            }
             projects.push((config.slug, events));
         }
         Ok(sdp_core::game::progress(projects, chrono::Local::now().fixed_offset()))
@@ -1001,7 +1033,10 @@ impl Engine {
         }
         self.set_stage(project, stage, &after)?;
         // A held run would change the files that the lock keeps.
-        self.drop_held(|i| i.in_stage(project, stage), |i| notes::locked(&i.agent))?;
+        // The stage is locked already: an error here must not stop the record of the lock.
+        if let Err(e) = self.drop_waiting(project, stage, notes::locked) {
+            self.notice(format!("Could not write that a waiting run did not start: {e}"));
+        }
         self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
         self.event(project, stage, None, EventKind::StageLocked, data);
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
@@ -1181,7 +1216,7 @@ impl Engine {
         cwd: Option<PathBuf>,
     ) -> Result<(), EngineError> {
         if lock(&self.inner).closing {
-            return Ok(());
+            return self.second_try_lost(&info);
         }
         if let Some(at) = self.limit_reset() {
             return self.hold_run(Held { info, message, policy, cwd }, at);
@@ -1360,7 +1395,10 @@ impl Engine {
         };
         // First the event: who hears the news below may read the events.
         let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
-        let data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
+        let mut data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
+        if info.retry {
+            data["retry"] = json!(true);
+        }
         self.event(&info.project, info.stage, Some(&info.run_id), kind, data);
         self.append(&info.project, info.stage, info.chat.as_deref(), ended)?;
 
@@ -1648,5 +1686,55 @@ mod notes {
     /// The agent of a "sending", "not sent" or "cancelled" note: each ends one wait.
     pub fn resolved_agent(text: &str) -> Option<&str> {
         [SENDING, NOT_SENT, CANCELLED].into_iter().find_map(|note| agent_in(text, note))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bad reply came in just before the app closed: no second try starts, and nothing stands
+    /// behind the earlier score.
+    #[test]
+    fn a_score_retry_at_quit_fails_the_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, agents) = (dir.path().join("studio"), dir.path().join("agents"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&agents).unwrap();
+        for args in [&["init", "-q"][..], &["config", "commit.gpgsign", "false"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success());
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let cfg = EngineConfig {
+            studio_root: root,
+            agents_dir: agents,
+            max_parallel: 1,
+            default_model: ModelChoice::Auto,
+            purpose_levels: BTreeMap::new(),
+            claude_program: dir.path().join("none"),
+            run_timeout: Duration::from_secs(1),
+            rt: rt.handle().clone(),
+        };
+        let engine = Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap();
+        engine.create_project(ProjectConfig::new("Acme", "Acme", sdp_core::Track::Fixed)).unwrap();
+        let info = RunInfo {
+            run_id: new_run_id(),
+            project: "acme".into(),
+            stage: StageKind::Discuss,
+            chat: None,
+            keeper: None,
+            agent: "critic".into(),
+            purpose: RunPurpose::Score,
+            session: SessionMode::New("s".into()),
+            level: Level::Deep,
+            model: "opus".into(),
+            retry: true,
+            person: None,
+            question: None,
+            answered: BTreeSet::new(),
+        };
+        lock(&engine.inner).closing = true;
+        engine.start_run(info, String::new(), ToolPolicy::ReadOnly, None).unwrap();
+        assert!(engine.studio.read_stage("acme", StageKind::Discuss).unwrap().score_failed);
     }
 }

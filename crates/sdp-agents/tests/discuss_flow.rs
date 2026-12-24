@@ -476,7 +476,8 @@ fn round_ids(h: &Harness, round: u32) -> Vec<String> {
 /// The critic asks again what the person answered. Under the old id the card would stay hidden.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answered_question_that_comes_back_gets_a_new_id() {
-    let seq = ["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl", "low-v2.jsonl"];
+    let seq =
+        ["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl", "low-v2.jsonl", "low-v2.jsonl", "low-v2.jsonl"];
     let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
     h.send("plan").unwrap();
     h.until_runs_end(2).await;
@@ -493,6 +494,16 @@ async fn an_answered_question_that_comes_back_gets_a_new_id() {
     let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
     let shown = view.review.unwrap().questions.into_iter().filter(|q| !view.answered.contains(&q.id)).count();
     assert_eq!(shown, first.len(), "every question of the round has a card");
+    // The critic still writes the first id. The card keeps its id, and so the text on it.
+    h.send("more").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.stage_dir().join("artifacts/reviews/round-4.json").exists()).await;
+    assert_eq!(round_ids(&h, 4), third);
+    // That one is answered too: now it needs a new id again.
+    h.submit(vec![ans("r3-q1", "Both of them")]).unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.stage_dir().join("artifacts/reviews/round-5.json").exists()).await;
+    assert_eq!(round_ids(&h, 5)[0], "r5-q1");
 }
 
 /// The value of each `--model` flag, in call order.
@@ -700,6 +711,96 @@ async fn a_score_retry_that_waits_at_quit_fails_the_round() {
     assert_eq!(h.state().status, StageStatus::Active);
 }
 
+/// The second try waited for the limit, and then it cannot start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_score_retry_that_cannot_start_fails_the_round() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_RESET_IN=5"]);
+    h.pass_gate().await;
+    let line =
+        |name: &str, i: usize| std::fs::read_to_string(fixture(name)).unwrap().lines().nth(i).unwrap().to_string();
+    let text = [line("bad.jsonl", 0), line("limit-rejected.jsonl", 1), line("bad.jsonl", 1)].join("\n");
+    std::fs::write(h.dir.path().join("seq/90-made.jsonl"), text).unwrap();
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held == 1).await;
+    let main = h.stage_dir().join("thread.jsonl");
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let wait = h.engine.limit().unwrap().resets_at.unwrap() - chrono::Utc::now();
+    tokio::time::sleep(wait.to_std().unwrap_or_default()).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+/// The first run meets a limit with a reset in 5 s. The second one is live then, and brings another
+/// limit with a later reset. Both runs are started; gives the time of the later reset too.
+async fn two_limits(second_status: &str) -> (Harness, i64) {
+    let h = Harness::new(&["limit-rejected.jsonl"], &["FAKE_RESET_IN=5", "FAKE_DELAY=0.3"]);
+    let later = chrono::Utc::now().timestamp() + 11;
+    let line = |i: usize| {
+        let all = std::fs::read_to_string(fixture("limit-rejected.jsonl")).unwrap();
+        let line = all.lines().nth(i).unwrap().replace("__RESET_AT__", &later.to_string());
+        line.replace("rejected", second_status)
+    };
+    let mut second = vec![line(0); 8];
+    second.extend([line(1), line(2)]);
+    let seq = h.dir.path().join("seq");
+    std::fs::write(seq.join("01-later.jsonl"), second.join("\n")).unwrap();
+    std::fs::copy(fixture("text.jsonl"), seq.join("02-text.jsonl")).unwrap();
+    h.send("@product-manager hello").unwrap();
+    eventually(|| seq.join("00-limit-rejected.jsonl.taken").exists()).await;
+    h.send("@research-synthesist hello").unwrap();
+    (h, later)
+}
+
+async fn a_later_limit_holds(cancel_first: bool) {
+    let (mut h, later) = two_limits("rejected").await;
+    h.until_runs_end(1).await;
+    let first = h.engine.limit().unwrap().resets_at.unwrap();
+    h.send("@product-manager one").unwrap();
+    if cancel_first {
+        h.engine.cancel_held(SLUG, StageKind::Discuss).unwrap();
+    }
+    h.until_runs_end(1).await;
+    assert!(chrono::Utc::now() < first, "the test machine is too slow for this test");
+    if cancel_first {
+        h.send("@product-manager two").unwrap();
+    }
+    let wait = (first - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(wait).await;
+    assert_eq!(h.engine.limit().and_then(|l| l.resets_at).map(|at| at.timestamp()), Some(later));
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 1, "the later limit still holds");
+    h.until_runs_end(1).await;
+    assert!(chrono::Utc::now().timestamp() >= later);
+    assert!(messages(&h).last().unwrap().starts_with(if cancel_first { "two" } else { "one" }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_timer_does_not_clear_a_later_limit() {
+    a_later_limit_holds(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_timer_does_not_clear_a_warning() {
+    let (mut h, later) = two_limits("allowed_warning").await;
+    h.until_runs_end(1).await;
+    let first = h.engine.limit().unwrap().resets_at.unwrap();
+    h.send("@product-manager one").unwrap();
+    h.engine.cancel_held(SLUG, StageKind::Discuss).unwrap();
+    h.until_runs_end(1).await;
+    assert!(chrono::Utc::now() < first, "the test machine is too slow for this test");
+    let wait = (first - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(wait).await;
+    let limit = h.engine.limit().expect("the warning is still true");
+    assert_eq!((limit.status, limit.resets_at.map(|at| at.timestamp())), (LimitState::Warning, Some(later)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_run_waits_for_a_later_limit() {
+    a_later_limit_holds(false).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_that_wait_for_the_limit_can_be_cancelled() {
     let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl"], &["FAKE_RESET_IN=8"]);
@@ -735,12 +836,15 @@ async fn a_lock_drops_the_runs_that_wait_for_the_limit() {
     h.until_runs_end(1).await;
     let reset = h.engine.limit().unwrap().resets_at.unwrap();
     h.send("@product-manager again").unwrap();
+    h.send("@product-manager and this").unwrap();
     assert_eq!(h.engine.summary(SLUG).unwrap().runs.len(), 1, "1 run waits for the reset");
 
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
     assert!(h.engine.summary(SLUG).unwrap().runs.is_empty());
     let told = |e: &ThreadEntry| matches!(e, ThreadEntry::System { text, .. } if text == "The stage is locked. The waiting run of product-manager does not start.");
     assert_eq!(h.thread().iter().filter(|e| told(e)).count(), 1);
+    let unsent = "Cancelled: the waiting message to product-manager is not sent.";
+    assert_eq!(notes(&h).iter().filter(|n| *n == unsent).count(), 1);
     let wait = (reset - chrono::Utc::now()).to_std().unwrap_or_default() + std::time::Duration::from_millis(800);
     tokio::time::sleep(wait).await;
     assert_eq!(started(&h.thread()).len(), 4, "nothing starts in a locked stage");
@@ -811,6 +915,9 @@ async fn bad_question_research_retries_once_then_reports() {
     assert!(calls[2].contains(&format!("--resume={session}")));
     assert!(cwds[1].contains("/runs/"), "{cwds:?}");
     assert_eq!(cwds[1], cwds[2], "the retry must run in the folder of the first run");
+    let xp = h.engine.progress().unwrap().projects[0].1;
+    let score = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().score().unwrap();
+    assert_eq!(xp, u32::from(score) + 25, "2 tries are 1 research");
 }
 
 /// The data of every event of one kind, from all event files.
@@ -1039,6 +1146,29 @@ async fn events_hold_what_the_game_layer_needs() {
     let xp = u32::from(review.total()) + 2 * 25 + 50 + 100;
     assert_eq!((progress.projects, progress.streak), (vec![(SLUG.to_string(), xp)], 1));
     assert!(progress.badges.iter().any(|b| b.id == "first-lock" && b.earned.is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_file_that_cannot_be_read_is_told_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = Harness::new(&["low.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    let closed = h.root().join("projects").join(SLUG).join("events/old.jsonl");
+    std::fs::write(&closed, "").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    while h.rx.try_recv().is_ok() {}
+    for _ in 0..2 {
+        assert_eq!(h.engine.progress().unwrap().projects.len(), 1);
+    }
+    let told: Vec<String> = std::iter::from_fn(|| h.rx.try_recv().ok())
+        .filter_map(|u| match u {
+            EngineUpdate::Notice(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("old.jsonl"), "{told:?}");
 }
 
 /// The person can also write another answer on a web card: that is a check too.

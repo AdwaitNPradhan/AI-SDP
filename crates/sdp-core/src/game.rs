@@ -32,7 +32,9 @@ fn number(data: &Value, key: &str) -> Option<u32> {
 }
 
 fn is_research(e: &Event) -> bool {
+    // A second try after a reply that the app cannot read is the same piece of work.
     e.kind == EventKind::RunDone
+        && e.data["retry"] != true
         && matches!(
             RunPurpose::deserialize(&e.data["purpose"]),
             Ok(RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. })
@@ -183,7 +185,7 @@ pub fn achievements(projects: &[Vec<Event>], offset: FixedOffset) -> Vec<Badge> 
         badge(
             "zero-stale",
             "Zero Stale",
-            "Lock 3 stages of a project with no stale stage.",
+            "Lock 3 stages of a project before any stage goes stale.",
             projects.iter().filter_map(|p| zero_stale(p)).min(),
         ),
         badge("ship-it", "Ship It", "Lock Ship & Care.", first_lock(&|_, e| e.stage == StageKind::Ship)),
@@ -258,6 +260,10 @@ mod tests {
         assert_eq!(xp(&events), 30 + 62 + 10 + 25 + 50 + 100);
         assert_eq!(xp(&[done(RunPurpose::QuestionResearch { question_id: "q1".into() })]), 25);
         assert_eq!(xp(&[done(RunPurpose::Chat), done(RunPurpose::Score)]), 0);
+        // The second try after a reply that the app cannot read is the same piece of work.
+        let mut again = research_done();
+        again.data["retry"] = json!(true);
+        assert_eq!(xp(&[research_done(), again]), 25);
     }
 
     #[test]

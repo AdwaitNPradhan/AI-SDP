@@ -6,7 +6,7 @@ use chrono::{DateTime, Datelike as _, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{StageKind, StoreError};
+use crate::StageKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,26 +86,29 @@ pub(crate) fn plausible(ts: DateTime<Utc>) -> bool {
     (2000..2200).contains(&ts.year())
 }
 
-/// Every event of a project, in the order of time. A line that cannot be read is skipped: a sync or
-/// a later version of the app wrote it. So is an impossible time. A symlink is never read.
-pub fn read_events(project_dir: &Path) -> Result<Vec<Event>, StoreError> {
+/// Every event of a project, in the order of time, and the files that cannot be read. A line that
+/// cannot be read is skipped: a sync or a later version of the app wrote it. So is an impossible
+/// time. A symlink is never read.
+pub fn read_events(project_dir: &Path) -> (Vec<Event>, Vec<PathBuf>) {
     let dir = project_dir.join("events");
-    match fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() => {}
-        _ => return Ok(vec![]),
+    let (mut events, mut closed): (Vec<Event>, Vec<PathBuf>) = Default::default();
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return (events, closed);
     }
-    let mut events: Vec<Event> = vec![];
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
+    let Ok(entries) = fs::read_dir(&dir) else { return (events, vec![dir]) };
+    for entry in entries.flatten() {
         let path = entry.path();
-        if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
-            let bytes = fs::read(&path)?;
-            events.extend(bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()));
+        if !entry.file_type().is_ok_and(|t| t.is_file()) || path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        match fs::read(&path) {
+            Ok(bytes) => events.extend(bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok())),
+            Err(_) => closed.push(path),
         }
     }
     events.retain(|e| plausible(e.ts));
     events.sort_by_key(|e| e.ts);
-    Ok(events)
+    (events, closed)
 }
 
 #[cfg(test)]
@@ -152,7 +155,7 @@ mod tests {
     #[test]
     fn read_events_sorts_and_skips_bad_lines() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_events(dir.path()).unwrap(), vec![], "a new project has no folder yet");
+        assert_eq!(read_events(dir.path()).0, vec![], "a new project has no folder yet");
         let (mut a, b) = (ev(Some("r1"), EventKind::RunStarted), ev(None, EventKind::StageLocked));
         a.ts = b.ts + chrono::Duration::seconds(5);
         let log = EventLog::new(dir.path(), "s1");
@@ -164,7 +167,22 @@ mod tests {
         fs::write(events.join("notes.txt"), serde_json::to_string(&a).unwrap()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(events.join("r1.jsonl"), events.join("link.jsonl")).unwrap();
-        assert_eq!(read_events(dir.path()).unwrap(), vec![b, a]);
+        assert_eq!(read_events(dir.path()).0, vec![b, a]);
+    }
+
+    /// 1 damaged file must not take the achievements of every project away.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_skipped() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::new(dir.path(), "s1");
+        let (a, b) = (ev(Some("r1"), EventKind::RunStarted), ev(None, EventKind::StageLocked));
+        log.append(&a).unwrap();
+        log.append(&b).unwrap();
+        let closed = dir.path().join("events/r1.jsonl");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(read_events(dir.path()), (vec![b], vec![closed]));
     }
 
     /// The time zone of the person moves a time by some hours. At the ends of the calendar that
@@ -178,7 +196,7 @@ mod tests {
         for ts in [DateTime::<Utc>::MAX_UTC, DateTime::<Utc>::MIN_UTC] {
             log.append(&Event { ts, ..real.clone() }).unwrap();
         }
-        let events = read_events(dir.path()).unwrap();
+        let events = read_events(dir.path()).0;
         for hours in [14, -12] {
             let now = Utc::now().with_timezone(&chrono::FixedOffset::east_opt(hours * 3600).unwrap());
             assert_eq!(crate::game::progress(vec![("p".into(), events.clone())], now).streak, 1);
