@@ -1,27 +1,27 @@
 # AI-SDP: Status
 
-Last update: 2026-12-25 02:50
+Last update: 2026-12-25 02:57
 
 **The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page, the office view with real data, "You" in the office, and the notifications followed on 25 December. Not on `main`: Agents page, command palette, and the stages from Prototype on.
 
-| Part | State at 02:50 |
+| Part | State at 02:57 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
 | App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 844 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Notifications are on `main` since 01:44:** toasts, macOS notes, mute, the Dock number, a daily cost warning. The real macOS question and the notes were never seen on a screen. **Not built:** agent tuning, Agents page, command palette. Until then, Agents says in plain words that it is not in this build, and what works today. The empty stages from Prototype on say it too. |
 | Office view | **On `main` since 01:03, with real projects and agents.** The map is pixel art, all of it our own (a script in the repository draws it): 6 furnished rooms, one for each stage, and small people who walk in, sit down, type and leave. Drag, zoom, a card for each person, a list view, keys, a project menu, and the setting "Office motion". A click on a person opens the chat; Back returns to the same project, view and zoom. A full review by the strongest model found no critical fault; its 2 important faults (too many reads, a lost place after an engine restart) are fixed. 1 read of a project with 50 chats and 501 runs takes 8 ms. **Nobody has seen the page with real data on a screen yet** (the Mac was locked). "You", the owner's own person, walks with the arrow keys, W A S D or a double click |
-| Prototype to Ship & Care | **In work, not on `main`.** Milestone 3 has 30 tasks in 5 phases. Phase A (records, gates, checks, 7 tasks) is built, with all corrections of its reviews. Of phase B (the engine that runs the agents, 9 tasks), the safe git layer, the safety rules of the runs, and the prompts and messages are written. Each had an independent review with no critical fault. The fixes of these reviews are written too, **but most of them were never built or tested**, because the Mac has no charger. Phase C (the screens for Prototype) has its detailed task texts. Milestone 4 (Ship & Care) has its design; its plan gets written now. Nobody has run a real coding agent with these parts yet. |
+| Prototype to Ship & Care | **In work, not on `main`.** Milestone 3 has 30 tasks in 5 phases. Phase A (records, gates, checks, 7 tasks) is built, with all corrections of its reviews. Of phase B (the engine that runs the agents, 9 tasks), the safe git layer, the safety rules of the runs, and the prompts and messages are written. Each had an independent review with no critical fault. The fixes of these reviews are written too, and get built and tested now. Phase C (the screens for Prototype) has its detailed task texts. Milestone 4 (Ship & Care) has its design and its plan (43 tasks). Nobody has run a real coding agent with these parts yet. |
 
 **Usage of the account at 02:47 (read from the app):** 60% of the 5-hour allowance, which resets at 04:30; 10% of the weekly limit, which resets on 31 December. Extra usage stays off (the owner keeps the limit). The Mac restarted at about 18:30 on 24 December, so nobody worked until 00:02.
 
-**No builds now:** the battery is at 15% and no charger is connected. Builds and tests start again with power. Until then: reviews by reading, plans and texts. At 10% everyone saves and stops.
+**The Mac has power again since 02:48.** Builds and tests run.
 
 **Next step of each builder (for a restart).** Timers do not survive a restart of the Mac or of the app: 1 message to the governor session starts all of them again.
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `build-b4` (`7b59d40`), `build-a7` (`2f141ef`), `build-b5` (`b5d6aaa`); all 3 are "wip" and not built | With power, in this order: 1. build and test the git layer, with the additions at the end of its fix list; 2. the safety rules; 3. merge the git layer into the messages and test them; 4. a short second review of each; 5. merge `main` (1 conflict expected: `achievements.rs`). Then the safety test on each Mac (B3), the task engine (B6 to B9) and, at the same time, the first parts of the screens (C1 to C4) with example data. The first session of this part waits for the owner |
-| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The plan gets written now. The owner answered question 1 of section 14 there: "Yes, each time": the app may start the deploy command, with 1 click for each deploy. 3 questions are open, with a default each |
-| App shell | `app-shell-design-8caf6c`, `dc13fe7`, "wip", not built | Agents page: the review found 1 critical fault (a save replaced a change that the person made to the file in an editor) and 3 important ones. The fixes in the engine are written; the small points and the form are open. Then agent tuning, command palette |
+| Build stages | `build-b4`, `build-a7`, `build-b5`, `build-ui` (`beefcd8`: `main` and phase A joined, 1025 tests pass), `build-c4` | 1. Finish the second fix round of the git layer and of the safety rules (each test run gets a fresh copy of the code); 2. merge the git layer into the messages, and test them; 3. join all of them on 1 branch; 4. the safety test on each Mac (B3) and the task engine (B6 to B9). At the same time: the task table on `build-ui` and the task board on `build-c4`, with example data. The setup card (C2) has no builder yet. The first session of this part waits for the owner |
+| Ship & Care | plan in `docs/superpowers/plans/2026-12-25-milestone-4.md` | The design and the plan are ready: 43 tasks in 5 phases, each phase lands alone. The governor read the rules, the 17 choices and the 2 deploy tasks, and accepted them. The start waits for milestone 3 on `main`. The owner said yes to the deploy command, with 1 click for each deploy. 3 questions are open, with a default each (section 14 of the design) |
+| App shell | `app-shell-design-8caf6c` | Agents page: 2 reviews done. The first found that a save could replace a change made in an editor; its fix made a new critical fault (chat text lost after a cancelled git rebase), which is in correction. Then all checks, and the page lands. Then agent tuning, command palette |
 | Release safety | `build-ui`, on `main` | Done: a clear text when macOS refuses the studio folder. The view of code changes with notes (task C5) is on `main` too, but no page opens it before task C4. Next: the parts of phase C that need no engine code |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
@@ -101,6 +101,8 @@ Last update: 2026-12-25 02:50
 | 25 Dec, 02:07 | Sandbox exits test: `open` and local sockets are blocked. `launchctl` answers, and it is not proven that it starts no job, so the app must prove it on each Mac before the first code run. The Mac is at 17% battery with no charger: at 15% the heavy builds stop. |
 | 25 Dec, 02:20 | The battery reached 15% with no charger. All builders saved their work and stopped the builds. |
 | 25 Dec, 02:46 | Work goes on without builds: 2 second reviews by reading, and the plan of milestone 4. |
+| 25 Dec, 02:48 | The Mac has power. All builders build and test again. |
+| 25 Dec, 02:52 | `main` and phase A of the build stages joined on `build-ui`: 1025 tests pass, format and strict lint are clean (run by the governor). |
 
 ## 3. Decisions made in the owner's place
 
@@ -153,7 +155,7 @@ All decisions inside milestone 3 are in its spec, under "Calls made by the gover
 2. The app shell lands on `main`. Same checks. Release `.app` built. Push. The final review of the look and the use has 1 fixed check: from every screen, and from every box on top of it, a person gets back to Home with the mouse only.
 3. Milestone 3 (spec: `docs/superpowers/specs/2026-12-24-milestone-3-design.md`, in work): client repo, task graph, a runner that codes each task in its own git worktree, a review loop with at most 3 rounds, gates for Prototype, Prototype Lock and Build, and a task board.
 4. **Office view** (must-have; spec: `docs/superpowers/specs/2026-12-24-office-view-design.md`): a 2D office map inside the app. Each stage is a room. Each agent is a character that sits, waits or walks when its real run changes state. Pan, zoom, hover, click, keys, and a list view. Own pixel art. Phases: rules (done), map (works with demo data), list and keys, the owner's own character, real data (after milestone 2 lands).
-5. Milestone 4: Ship & Care, change requests, Sync stages, retainer increments, pull requests.
+5. Milestone 4 (plan: `docs/superpowers/plans/2026-12-25-milestone-4.md`): Ship & Care, change requests, Sync stages, retainer increments, pull requests, the deploy command.
 6. Milestone 5: Codex adapter, productivity numbers, and the 3D studio if the owner still wants it after the office view.
 
 ## 5. Research: match and beat
