@@ -195,6 +195,7 @@ pub fn decide(note: &Note, prefs: &NotifyPrefs, ctx: &NotifyCtx) -> Delivery {
 
 /// 1 note for each (project, stage): the most important one. Notes without a stage: 1 for each kind (the last
 /// one). Sorted by importance.
+/// Call `decide` first, and coalesce only the notes that have a delivery.
 pub fn coalesce(notes: Vec<Note>) -> Vec<Note> {
     let mut by_tag: BTreeMap<String, Note> = BTreeMap::new();
     for note in notes {
@@ -412,6 +413,8 @@ mod tests {
         // Between 2 notes of 1 kind, the last one stays.
         let newer = Note { body: "new".into(), ..note(NoteKind::Badge, None, None) };
         assert_eq!(coalesce(vec![note(NoteKind::Badge, None, None), newer.clone()]), [newer]);
+        // The most important note wins also when it arrives first.
+        assert_eq!(coalesce(vec![acme(NoteKind::RunFailed), acme(NoteKind::RunsDone)]), [acme(NoteKind::RunFailed)]);
     }
 
     #[test]
@@ -441,8 +444,14 @@ mod tests {
             muted_projects: ["acme".to_string()].into(),
             dock_badge: false,
         };
-        let text = toml::to_string(&p).unwrap();
-        assert_eq!(toml::from_str::<NotifyPrefs>(&text).unwrap(), p);
+        for mute in [Mute::Off, Mute::Until(now()), Mute::UntilTurnedOn] {
+            let p = NotifyPrefs { mute, ..p.clone() };
+            let text = toml::to_string(&p).unwrap();
+            assert_eq!(toml::from_str::<NotifyPrefs>(&text).unwrap(), p);
+        }
+        for kind in NoteKind::ALL {
+            assert_eq!(toml::Value::try_from(kind).unwrap().as_str(), Some(kind.key()));
+        }
         assert_eq!(toml::from_str::<NotifyPrefs>("").unwrap(), NotifyPrefs::default());
         assert!(!toml::from_str::<NotifyPrefs>("dock_badge = false\nfuture = 1\n").unwrap().dock_badge);
     }

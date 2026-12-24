@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::store::write_atomic;
-use crate::{StageKind, StoreError, Tuning, default_agents};
+use crate::{MAX_AGENT_FILE_BYTES, StageKind, StoreError, Tuning, default_agents};
 
 pub const STUDIO_FILE: &str = "studio.toml";
 
@@ -48,13 +48,28 @@ pub struct ConfigProblem {
 }
 
 impl StudioConfig {
-    /// Reads `<studio_root>/studio.toml`. A missing file is the default config.
+    /// Reads `<studio_root>/studio.toml`. A missing file is the default config. The file can come from a
+    /// teammate through git, so a link, a non-file and a file over 64 KB are refused before the read.
     pub fn load(studio_root: &Path) -> Result<StudioConfig, StoreError> {
-        match std::fs::read_to_string(studio_root.join(STUDIO_FILE)) {
-            Ok(text) => toml::from_str(&text).map_err(|e| StoreError::Toml(format!("{STUDIO_FILE}: {e}"))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StudioConfig::default()),
-            Err(e) => Err(e.into()),
+        let path = studio_root.join(STUDIO_FILE);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StudioConfig::default()),
+            Err(e) => return Err(e.into()),
+        };
+        // `Io` shows its text as it is.
+        let refuse = |why: &str| Err(std::io::Error::other(format!("{STUDIO_FILE} {why}")).into());
+        if meta.is_symlink() {
+            return refuse("is a link. Make it a real file.");
         }
+        if !meta.is_file() {
+            return refuse("is not a file.");
+        }
+        if meta.len() > MAX_AGENT_FILE_BYTES {
+            return refuse("is larger than 64 KB.");
+        }
+        let text = std::fs::read_to_string(&path)?;
+        toml::from_str(&text).map_err(|e| StoreError::Toml(format!("{STUDIO_FILE}: {e}")))
     }
 
     /// Writes the file. Removes the file when the config is the default.
@@ -215,7 +230,7 @@ model = "balanced"
              [agents.tuning.product-manager]\nmodel = \"-x\"\ninstructions = \"{}\"\n\
              [stages.99-nothing]\nagents = [\"product-manager\"]\n[stages.02-feature-lock]\nagents = [\"gone\"]\n\
              [stages.02-feature-lock.tuning]\nmax_minutes = 500\n",
-            "y".repeat(1_000_000)
+            "y".repeat(4001)
         );
         std::fs::write(d.path().join(STUDIO_FILE), text).unwrap();
         let raw = StudioConfig::load(d.path()).unwrap();
@@ -244,6 +259,50 @@ model = "balanced"
         std::fs::write(d.path().join(STUDIO_FILE), "[agents\noff = 3").unwrap();
         let err = StudioConfig::load(d.path()).unwrap_err().to_string();
         assert!(err.contains("studio.toml"), "{err}");
+    }
+
+    #[test]
+    fn a_link_is_refused_and_its_target_does_not_show() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = d.path().join("secret.txt");
+        std::fs::write(&secret, "hunter2 = [").unwrap();
+        std::os::unix::fs::symlink(&secret, d.path().join(STUDIO_FILE)).unwrap();
+        let err = StudioConfig::load(d.path()).unwrap_err().to_string();
+        assert!(!err.contains("hunter2"), "{err}");
+        assert_eq!(err, "studio.toml is a link. Make it a real file.");
+    }
+
+    #[test]
+    fn a_folder_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join(STUDIO_FILE)).unwrap();
+        let err = StudioConfig::load(d.path()).unwrap_err().to_string();
+        assert_eq!(err, "studio.toml is not a file.");
+    }
+
+    #[test]
+    fn a_file_over_64_kb_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let limit = usize::try_from(MAX_AGENT_FILE_BYTES).unwrap();
+        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(limit)).unwrap();
+        assert_eq!(StudioConfig::load(d.path()).unwrap(), StudioConfig::default());
+        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(limit + 1)).unwrap();
+        let err = StudioConfig::load(d.path()).unwrap_err().to_string();
+        assert_eq!(err, "studio.toml is larger than 64 KB.");
+    }
+
+    #[test]
+    fn save_replaces_a_link_and_keeps_its_target() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("other.txt");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, d.path().join(STUDIO_FILE)).unwrap();
+        let mut c = StudioConfig::default();
+        c.agents.off.insert("a".into());
+        c.save(d.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(std::fs::symlink_metadata(d.path().join(STUDIO_FILE)).unwrap().is_file());
+        assert_eq!(StudioConfig::load(d.path()).unwrap(), c);
     }
 
     #[test]

@@ -63,10 +63,13 @@ impl Tuning {
         if let Some(name) = clean.model.take_if(|name| !valid_model_name(name)) {
             problems.push(format!("Model name `{name}` is not valid."));
         }
-        if self.text().is_none() {
-            clean.instructions = None;
-        } else if clean.instructions.take_if(|text| text.chars().count() > MAX_INSTRUCTIONS_CHARS).is_some() {
-            problems.push("Extra instructions are longer than 4,000 characters.".to_string());
+        match self.text() {
+            None => clean.instructions = None,
+            Some(text) if text.chars().count() > MAX_INSTRUCTIONS_CHARS => {
+                clean.instructions = None;
+                problems.push("Extra instructions are longer than 4,000 characters.".to_string());
+            }
+            Some(_) => {}
         }
         clean.tools_off.retain(|name| {
             let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -296,6 +299,33 @@ mod tests {
     }
 
     #[test]
+    fn edges_of_the_limits() {
+        // A scope dollar limit of 0 or below is ignored.
+        for usd in [0.0, -1.0] {
+            let scope = Tuning { max_usd: Some(usd), ..t() };
+            assert_eq!(resolve(&input(Some(&scope), None, None)).max_usd, None, "scope {usd}");
+        }
+        // A Settings dollar limit that is not finite or not above 0 is ignored.
+        for usd in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut i = input(None, None, None);
+            i.settings_max_usd = Some(usd);
+            assert_eq!(resolve(&i).max_usd, None, "settings {usd}");
+        }
+        let tuned = |scope: Tuning, settings_usd: Option<f64>| {
+            let mut i = input(Some(&scope), None, None);
+            i.settings_max_usd = settings_usd;
+            resolve(&i).tuned
+        };
+        // A scope limit equal to the Settings limit does not count.
+        assert_eq!(tuned(Tuning { max_usd: Some(3.0), ..t() }, Some(3.0)), []);
+        assert_eq!(tuned(Tuning { max_minutes: Some(30), ..t() }, None), []);
+        // A scope limit with no Settings limit counts.
+        assert_eq!(tuned(Tuning { max_usd: Some(3.0), ..t() }, None), [Scope::AgentInStage]);
+        // A tool that is required and "turned off" does not count.
+        assert_eq!(tuned(Tuning { tools_off: ["WebSearch".to_string()].into(), ..t() }, None), []);
+    }
+
+    #[test]
     fn a_gate_run_reads_only_the_agent_in_stage_scope() {
         let stage = Tuning {
             model: Some("fast".into()),
@@ -369,6 +399,9 @@ mod tests {
         assert!(problems.is_empty());
         let exactly = Tuning { instructions: Some("y".repeat(4000)), ..t() };
         assert!(exactly.cleaned().1.is_empty());
+        // The count is of the trimmed text, the text that a run sends.
+        let spaced = Tuning { instructions: Some(format!("{}{}", "y".repeat(3990), " ".repeat(20))), ..t() };
+        assert_eq!(spaced.cleaned(), (spaced.clone(), Vec::new()));
     }
 
     #[test]
