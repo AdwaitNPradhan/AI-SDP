@@ -92,8 +92,10 @@ pub(crate) fn plausible(ts: DateTime<Utc>) -> bool {
 pub fn read_events(project_dir: &Path) -> (Vec<Event>, Vec<PathBuf>) {
     let dir = project_dir.join("events");
     let (mut events, mut closed): (Vec<Event>, Vec<PathBuf>) = Default::default();
-    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return (events, closed);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (events, vec![dir]),
+        _ => return (events, closed),
     }
     let Ok(entries) = fs::read_dir(&dir) else { return (events, vec![dir]) };
     for entry in entries.flatten() {
