@@ -17,9 +17,9 @@ Last update: 2026-12-25 01:57
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `build-a7` (`8a64dfc`), `build-a7fix`, `build-b4` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | Phase A (records, gates, checks) is built, and its corrections are done; 5 last points are in work on `build-a7fix`. B2 (safety rules of the agent runs) is in work on `build-a7`, B4 (safe git layer) on `build-b4`. Then the sandbox exits test (needs an open screen), B3, B5 to B9 |
+| Build stages | `build-a7` (`8a64dfc`), `build-a7fix`, `build-b4` (the branch `build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | Phase A (records, gates, checks) is built, and its corrections are done; 5 last points are in work on `build-a7fix`. B2 (safety rules of the agent runs) is in work on `build-a7`, B4 (safe git layer) on `build-b4`. Then the sandbox exits test (needs an open screen), B3, B5 to B9 |
 | Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design is written, checked by a second reader (14 points) and corrected. 4 questions for the owner are in its section 14. Next: the plan, when phase B of the build stages shows the real engine code |
-| App shell | `claude/app-shell-design-8caf6c`, `db8c62c` | The agent catalog in the engine, then the Agents page, agent tuning, command palette |
+| App shell | `app-shell-design-8caf6c`, `db8c62c` | The agent catalog in the engine, then the Agents page, agent tuning, command palette |
 | Release safety | `build-ui`, `148f070` | A clear text when macOS refuses the studio folder, and the view of code changes with notes (task C5): built; the review found 4 important and 9 small points, in work |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
@@ -41,7 +41,7 @@ Last update: 2026-12-25 01:57
 | Home page, first run, logo, script for the `.app` bundle | Done | App shell part 1, on `main` |
 | Settings page | Done | App shell, on `main` |
 | Notifications | Done | App shell, on `main` |
-| Agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
+| Agents page, command palette | In work | Branch `app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, tasks 1 to 6 of 30 built | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design is written | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
@@ -60,7 +60,7 @@ Last update: 2026-12-25 01:57
 | 04:05 to 04:11 | Milestone 2 tasks A4 to A6 done (gate checks, critic schema with question objects, answers and re-score). |
 | 04:10 | Both builders got their landing rules. |
 | 04:13 | `main` at `2ee4180` is green (format, strict lint, 123 tests) and pushed to `origin`. |
-| 04:15 | Milestone 3 spec written and committed on branch `claude/governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
+| 04:15 | Milestone 3 spec written and committed on branch `governor-230289` (`0bc305b`). A fresh reviewer now reads it as a builder. |
 | 04:18 | App shell spec approved in the owner's place (section 3, items 8 to 13). |
 | 04:25 | New must-have from the owner: an interactive office view of the agents, like Gather, "to an extent". Study of the 3 reference folders and of the drawing limits started. |
 | 04:24 | Office view spec committed (`f6c5598`). Both studies are in `docs/research/`. A fresh reviewer reads the spec as a builder. The plan is in work. |
@@ -99,7 +99,7 @@ Last update: 2026-12-25 01:57
 Sessions that work now:
 
 - **Milestone 2 builder**: branch `milestone-2`, 23 tasks in 4 phases. It lands on local `main`, then it builds milestone 3.
-- **App shell builder**: branch `claude/app-shell-design-8caf6c`. It writes only new files until milestone 2 lands. Then it merges, lands, does the final UI, UX, DX and flow review, and builds the release `.app`.
+- **App shell builder**: branch `app-shell-design-8caf6c`. It writes only new files until milestone 2 lands. Then it merges, lands, does the final UI, UX, DX and flow review, and builds the release `.app`.
 - **Governor** (this file): research, gap list, specs for the next milestones, checks, and the push of `main`. It also builds the office view with subagents, in the worktree `.claude/worktrees/office-view`.
 
 ## 3. Decisions made in the owner's place
