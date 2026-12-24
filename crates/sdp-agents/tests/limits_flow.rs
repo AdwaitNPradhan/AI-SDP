@@ -240,6 +240,68 @@ async fn a_new_score_and_a_run_by_hand_change_what_the_budget_holds() {
     assert_eq!(held(&h), None);
 }
 
+/// The score meets the usage limit, so the research after it waits for the reset. The score costs $0.05.
+async fn with_a_limit_at_the_score(day_pause_usd: f64) -> Harness {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_RESET_IN=4"]);
+    let first = h.dir.path().join("seq/00-schema-v2.jsonl");
+    let limit = std::fs::read_to_string(fixture("limit-rejected.jsonl")).unwrap().lines().nth(1).unwrap().to_string();
+    std::fs::write(&first, limit + "\n" + &std::fs::read_to_string(&first).unwrap()).unwrap();
+    h.engine.set_limits(RunLimits { day_pause_usd: Some(day_pause_usd), ..limits() });
+    h.send("the plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.run_commits() == 1).await;
+    h
+}
+
+fn waits_for_the_limit(h: &Harness) -> usize {
+    h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_after_the_usage_limit_looks_at_the_day_budget() {
+    let mut h = with_a_limit_at_the_score(1.0).await;
+    assert_eq!((waits_for_the_limit(&h), holds(&h)), (2, false));
+    // Other runs of the day used the budget up in the meantime.
+    h.engine.set_limits(RunLimits { day_pause_usd: Some(0.05), ..limits() });
+    eventually(|| holds(&h) && waits_for_the_limit(&h) == 0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.calls().len(), 1, "nothing starts by itself");
+    let said = |e: &sdp_core::ThreadEntry| matches!(e, sdp_core::ThreadEntry::System { text, .. } if text.contains("today's budget"));
+    assert_eq!(h.thread().iter().filter(|e| said(e)).count(), 2);
+    h.engine.start_held(SLUG).unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(h.calls().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_that_a_person_started_needs_no_second_click() {
+    let mut h = with_a_limit_at_the_score(0.05).await;
+    assert_eq!((waits_for_the_limit(&h), holds(&h)), (0, true));
+    h.engine.start_held(SLUG).unwrap();
+    assert_eq!((waits_for_the_limit(&h), holds(&h)), (2, false));
+    h.until_runs_end(2).await;
+    assert_eq!(h.calls().len(), 3);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn research_that_cannot_start_stays_in_the_budget_list() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = with_held_research().await;
+    let thread = h.stage_dir().join("thread.jsonl");
+    let mode = |mode| std::fs::set_permissions(&thread, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o444);
+    h.engine.start_held(SLUG).unwrap_err();
+    h.engine.research_again(SLUG, StageKind::Discuss, Some("Login")).unwrap_err();
+    mode(0o644);
+    let steps = h.engine.next_steps(SLUG, StageKind::Discuss).unwrap();
+    let held = steps.into_iter().find(|s| s.action == StepAction::StartHeld).map(|s| s.label);
+    assert_eq!(held.as_deref(), Some("Start 2 research runs (paused by today's budget)"));
+    h.engine.start_held(SLUG).unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!((h.calls().len(), holds(&h)), (3, false));
+}
+
 /// The budget holds the research on 2 features.
 async fn with_held_research() -> Harness {
     let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);

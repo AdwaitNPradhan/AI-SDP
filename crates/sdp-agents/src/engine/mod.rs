@@ -199,6 +199,8 @@ struct RunInfo {
     question: Option<String>,
     /// The questions that had an answer when this Score run started. The critic knows those answers.
     answered: BTreeSet<String>,
+    /// Research that the app started by itself. The day budget can stop it, but not a run that a person started.
+    by_app: bool,
 }
 
 /// What the CLI prints when `--resume` names a conversation it does not have.
@@ -678,6 +680,8 @@ impl Engine {
         if let Some(later) = later {
             return self.set_timer(later);
         }
+        // The cost of today can be higher than when these runs began to wait.
+        let over_budget = held.iter().any(|h| h.info.by_app) && self.over_day_budget();
         let (mut failed, mut locked) = (vec![], vec![]);
         for h in held {
             let RunInfo { project, stage, chat, agent, .. } = h.info.clone();
@@ -689,6 +693,10 @@ impl Engine {
                 }
                 if h.info.purpose == RunPurpose::FeatureList && !feature_lock::takes_list(s.status) {
                     return self.note(&project, stage, chat.as_deref(), notes::plan_open(&agent));
+                }
+                if h.info.by_app && over_budget {
+                    self.pause_research(&project, stage, &h.info.purpose, true);
+                    return self.note(&project, stage, chat.as_deref(), notes::over_budget(&agent));
                 }
                 self.start_run(h.info.clone(), h.message, h.policy, h.cwd)
             });
@@ -1243,6 +1251,7 @@ impl Engine {
             person: Some((text, model)),
             question: None,
             answered: BTreeSet::new(),
+            by_app: false,
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
@@ -1709,6 +1718,9 @@ mod notes {
     pub fn cancelled_message(agent: &str) -> String {
         format!("{}{agent}{}", CANCELLED.0, CANCELLED.1)
     }
+    pub fn over_budget(agent: &str) -> String {
+        format!("The waiting run of {agent} does not start: today's budget is used up. You can start it with a click.")
+    }
     pub fn plan_open(agent: &str) -> String {
         format!("Discuss is open again. The waiting run of {agent} does not start.")
     }
@@ -1773,6 +1785,7 @@ mod tests {
             person: None,
             question: None,
             answered: BTreeSet::new(),
+            by_app: false,
         };
         lock(&engine.inner).closing = true;
         engine.start_run(info, String::new(), ToolPolicy::ReadOnly, None).unwrap();

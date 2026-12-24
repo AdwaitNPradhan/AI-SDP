@@ -140,15 +140,17 @@ impl Engine {
     }
 
     /// Puts research on the list that waits for a click (`hold`), or takes it off, because it starts now.
-    /// Gives `hold` back.
+    /// True: it was on the list before.
     pub(super) fn pause_research(&self, project: &str, stage: StageKind, purpose: &RunPurpose, hold: bool) -> bool {
         let one = Paused { project: project.to_string(), stage, purpose: purpose.clone() };
         let mut inner = lock(&self.inner);
+        let before = inner.paused.len();
         inner.paused.retain(|p| *p != one);
+        let was_there = inner.paused.len() < before;
         if hold {
             inner.paused.push(one);
         }
-        hold
+        was_there
     }
 
     /// A new score decides again what research the project needs. A locked stage needs none.

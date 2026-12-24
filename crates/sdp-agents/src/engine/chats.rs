@@ -315,6 +315,7 @@ impl Engine {
             person: None,
             question: None,
             answered: Default::default(),
+            by_app: false,
         };
         self.start_run(run, message, ToolPolicy::ReadOnly, None)
     }

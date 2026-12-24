@@ -56,6 +56,7 @@ pub(super) fn start_feature_list(engine: &Arc<Engine>, project: &str, note: &str
         person: Some((note.to_string(), None)),
         question: None,
         answered: Default::default(),
+        by_app: false,
     };
     start(engine, run, message)
 }

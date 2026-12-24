@@ -120,12 +120,12 @@ pub(super) fn after_score(
                 continue;
             }
             let message = research_message(f, &review.summary);
-            if let Err(e) = start_research(engine, project, stage, purpose, message, None, hold) {
+            if let Err(e) = start_research(engine, project, stage, purpose, message, None, Some(hold)) {
                 engine.note(project, stage, None, format!("The research on {} could not start: {e}", f.name))?;
             }
         }
     }
-    start_question_research(engine, project, stage, &review, hold)?;
+    start_question_research(engine, project, stage, &review, Some(hold))?;
     if hold {
         // A run that waits for a click writes no line: this tells the app about the new step.
         update_gate(engine, project, stage, Some(&review))?;
@@ -158,8 +158,9 @@ fn rename_answered(
 }
 
 /// Starts 1 research run. It can search only: a line in the plan must not make a run fetch a page.
-/// `question` is the text of the question that the run answers. `hold`: the day budget is used up,
-/// so the run waits for a click.
+/// `question` is the text of the question that the run answers. `hold`: the app starts this run by
+/// itself, and true means that the day budget is used up, so the run waits for a click. None: a
+/// person started it.
 fn start_research(
     engine: &Arc<Engine>,
     project: &str,
@@ -167,12 +168,13 @@ fn start_research(
     purpose: RunPurpose,
     message: String,
     question: Option<&str>,
-    hold: bool,
+    hold: Option<bool>,
 ) -> Result<(), EngineError> {
-    if engine.pause_research(project, stage, &purpose, hold) {
+    let cfg = engine.studio.read_project(project)?;
+    let waited = engine.pause_research(project, stage, &purpose, hold == Some(true));
+    if hold == Some(true) {
         return Ok(());
     }
-    let cfg = engine.studio.read_project(project)?;
     let (level, model, fallback) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
     let run = RunInfo {
         run_id: new_run_id(),
@@ -181,7 +183,7 @@ fn start_research(
         chat: None,
         keeper: None,
         agent: RESEARCHER.to_string(),
-        purpose,
+        purpose: purpose.clone(),
         session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
         level,
         model,
@@ -190,8 +192,13 @@ fn start_research(
         person: None,
         question: question.map(str::to_string),
         answered: BTreeSet::new(),
+        by_app: hold.is_some(),
     };
-    engine.start_run(run, message, ToolPolicy::WebSearch, None)
+    let started = engine.start_run(run, message, ToolPolicy::WebSearch, None);
+    if waited && started.is_err() {
+        engine.pause_research(project, stage, &purpose, true);
+    }
+    started
 }
 
 /// Starts a research run again, with the feature or the question as the latest review has it.
@@ -215,7 +222,7 @@ pub(super) fn retry_research(
     });
     let gone = || EngineError::NotAllowed("The latest plan review does not need this research any more.".into());
     let (message, question) = job.ok_or_else(gone)?;
-    start_research(engine, project, stage, purpose, message, question, false)
+    start_research(engine, project, stage, purpose, message, question, None)
 }
 
 pub(super) fn research_again(
@@ -245,11 +252,11 @@ pub(super) fn research_again(
         if engine.purpose_live(project, stage, None, &purpose) || (found && feature.is_none()) {
             continue;
         }
-        start_research(engine, project, stage, purpose, research_message(f, &review.summary), None, false)?;
+        start_research(engine, project, stage, purpose, research_message(f, &review.summary), None, None)?;
         started += 1;
     }
     if feature.is_none() {
-        started += start_question_research(engine, project, stage, &review, false)?;
+        started += start_question_research(engine, project, stage, &review, None)?;
     }
     match (started, feature) {
         (0, None) if early => refuse(format!(
@@ -287,7 +294,7 @@ fn start_question_research(
     project: &str,
     stage: StageKind,
     review: &PlanReview,
-    hold: bool,
+    hold: Option<bool>,
 ) -> Result<usize, EngineError> {
     let answered = answered(engine, project, stage)?;
     let max = usize::from(engine.limits().question_research_max);

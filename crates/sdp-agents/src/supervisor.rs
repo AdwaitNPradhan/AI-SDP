@@ -1,4 +1,6 @@
+use std::future::Future as _;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -113,12 +115,22 @@ async fn run(
     tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: CancellationToken,
 ) -> AgentEvent {
-    let _slot = tokio::select! {
-        s = pool.slots.acquire_owned() => {
-            Slot { permit: Some(s.expect("semaphore never closes")), places: pool.places }
-        }
-        _ = cancel.cancelled() => return AgentEvent::Error("cancelled".into()),
+    let mut turn = Box::pin(pool.slots.acquire_owned());
+    let place = tokio::select! {
+        s = &mut turn => Some(s.expect("semaphore never closes")),
+        _ = cancel.cancelled() => None,
     };
+    let Some(place) = place else {
+        // A place can come at this moment. Places move only under this lock, so the last look at `turn` is sure,
+        // and `Slot` pays what is owed before the next run can take the place.
+        let lock = pool.places.lock().unwrap_or_else(|e| e.into_inner());
+        let late = turn.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        drop(turn);
+        drop(lock);
+        drop(Slot { permit: if let Poll::Ready(s) = late { s.ok() } else { None }, places: pool.places });
+        return AgentEvent::Error("cancelled".into());
+    };
+    let _slot = Slot { permit: Some(place), places: pool.places };
     let mut cmd = match backend.command(&spec) {
         Ok(c) => c,
         Err(e) => return AgentEvent::Error(format!("could not prepare the run: {e}")),
@@ -252,5 +264,61 @@ async fn kill_group(child: &mut tokio::process::Child, pid: u32) {
             libc::killpg(pid as libc::pid_t, libc::SIGKILL);
         }
         let _ = child.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BackendError, LineParser, SessionMode, ToolPolicy};
+
+    /// A run that gets a place ends at once, with an error.
+    struct NoStart;
+
+    impl Backend for NoStart {
+        fn command(&self, _: &RunSpec) -> Result<tokio::process::Command, BackendError> {
+            Err(std::io::Error::other("no start").into())
+        }
+        fn new_parser(&self) -> Box<dyn LineParser> {
+            unreachable!("no run starts")
+        }
+    }
+
+    /// A waiting run gets a place, then the limit goes down, and then the run is cancelled before it looks.
+    /// The place must not go to the next run. The order of the looks is random, so the test does it many times.
+    #[tokio::test]
+    async fn a_cancelled_wait_gives_no_place_over_a_lower_limit() {
+        let spec = || RunSpec {
+            run_id: "r".into(),
+            model: None,
+            system_prompt: String::new(),
+            message: String::new(),
+            cwd: "/".into(),
+            policy: ToolPolicy::ReadOnly,
+            timeout: Duration::from_secs(1),
+            json_schema: None,
+            session: SessionMode::New("s".into()),
+            run_dir: "/".into(),
+            effort: None,
+            max_usd: None,
+            fallback_model: None,
+        };
+        for _ in 0..50 {
+            let pool = Supervisor::new(2);
+            let live = |permit| Slot { permit: Some(permit), places: pool.places.clone() };
+            let _long = live(pool.slots.clone().try_acquire_owned().unwrap());
+            let short = live(pool.slots.clone().try_acquire_owned().unwrap());
+            let first = pool.start(Arc::new(NoStart), spec());
+            let mut next = pool.start(Arc::new(NoStart), spec());
+            tokio::task::yield_now().await; // both wait now
+            drop(short);
+            pool.set_max_parallel(1);
+            first.canceller().cancel();
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            assert!(next.events.try_recv().is_err(), "1 run is live, and 1 is the limit");
+            assert_eq!((pool.slots.available_permits(), pool.places.lock().unwrap().owed), (0, 0));
+        }
     }
 }
