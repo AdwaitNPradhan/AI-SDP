@@ -99,12 +99,9 @@ fn room_scene(
             None if last.is_some_and(|r| r.state == Dot::Failed) => (PersonState::Failed, Place::Desk(i)),
             None => (PersonState::Idle, Place::Desk(i)),
         };
-        // The ended runs of the agent and its own live run. A live run with a character of its own is not here.
-        let dots: Vec<Dot> = theirs
-            .iter()
-            .filter(|r| !is_live(r.state) || live.is_some_and(|l| l.id == r.id))
-            .map(|r| r.state)
-            .collect();
+        // The ended runs of the agent, then its own live run. A live run with a character of its own is not here.
+        let dots: Vec<Dot> =
+            theirs.iter().filter(|r| !is_live(r.state)).copied().chain(live).map(|r| r.state).collect();
         people.push(Person {
             id: format!("{}/{}", stage.dir_name(), face.id),
             stage,
@@ -523,6 +520,9 @@ mod tests {
         assert!(s.people.iter().all(|p| !matches!(p.state, PersonState::Working | PersonState::Queued)));
         assert_eq!((s.counts.working, s.counts.queued), (0, 0));
         assert!(s.rooms.iter().all(|r| r.more_working == 0 && r.more_queued == 0));
+        // With no `wait` too, everybody is idle.
+        input.rooms[0].wait = None;
+        assert!(scene(&input, CAP).people.iter().all(|p| p.state == PersonState::Idle));
     }
 
     // Rule 9
@@ -578,11 +578,91 @@ mod tests {
         assert!(who(&s, "01-discuss/lead").dots.is_empty());
     }
 
+    // Rule 10
+    #[test]
+    fn the_live_run_is_always_the_last_dot() {
+        let mut runs = vec![run("r0", "b", Dot::Running, 1)];
+        runs.extend((1..=5).map(|n| ended(&format!("r{n}"), "b", Dot::Done, n + 1, n + 10)));
+        // The oldest ended run is Failed, so the test sees that it drops out.
+        runs[1].state = Dot::Failed;
+        let s = scene(&office(runs), CAP);
+        let b = who(&s, "01-discuss/b");
+        assert_eq!(b.state, PersonState::Working);
+        assert_eq!(b.dots, [Dot::Done, Dot::Done, Dot::Done, Dot::Done, Dot::Running]);
+        assert!(s.people.iter().all(|p| p.id != "01-discuss/run/r0"));
+    }
+
+    // Rule 10
+    #[test]
+    fn with_few_runs_the_live_dot_is_still_last() {
+        let runs = vec![run("r0", "b", Dot::Running, 1), ended("r1", "b", Dot::Done, 2, 3)];
+        assert_eq!(who(&scene(&office(runs), CAP), "01-discuss/b").dots, [Dot::Done, Dot::Running]);
+    }
+
+    // Rule 10
+    #[test]
+    fn an_ended_run_that_had_its_own_character_counts_in_the_dots_of_its_agent() {
+        let runs = vec![ended("r1", "b", Dot::Done, 1, 10), ended("r2", "b", Dot::Failed, 2, 5)];
+        assert_eq!(who(&scene(&office(runs), CAP), "01-discuss/b").dots, [Dot::Done, Dot::Failed]);
+    }
+
+    // Rules 8 and 9
+    #[test]
+    fn a_lead_queued_past_the_queue_sends_the_label_to_the_name_plate() {
+        let input = waits(office(vec![run("r1", "lead", Dot::Waiting, 1)]), WaitKind::Lock, "Lock Discuss");
+        let s = scene(&input, Capacity { queue: 0, ..CAP });
+        assert_eq!(s.rooms[0].plate_note, Some("Ready to lock"));
+        assert!(s.people.iter().all(|p| p.note.is_none()));
+    }
+
+    // Rule 9
+    #[test]
+    fn a_room_with_agents_but_no_desks_sends_the_label_to_the_name_plate() {
+        let input = waits(office(vec![]), WaitKind::Retry, "Retry the run");
+        let s = scene(&input, Capacity { desks: 0, ..CAP });
+        assert_eq!(s.rooms[0].plate_note, Some("Retry"));
+    }
+
+    // Rules 3 and 4
+    #[test]
+    fn a_live_run_of_an_agent_past_the_desks_gets_a_character() {
+        let mut input = office(vec![run("r1", "b", Dot::Running, 1)]);
+        input.rooms[0] = room(Discuss, StageStatus::Active, &["lead", "b"]);
+        let s = scene(&input, Capacity { desks: 1, ..CAP });
+        assert_eq!(who(&s, "01-discuss/run/r1").state, PersonState::Working);
+        assert!(s.people.iter().all(|p| p.id != "01-discuss/b"));
+    }
+
+    // Rule 3
+    #[test]
+    fn a_run_that_starts_when_the_last_one_ends_belongs_to_the_agent() {
+        let runs = vec![ended("r1", "b", Dot::Done, 10, 20), run("r2", "b", Dot::Running, 20)];
+        let s = scene(&office(runs), CAP);
+        let b = who(&s, "01-discuss/b");
+        assert_eq!((b.state, b.live.as_ref().map(|l| l.run_id.as_str())), (PersonState::Working, Some("r2")));
+        assert!(s.people.iter().all(|p| p.id != "01-discuss/run/r2"));
+    }
+
+    // Rule 3
+    #[test]
+    fn an_interrupted_run_with_no_end_does_not_keep_the_agent() {
+        let runs = vec![run("r1", "b", Dot::Interrupted, 10), run("r2", "b", Dot::Running, 30)];
+        let s = scene(&office(runs), CAP);
+        let b = who(&s, "01-discuss/b");
+        assert_eq!((b.state, b.live.as_ref().map(|l| l.run_id.as_str())), (PersonState::Working, Some("r2")));
+        assert!(s.people.iter().all(|p| p.id != "01-discuss/run/r2"));
+    }
+
     // Rules 11 and 15
     #[test]
     fn live_and_last_carry_the_run_facts_and_a_live_run_has_no_duration() {
         let live = OfficeRun { cost_usd: Some(9.0), duration_ms: Some(9), ..run("r2", "b", Dot::Running, 30) };
-        let runs = vec![ended("r0", "c", Dot::Done, 1, 5), ended("r1", "c", Dot::Failed, 2, 4), live];
+        let runs = vec![
+            ended("r0", "c", Dot::Done, 1, 5),
+            ended("r1", "c", Dot::Failed, 2, 4),
+            ended("old", "b", Dot::Done, 3, 4),
+            live,
+        ];
         let s = scene(&office(runs), CAP);
         let b = who(&s, "01-discuss/b");
         let info = b.live.as_ref().unwrap();

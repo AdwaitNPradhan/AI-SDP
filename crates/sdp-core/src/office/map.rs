@@ -337,6 +337,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_door_opens_the_wall_of_a_room() {
+        for s in StageKind::ALL {
+            let (r, d) = (room(s), door(s));
+            let across = (r.x..r.x + r.w).flat_map(|x| [Tile { x, y: r.y }, Tile { x, y: r.y + r.h - 1 }]);
+            let down = (r.y..r.y + r.h).flat_map(|y| [Tile { x: r.x, y }, Tile { x: r.x + r.w - 1, y }]);
+            for t in across.chain(down) {
+                // The door is 2 tiles wide: `door` and the tile on its right.
+                let is_door = t.y == d.y && (t.x == d.x || t.x == d.x + 1);
+                assert_eq!(walkable(t), is_door, "{s:?} {t:?}");
+            }
+        }
+    }
+
+    #[test]
     fn every_spot_can_be_reached_from_every_other_spot() {
         // A way from A to B is also a way from B to A. So a way to and from the first spot proves every pair.
         let all = spots();

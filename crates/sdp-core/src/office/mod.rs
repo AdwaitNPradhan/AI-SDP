@@ -29,6 +29,7 @@ pub struct RoomInput {
     /// The first missing gate check, or "".
     pub needs: String,
     /// The agents of the stage. The lead is first.
+    /// The agent ids in 1 room are unique.
     pub agents: Vec<AgentFace>,
     /// The first next step of the stage that needs the person.
     pub wait: Option<WaitNote>,

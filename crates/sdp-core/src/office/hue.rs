@@ -52,7 +52,8 @@ pub fn hue(color: &str, agent_id: &str) -> Hue {
 
 /// `#rrggbb` or `#rgb`. A grey, a very dark or a very light value gives the neutral hue.
 fn from_hex(color: &str) -> Option<Hue> {
-    let hex = color.strip_prefix('#')?;
+    // `from_str_radix` also reads a leading `+`, so check each byte first.
+    let hex = color.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let hex: String = match hex.len() {
         6 => hex.to_string(),
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
@@ -152,6 +153,11 @@ mod tests {
         for value in ["#000000", "#6b7280", "#475569", "#ffffff", "#fff"] {
             assert_eq!(hue(value, "any-agent"), Hue::Slate, "{value}");
         }
+    }
+
+    #[test]
+    fn a_hex_value_with_a_sign_is_unknown() {
+        assert_eq!(hue("#+1+2+3", "abc"), hue("no-such-colour", "abc"));
     }
 
     #[test]
