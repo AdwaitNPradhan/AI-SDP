@@ -155,6 +155,10 @@ The owner was away. The owner asked a governor session to decide in the owner's 
 34. **An error text has a height limit:** at most 3 lines, with "Show more". A known git problem gives 1 plain line with its fix, not the text of git.
 35. **No icon may draw blank.** Each icon of this design comes from bytes in the binary or is a GPUI path. Where a `gpui-component` part needs its own icons, the app gives GPUI an asset source for them.
 36. **Rows, cards, switches and buttons have a role and a label for a screen reader,** and each one works with the keyboard. Motion follows the macOS "Reduce motion" setting.
+37. **A settings file that the app cannot read in full is not a first run** (§10.3). One bad key gets its default and the other keys stay. The app says so in 1 alert, and it keeps a copy of the old file before it writes a new one. Without this rule, 1 unknown word in the file would send the person back to the first-run page.
+38. **The bundle script writes only inside the repo.** It does not copy the app to `/Applications`. The owner drags the app there. A build script that changes the Mac outside its folder is a surprise.
+39. **A thing named `agents` in the studio that is not a real folder gives 1 problem, and the bundled agents still load.** The same holds for a `studio.toml` that cannot be read: the app uses the default studio settings, shows 1 alert, and does not write the file without a click. A file from git must never stop the app.
+40. **The Settings field "Claude CLI" wins over the search** (a decision of the governor). The search covers a fixed list of folders, and an install with nvm, volta, asdf or an own prefix can be outside it. "Check setup" shows the path that was found.
 
 ## 10. Design
 
@@ -300,7 +304,11 @@ The page uses the `setting` part of `gpui-component`: a list of sections at the 
 | **Shortcuts** | The list of §10.10, read-only. | | |
 | **About** | See §10.10. | | |
 
-Every new key has a default, so an old `settings.toml` loads. New limits apply to the next run (`Engine::set_limits`). A change of the studio folder, the agents folder or the Claude program builds the engine again, and the app refuses it while runs are live.
+Every new key has a default, so an old `settings.toml` loads.
+
+**A settings file that the app cannot read in full is not a first run** (§9.37). The app reads the file key by key. A key with a value that it cannot read (a wrong type, or a name from a newer version) gets its default, and the other keys stay. The app then shows 1 alert: "Some settings could not be read. The defaults are used for them." with the action "Show the file". It does not write the file until the person changes a setting, and before that first write it copies the old file to `settings.toml.bak`. Only when the file has no studio folder that the app can read does the first-run page show, with the same alert.
+
+New limits apply to the next run (`Engine::set_limits`). A change of the studio folder, the agents folder or the Claude program builds the engine again, and the app refuses it while runs are live.
 
 ### 10.4 Studio remote and push
 
@@ -356,7 +364,7 @@ Other  37                              On ● │
 - **On and off** (§9.7). An off agent does not show in the `@` pop-up or in a stage picker. A typed `@id` of an off agent gets the answer "That agent is off. Turn it on in Agents." The switch of an agent in use is disabled and says where it is used. All agents start on. Off only hides an agent (§9.19). When a `studio.toml` from a teammate turns off an agent that a stage uses, the stage keeps it, and the page says "Off, but used in Acme CRM · Discuss".
 - **New agent.** The form has: Name; Description (1 line, at most 200 characters, "<what it does>. Use for <triggers>."); Prompt (Markdown); and "Start from" (blank, or a copy of an agent). "Import file…" takes a `.md` file with front matter. The app writes `<studio>/agents/<id>.md` and commits it. The id is the slug of the name. It has only lowercase letters, digits and dashes, at most 64 characters, and it must not equal a bundled id.
 - **By stage view.** A selector chooses "New projects" or 1 project. The view has 6 rows, 1 for each stage. Each row shows the agents of the stage as chips, with the lead first and marked. A row has "Add agent" (the same search list). A chip menu has Make lead, Remove, and Tune in this stage. A stage keeps at least 1 agent. The research agent of Discuss shows in the Discuss row with the tag "built in", and its chip has no Remove and no Make lead (§9.23). A change for a project writes its `project.toml`. A change for new projects writes `studio.toml`. Today those defaults are the fixed list `DEFAULT_AGENTS`. A new project skips an agent of the `studio.toml` list that does not exist. If no agent is left for a stage, the stage gets its agents from `DEFAULT_AGENTS`. A change of the lead of Discuss or Feature Lock in a project that has a score warns: "Scores before and after this change cannot be compared."
-- **Loading.** The library is the bundled agents (or the chosen folder) plus `<studio>/agents/`. If the 2 have the same id, the bundled agent wins (§9.18). The page lists the studio file under "Problems" with the text "Same id as a bundled agent. Rename the file." The loader skips a symbolic link and a file over 64 KB (§10.13).
+- **Loading.** The library is the bundled agents (or the chosen folder) plus `<studio>/agents/`. If the 2 have the same id, the bundled agent wins (§9.18). The page lists the studio file under "Problems" with the text "Same id as a bundled agent. Rename the file." When `agents` in the studio is a link or a file, the loader reads no studio agent and lists the problem "Skipped: agents in the studio is not a real folder."; a write to it is refused with "agents in the studio is not a real folder. Make it a folder." The loader skips a symbolic link and a file over 64 KB (§10.13).
 - Each save is 1 commit in the studio repo with a plain message, for example `Add agent my-critic`, `Turn off 11 agents`, `Change agents of 01-discuss (acme-crm)`.
 
 ### 10.6 Tuning
@@ -449,9 +457,9 @@ There are 4 ways to tell the person something. Each has 1 job.
 
 - **Logo.** The proposal page shows the concepts. The owner picks 1 (§8.6). The mark is drawn from arcs, circles and lines, has no gradient, works in 1 colour and stays clear at 16 px. The wordmark is "AI-SDP" in Instrument Sans 600.
 - **In the app.** The mark shows at 20 px in the top bar, and larger on Home with no projects, on the first-run page and on About. A new drawn part `parts/logo_mark` draws it with a GPUI path, like the M2 `score_ring`, so it follows the theme.
-- **Icon sources.** `crates/sdp-app/assets/icon/` holds 2 SVG layers: a full-bleed background and a foreground mark. The 2 layers can also feed Apple's Icon Composer later.
-- **Icon set.** A script puts the 2 layers together as a square 1024 px picture with a full background, because macOS cuts the rounded shape itself. It makes the PNG files with `rsvg-convert`: 16, 32, 128, 256 and 512 px, each at 1x and 2x. `iconutil` makes `AppIcon.icns` from them. Below 64 px the script uses a simpler form of the mark, when the proposal page shows that the full form is not clear.
-- **Icon check.** A spike looks at the icon in the Dock of macOS 27 (§10.15). If the Dock shows a grey plate around the icon, the builder makes an Icon Composer file from the same 2 layers. `xcrun actool` compiles it to `Assets.car`, and `Info.plist` gets `CFBundleIconName`.
+- **Icon sources.** `crates/sdp-app/assets/icon/` holds 3 SVG files: `background.svg` (a full-bleed plate), `foreground.svg` (the mark) and `foreground-small.svg` (a simpler mark for 16 px and 32 px). The background and the foreground can also feed Apple's Icon Composer later.
+- **Icon set.** The script `scripts/make-icon.sh [--style full|classic]` puts the layers together. The style `full` is a square 1024 px picture with a full background, for a system that cuts the rounded shape itself. The style `classic` draws the rounded plate and its shadow itself. It makes the PNG files with `rsvg-convert`: 16, 32, 128, 256 and 512 px, each at 1x and 2x. `iconutil` makes `AppIcon.icns` from them. Below 64 px the script uses a simpler form of the mark, when the proposal page shows that the full form is not clear.
+- **Icon check.** The builder makes a bundle with each style and looks at the icon that macOS 27 draws for it. The style that shows the green plate in the rounded shape, with no grey plate around it, becomes the default of the script and the committed `AppIcon.icns`. If neither style is right, the builder makes an Icon Composer file from the same layers. `xcrun actool` compiles it to `Assets.car`, and `Info.plist` gets `CFBundleIconName`.
 - **Bundle.** A script `scripts/bundle-macos.sh` builds the release binary and makes:
 
   ```
@@ -464,7 +472,7 @@ There are 4 ways to tell the person something. Each has 1 job.
     Resources/AppIcon.icns
   ```
 
-  It then signs the bundle ad hoc (`codesign --force --sign -`) and, with `--install`, copies it to `/Applications`. No new crate is needed. If the spike shows that macOS forgets the notification permission after each build, the script signs with a local certificate that the owner makes once. The script reads the certificate name from an environment variable.
+  It then signs the bundle ad hoc (`codesign --force --sign -`) and checks the result. The options are `--debug`, `--out <dir>` and `--no-build`. The script never copies the app to `/Applications` and never changes a system setting: it prints how to install the app (§9.38). No new crate is needed. If the spike shows that macOS forgets the notification permission after each build, the script signs with a local certificate that the owner makes once. The script reads the certificate name from an environment variable.
 - **Release.** The bundle from the script is the build that the owner gets. The script prints the steps that stay with the owner: how to open the app the first time, and how to sign and notarize it with an Apple Developer ID. `README.md` has the commands to build, test, run and bundle.
 - **`cargo run` still works.** It has no macOS notifications, no badge and the default Dock icon.
 
