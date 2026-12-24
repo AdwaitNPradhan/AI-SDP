@@ -159,7 +159,7 @@ pub struct Person {
     pub note: Option<&'static str>,
     /// The full text of the step that waits. Only the hover card and the list show it.
     pub wait_text: Option<String>,
-    /// Up to 5 run states, oldest first.
+    /// Up to 5 run states: ended runs oldest first, then the live run.
     pub dots: Vec<Dot>,
     pub live: Option<RunInfo>,
     pub last: Option<RunInfo>,

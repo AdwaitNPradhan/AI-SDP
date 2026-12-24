@@ -1,0 +1,143 @@
+//! The pictures of the office. `assets/office/make.py` draws all of them.
+
+use std::sync::Arc;
+
+use gpui_kit::*;
+use sdp_core::office::map::Pose;
+use sdp_core::office::{Hue, PersonState};
+
+use super::walk::Walker;
+
+macro_rules! art {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../assets/office/", $name, ".png"))
+    };
+}
+
+/// In stage order.
+const DAY: [&[u8]; 6] = [
+    art!("discuss-day"),
+    art!("feature-day"),
+    art!("prototype-day"),
+    art!("review-day"),
+    art!("build-day"),
+    art!("ship-day"),
+];
+const NIGHT: [&[u8]; 6] = [
+    art!("discuss-night"),
+    art!("feature-night"),
+    art!("prototype-night"),
+    art!("review-night"),
+    art!("build-night"),
+    art!("ship-night"),
+];
+const PEOPLE: [&[u8]; LOOKS] =
+    [art!("people-0"), art!("people-1"), art!("people-2"), art!("people-3"), art!("people-4"), art!("people-5")];
+
+const LOOKS: usize = 6;
+/// A sheet of people has 1 column for each frame and 1 row for each hue.
+pub const COLUMNS: usize = 18;
+pub const ROWS: usize = 10;
+
+pub type Pictures = Arc<Vec<Arc<RenderImage>>>;
+
+/// The pictures of 1 look of the app.
+#[derive(Clone)]
+pub struct ArtSet {
+    pub rooms: Pictures,
+    pub people: Pictures,
+}
+
+/// Decodes each picture 1 time, at its first use.
+#[derive(Default)]
+pub struct Art {
+    day: Option<Pictures>,
+    night: Option<Pictures>,
+    people: Option<Pictures>,
+}
+
+impl Art {
+    pub fn get(&mut self, dark: bool, cx: &App) -> ArtSet {
+        let (slot, files) = if dark { (&mut self.night, &NIGHT) } else { (&mut self.day, &DAY) };
+        ArtSet {
+            rooms: slot.get_or_insert_with(|| decode(files, cx)).clone(),
+            people: self.people.get_or_insert_with(|| decode(&PEOPLE, cx)).clone(),
+        }
+    }
+}
+
+fn decode(files: &[&[u8]], cx: &App) -> Pictures {
+    let decode = |bytes: &&[u8]| Image::from_bytes(ImageFormat::Png, bytes.to_vec()).to_image_data(cx.svg_renderer());
+    Arc::new(files.iter().map(|f| decode(f).expect("the files are part of the app, and a test decodes them")).collect())
+}
+
+/// The sheet of a person. The name gives it, so an agent looks the same in each room.
+pub fn look(name: &str) -> usize {
+    // The FNV-1a hash: short names that are almost the same get different sheets.
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    (hash >> 8) as usize % LOOKS
+}
+
+pub fn row(hue: Hue) -> usize {
+    match hue {
+        Hue::Blue => 0,
+        Hue::Green => 1,
+        Hue::Purple => 2,
+        Hue::Orange => 3,
+        Hue::Teal => 4,
+        Hue::Indigo => 5,
+        Hue::Amber => 6,
+        Hue::Rose => 7,
+        Hue::Cyan => 8,
+        Hue::Slate => 9,
+    }
+}
+
+/// The column of the frame for a person at this time in seconds.
+pub fn column(w: &Walker, time: f32) -> usize {
+    // Each person has its own phase, so 2 people do not type in step.
+    let time = time + look(&w.person.id) as f32 * 0.37;
+    let turn = |per_second: f32, frames: &[usize]| frames[(time * per_second) as usize % frames.len()];
+    if let Some((dx, dy)) = w.heading() {
+        return match (dx.abs() >= dy.abs(), dx > 0.0, dy > 0.0) {
+            (true, true, _) => turn(8.0, &[13, 12, 14, 12]),
+            (true, false, _) => turn(8.0, &[16, 15, 17, 15]),
+            (false, _, true) => turn(8.0, &[1, 0, 2, 0]),
+            (false, _, false) => turn(8.0, &[8, 7, 9, 7]),
+        };
+    }
+    let works = w.person.state == PersonState::Working;
+    match (w.spot.pose, works) {
+        (Pose::SitBack, true) => turn(5.0, &[10, 11]),
+        (Pose::SitBack, false) => 10,
+        (Pose::SitFront, true) => turn(5.0, &[5, 6]),
+        (Pose::SitFront, false) => 5,
+        (Pose::Stand, true) => turn(1.5, &[3, 4]),
+        (Pose::Stand, false) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
+    use gpui_kit::TestAppContext;
+
+    use super::{Art, COLUMNS, ROWS};
+
+    #[gpui_kit::test]
+    fn every_picture_decodes_and_has_the_size_of_its_grid(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut art = Art::default();
+            for dark in [false, true] {
+                let set = art.get(dark, cx);
+                for room in set.rooms.iter() {
+                    assert_eq!((room.size(0).width.0, room.size(0).height.0), (322 * 4, 160 * 4));
+                }
+                for sheet in set.people.iter() {
+                    let size = (sheet.size(0).width.0, sheet.size(0).height.0);
+                    assert_eq!(size, (COLUMNS as i32 * 20 * 3, ROWS as i32 * 32 * 3));
+                }
+            }
+        });
+    }
+}

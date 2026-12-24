@@ -1,224 +1,214 @@
-//! The fixed floor plan of the office: 6 rooms in 2 rows of 3, with a corridor between the rows.
-//! Tiles count from the top left corner. A room is 18 by 13 tiles with its walls.
-
-use std::collections::VecDeque;
+//! The fixed floor plan of the office: 6 illustrated rooms in 3 rows of 2, in stage order.
+//! Map points count from the top left corner, in pixels at 100%. The app draws a picture in each room,
+//! so the spots of a room are measured on its picture.
 
 use super::{Capacity, Place};
 use crate::StageKind;
 
-/// The size of the map in tiles.
-pub const W: i32 = 62;
-pub const H: i32 = 34;
+/// The size of the map.
+pub const W: f32 = 2.0 * ROOM_W + GAP_X;
+pub const H: f32 = 3.0 * (PLATE_H + ROOM_H) + 2.0 * GAP_Y;
+
+/// The size of a room. The pictures have the same shape.
+pub const ROOM_W: f32 = 322.0 * ART;
+pub const ROOM_H: f32 = 160.0 * ART;
+const PLATE_H: f32 = 28.0;
+const GAP_X: f32 = 24.0;
+const GAP_Y: f32 = 10.0;
 
 /// How many people 1 room can show. `scene` gets this value, so the rules and the map agree.
-pub const CAPACITY: Capacity = Capacity { desks: 8, extra: 6, queue: 4 };
+pub const CAPACITY: Capacity = Capacity { desks: 8, extra: 3, queue: 4 };
 
-/// The corridor between the 2 rows of rooms.
-pub const CORRIDOR: Rect = Rect { x: 1, y: 14, w: 60, h: 6 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Tile {
-    pub x: i32,
-    pub y: i32,
-}
-
-/// A block of tiles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl Rect {
-    pub fn contains(&self, t: Tile) -> bool {
-        t.x >= self.x && t.x < self.x + self.w && t.y >= self.y && t.y < self.y + self.h
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 }
 
+/// How a person is drawn at a spot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThingKind {
-    Plant,
-    Rug,
-    Board,
+pub enum Pose {
+    /// On a chair, with the back to the viewer.
+    SitBack,
+    /// Behind the table, with the face to the viewer. The table hides the legs.
+    SitFront,
+    Stand,
 }
 
-/// A static thing of the layout. A plant blocks the way. A rug is on the floor. A board is on the back wall.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Thing {
-    pub kind: ThingKind,
-    pub at: Rect,
+/// A place on the map. `x` is the middle of the person and `y` is the lowest point of the drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub x: f32,
+    pub y: f32,
+    pub pose: Pose,
+    /// The piece of the room picture that is in front of a person who sits here: the back of the chair or
+    /// the edge of the table. The painter draws it again after the person.
+    pub cover: Option<Rect>,
 }
 
-const ROOM_W: i32 = 18;
-const ROOM_H: i32 = 13;
-/// The first column of the first room, and the step from one room to the next.
-const LEFT: i32 = 2;
-const PITCH: i32 = 20;
-/// The first row of the top rooms and of the bottom rooms.
-const TOP: i32 = 1;
-const BOTTOM: i32 = 20;
-const CORRIDOR_PLANTS: [Tile; 4] =
-    [Tile { x: 1, y: 14 }, Tile { x: 60, y: 14 }, Tile { x: 1, y: 19 }, Tile { x: 60, y: 19 }];
+/// 1 pixel of the art is 2 map pixels. The pictures are 322 by 160 art pixels.
+const ART: f32 = 2.0;
+/// The size of a person.
+pub const PERSON_W: f32 = 20.0 * ART;
+pub const PERSON_H: f32 = 32.0 * ART;
 
-// Places in a room are given as a column from the left wall and a depth behind the door wall.
-// Depth 0 is the door wall, 1 to 11 are the floor, 12 is the back wall. A depth below 0 is in the corridor.
-const DOOR_COL: i32 = 8;
-/// The columns of the 4 desks of a desk row. A desk is 2 tiles wide.
-const DESK_COLS: [i32; 4] = [2, 6, 10, 14];
-/// The depths of the 2 desk rows: desks 0 to 3 near the back wall, desks 4 to 7 near the door.
-const DESK_DEPTHS: [i32; 2] = [8, 4];
-/// The floor row at the back wall, with the extra spots and 2 plants.
-const BACK: i32 = 11;
-const EXTRA_COLS: [i32; 6] = [3, 5, 7, 10, 12, 14];
-const PLANT_COLS: [i32; 2] = [1, 16];
+// The numbers below are art pixels in a room. `assets/office/make.py` of the app draws the furniture
+// at the same places, so change both together.
 
-fn index(stage: StageKind) -> i32 {
-    StageKind::ALL.iter().position(|s| *s == stage).unwrap_or(0) as i32
+/// The line where people walk along the front of a room.
+const FLOOR: f32 = 157.0;
+/// A spot above this line is behind furniture, so the way to it goes through the aisle.
+const FRONT_ROW: f32 = 110.0;
+
+use Pose::{SitBack, SitFront, Stand};
+
+struct Plan {
+    desks: [(f32, f32, Pose); 8],
+    front: (f32, f32),
+    /// The column between the furniture, and the row where people walk from it to the spots at the back.
+    aisle: f32,
+    lane: f32,
 }
 
-/// The column of the left wall of the room.
-fn left(stage: StageKind) -> i32 {
-    LEFT + PITCH * (index(stage) % 3)
+fn plan(stage: StageKind) -> Plan {
+    if stage == StageKind::Discuss {
+        // 1 long table. The first 4 people sit behind it, with the face to the viewer.
+        let behind = |x| (x, 94.0, SitFront);
+        let before = |x| (x, 127.0, SitBack);
+        return Plan {
+            desks: [
+                behind(130.0),
+                behind(192.0),
+                behind(68.0),
+                behind(254.0),
+                before(130.0),
+                before(192.0),
+                before(68.0),
+                before(254.0),
+            ],
+            front: (161.0, FLOOR),
+            aisle: 304.0,
+            lane: 84.0,
+        };
+    }
+    // 2 rows of desks in 2 blocks. The middle of the room is free.
+    let sit = |x, y| (x, y, SitBack);
+    Plan {
+        desks: [
+            sit(88.0, 84.0),
+            sit(234.0, 84.0),
+            sit(32.0, 84.0),
+            sit(290.0, 84.0),
+            sit(88.0, 136.0),
+            sit(234.0, 136.0),
+            sit(32.0, 136.0),
+            sit(290.0, 136.0),
+        ],
+        front: (161.0, 119.0),
+        aisle: 161.0,
+        lane: 95.0,
+    }
 }
 
-/// The row at a depth. The rooms of the top row have the door at the bottom.
-fn row(stage: StageKind, depth: i32) -> i32 {
-    if index(stage) < 3 { TOP + ROOM_H - 1 - depth } else { BOTTOM + depth }
+fn index(stage: StageKind) -> usize {
+    StageKind::ALL.iter().position(|s| *s == stage).unwrap_or(0)
 }
 
-fn at(stage: StageKind, col: i32, depth: i32) -> Tile {
-    Tile { x: left(stage) + col, y: row(stage, depth) }
-}
-
-/// The room with its walls.
+/// The picture of the room.
 pub fn room(stage: StageKind) -> Rect {
-    Rect { x: left(stage), y: if index(stage) < 3 { TOP } else { BOTTOM }, w: ROOM_W, h: ROOM_H }
+    let (col, row) = ((index(stage) % 2) as f32, (index(stage) / 2) as f32);
+    let y = PLATE_H + row * (PLATE_H + ROOM_H + GAP_Y);
+    Rect { x: col * (ROOM_W + GAP_X), y, w: ROOM_W, h: ROOM_H }
 }
 
-/// The room that holds this tile. The walls are part of the room.
-pub fn room_at(t: Tile) -> Option<StageKind> {
-    let band = if (TOP..TOP + ROOM_H).contains(&t.y) {
-        0
-    } else if (BOTTOM..BOTTOM + ROOM_H).contains(&t.y) {
-        1
-    } else {
-        return None;
-    };
-    let (n, col) = ((t.x - LEFT).div_euclid(PITCH), (t.x - LEFT).rem_euclid(PITCH));
-    ((0..3).contains(&n) && col < ROOM_W).then(|| StageKind::ALL[(band * 3 + n) as usize])
-}
-
-/// The left tile of the door. The door is 2 tiles wide: this tile and the tile on its right.
-/// A run character walks in and out here.
-pub fn door(stage: StageKind) -> Tile {
-    at(stage, DOOR_COL, 0)
-}
-
-/// The desk of desk spot `i`: 2 tiles that block the way.
-pub fn desk(stage: StageKind, i: usize) -> Option<Rect> {
-    if i >= CAPACITY.desks {
-        return None;
-    }
-    let t = at(stage, DESK_COLS[i % 4], DESK_DEPTHS[i / 4]);
-    Some(Rect { x: t.x, y: t.y, w: 2, h: 1 })
-}
-
-/// The tile of a place, or `None` for a place past `CAPACITY`. A person at a desk sits on the door side of it.
-pub fn spot(stage: StageKind, place: Place) -> Option<Tile> {
-    match place {
-        Place::Desk(i) if i < CAPACITY.desks => Some(at(stage, DESK_COLS[i % 4], DESK_DEPTHS[i / 4] - 1)),
-        Place::Extra(i) if i < CAPACITY.extra => Some(at(stage, EXTRA_COLS[i], BACK)),
-        Place::Queue(i) if i < CAPACITY.queue => Some(at(stage, DOOR_COL - 1 - i as i32, -1)),
-        Place::Front => Some(at(stage, DOOR_COL + 2, 1)),
-        _ => None,
-    }
-}
-
-/// The tile of a "+N" mark: at the back wall for runs at work, at the end of the queue for runs that wait.
-pub fn more_spot(stage: StageKind, queued: bool) -> Tile {
-    if queued { at(stage, DOOR_COL - 1 - CAPACITY.queue as i32, -1) } else { at(stage, 15, BACK) }
-}
-
-/// The corridor tile in front of a room. "You" stands here when the page opens.
-pub fn you_spot(stage: StageKind) -> Tile {
-    at(stage, DOOR_COL + 2, -2)
-}
-
-/// The strip for the name plate: 1 row outside the back wall.
+/// The strip for the name plate, above the room.
 pub fn plate(stage: StageKind) -> Rect {
-    Rect { x: left(stage), y: row(stage, ROOM_H), w: ROOM_W, h: 1 }
+    let r = room(stage);
+    Rect { x: r.x, y: r.y - PLATE_H, w: r.w, h: PLATE_H }
 }
 
-/// The static things: 2 plants, a rug and a board in each room, and 4 plants in the corridor.
-pub fn things() -> Vec<Thing> {
-    let one = |kind, t: Tile| Thing { kind, at: Rect { x: t.x, y: t.y, w: 1, h: 1 } };
-    let mut out: Vec<Thing> = CORRIDOR_PLANTS.iter().map(|t| one(ThingKind::Plant, *t)).collect();
-    for stage in StageKind::ALL {
-        out.extend(PLANT_COLS.map(|col| one(ThingKind::Plant, at(stage, col, BACK))));
-        // The rug is in front of the door, under the front spot.
-        let rug = Rect { x: left(stage) + 6, y: row(stage, 1).min(row(stage, 2)), w: 6, h: 2 };
-        out.push(Thing { kind: ThingKind::Rug, at: rug });
-        let board = Rect { x: left(stage) + 7, y: row(stage, ROOM_H - 1), w: 4, h: 1 };
-        out.push(Thing { kind: ThingKind::Board, at: board });
-    }
-    out
+/// Rooms on the right side have their door on the left, so every door is in the middle of the building.
+fn door_on_left(stage: StageKind) -> bool {
+    index(stage) % 2 == 1
 }
 
-/// Walls, desks and plants block. Doors, floors and the corridor do not.
-pub fn walkable(t: Tile) -> bool {
-    if CORRIDOR.contains(t) {
-        return !CORRIDOR_PLANTS.contains(&t);
-    }
-    let Some(stage) = room_at(t) else { return false };
-    let (col, depth) = (t.x - left(stage), (t.y - row(stage, 0)).abs());
-    if depth == 0 {
-        return col == DOOR_COL || col == DOOR_COL + 1;
-    }
-    let desk = DESK_DEPTHS.contains(&depth) && DESK_COLS.iter().any(|c| col == *c || col == c + 1);
-    let plant = depth == BACK && PLANT_COLS.contains(&col);
-    (1..ROOM_H - 1).contains(&depth) && (1..ROOM_W - 1).contains(&col) && !desk && !plant
+fn at(stage: StageKind, (x, y): (f32, f32), pose: Pose) -> Spot {
+    let r = room(stage);
+    let block = |x: f32, y: f32, w: f32, h: f32| Rect { x: r.x + x * ART, y: r.y + y * ART, w: w * ART, h: h * ART };
+    let cover = match pose {
+        SitBack => Some(block(x - 7.0, y - 8.0, 15.0, 10.0)),
+        SitFront => Some(block(x - 11.0, y - 8.0, 22.0, 9.0)),
+        Stand => None,
+    };
+    Spot { x: r.x + x * ART, y: r.y + y * ART, pose, cover }
 }
 
-/// The shortest way from `from` to `to` in steps of 1 tile, without `from` and with `to`.
-/// It is empty when the 2 tiles are the same, and when there is no way.
-pub fn path(from: Tile, to: Tile) -> Vec<Tile> {
-    path_avoid(from, to, &[])
+/// The spot of a place, or `None` for a place past `CAPACITY`.
+pub fn spot(stage: StageKind, place: Place) -> Option<Spot> {
+    let p = plan(stage);
+    // A column from the door side.
+    let from_door = |x: f32| if door_on_left(stage) { x } else { 322.0 - x };
+    let (x, y, pose) = match place {
+        Place::Desk(i) => *p.desks.get(i)?,
+        Place::Extra(i) if i < CAPACITY.extra => (from_door(204.0 + 48.0 * i as f32), FLOOR, Stand),
+        Place::Queue(i) if i < CAPACITY.queue => (from_door(20.0 + 20.0 * i as f32), FLOOR, Stand),
+        Place::Extra(_) | Place::Queue(_) => return None,
+        Place::Front => (p.front.0, p.front.1, Stand),
+    };
+    Some(at(stage, (x, y), pose))
 }
 
-/// As `path`, but the way does not use the tiles in `blocked`: the people that "You" cannot walk through.
-pub fn path_avoid(from: Tile, to: Tile, blocked: &[Tile]) -> Vec<Tile> {
-    let free = |t: Tile| walkable(t) && !blocked.contains(&t);
-    if from == to || !walkable(from) || !free(to) {
+/// The point beside the picture where people come in and go out. The painter clips people to the room.
+pub fn door(stage: StageKind) -> Spot {
+    at(stage, (if door_on_left(stage) { -12.0 } else { 334.0 }, FLOOR), Stand)
+}
+
+/// The points of a walk between 2 points of a room, without `from` and with `to`. The way goes along the
+/// front of the room and through the aisle, and not across the furniture.
+pub fn way(stage: StageKind, from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    if from == to {
         return Vec::new();
     }
-    // Breadth-first search in 4 directions. `prev` holds the tile from which the search reached a tile.
-    let index = |t: Tile| (t.y * W + t.x) as usize;
-    let mut prev: Vec<Option<Tile>> = vec![None; (W * H) as usize];
-    prev[index(from)] = Some(from);
-    let mut queue = VecDeque::from([from]);
-    while let Some(t) = queue.pop_front() {
-        if t == to {
-            break;
+    let p = plan(stage);
+    let point = |x, y| {
+        let s = at(stage, (x, y), Stand);
+        (s.x, s.y)
+    };
+    let (aisle, lane) = point(p.aisle, p.lane);
+    let (_, floor) = point(0.0, FLOOR);
+    let (_, front_row) = point(0.0, FRONT_ROW);
+    let at_back = |y: f32| y < front_row;
+    let mut out = Vec::new();
+    if at_back(from.1) {
+        out.extend([(from.0, lane), (aisle, lane)]);
+        if !at_back(to.1) {
+            out.push((aisle, floor));
         }
-        for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
-            let next = Tile { x: t.x + dx, y: t.y + dy };
-            if free(next) && prev[index(next)].is_none() {
-                prev[index(next)] = Some(t);
-                queue.push_back(next);
-            }
+    } else {
+        out.push((from.0, floor));
+    }
+    if at_back(to.1) {
+        if !at_back(from.1) {
+            out.push((aisle, floor));
         }
+        out.extend([(aisle, lane), (to.0, lane)]);
+    } else {
+        out.push((to.0, floor));
     }
-    let mut way = Vec::new();
-    let mut t = to;
-    while t != from {
-        let Some(before) = prev[index(t)] else { return Vec::new() };
-        way.push(t);
-        t = before;
+    out.push(to);
+    out.dedup();
+    if out[0] == from {
+        out.remove(0);
     }
-    way.reverse();
-    way
+    out
 }
 
 #[cfg(test)]
@@ -235,169 +225,57 @@ mod tests {
             .collect()
     }
 
-    /// Every tile where a person or "You" can stand at the start.
-    fn spots() -> Vec<Tile> {
-        let mut out = Vec::new();
-        for s in StageKind::ALL {
-            out.extend(places().into_iter().map(|p| spot(s, p).unwrap()));
-            out.push(you_spot(s));
-        }
-        out
-    }
-
-    fn floor(s: StageKind) -> Rect {
-        let r = room(s);
-        Rect { x: r.x + 1, y: r.y + 1, w: r.w - 2, h: r.h - 2 }
-    }
-
     #[test]
-    fn rooms_do_not_overlap_and_are_on_the_grid() {
-        for a in StageKind::ALL {
-            let r = room(a);
-            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= W && r.y + r.h <= H, "{a:?}");
-            assert_eq!((r.w, r.h), (18, 13));
-            for b in StageKind::ALL {
-                let o = room(b);
-                let apart = r.x + r.w <= o.x || o.x + o.w <= r.x || r.y + r.h <= o.y || o.y + o.h <= r.y;
-                assert!(a == b || apart, "{a:?} and {b:?}");
+    fn rooms_and_plates_are_on_the_map_and_do_not_overlap() {
+        let blocks: Vec<Rect> = StageKind::ALL.into_iter().flat_map(|s| [room(s), plate(s)]).collect();
+        for (i, a) in blocks.iter().enumerate() {
+            assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= W && a.y + a.h <= H, "{a:?}");
+            for b in &blocks[i + 1..] {
+                let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} and {b:?}");
             }
         }
-        assert_eq!(room(StageKind::Discuss), Rect { x: 2, y: 1, w: 18, h: 13 });
-        assert_eq!(room(StageKind::Prototype), Rect { x: 42, y: 1, w: 18, h: 13 });
-        assert_eq!(room(StageKind::PrototypeLock), Rect { x: 2, y: 20, w: 18, h: 13 });
-        assert_eq!(room(StageKind::Ship), Rect { x: 42, y: 20, w: 18, h: 13 });
     }
 
     #[test]
-    fn every_place_within_capacity_has_a_tile() {
-        assert_eq!((DESK_COLS.len() * 2, EXTRA_COLS.len()), (CAPACITY.desks, CAPACITY.extra));
+    fn every_place_within_capacity_has_its_own_spot_in_its_room() {
         for s in StageKind::ALL {
-            for p in places() {
-                assert!(spot(s, p).is_some(), "{s:?} {p:?}");
+            let spots: Vec<Spot> = places().into_iter().map(|p| spot(s, p).unwrap()).collect();
+            for (i, a) in spots.iter().enumerate() {
+                assert!(room(s).contains((a.x, a.y)), "{s:?} {:?}", places()[i]);
+                for (k, b) in spots.iter().enumerate().skip(i + 1) {
+                    // 2 people can be close in front of each other, but no face covers another face.
+                    let far = (a.x - b.x).abs() >= PERSON_W * 0.9 || (a.y - b.y).abs() >= PERSON_H * 0.5;
+                    assert!(far, "{s:?} {:?} and {:?}", places()[i], places()[k]);
+                }
             }
             assert_eq!(spot(s, Place::Desk(CAPACITY.desks)), None);
             assert_eq!(spot(s, Place::Extra(CAPACITY.extra)), None);
             assert_eq!(spot(s, Place::Queue(CAPACITY.queue)), None);
         }
-        assert_eq!(spot(StageKind::Discuss, Place::Desk(0)), Some(Tile { x: 4, y: 6 }));
-        assert_eq!(spot(StageKind::Discuss, Place::Front), Some(Tile { x: 12, y: 12 }));
-        assert_eq!(spot(StageKind::Discuss, Place::Queue(0)), Some(Tile { x: 9, y: 14 }));
-        assert_eq!(spot(StageKind::Build, Place::Desk(0)), Some(Tile { x: 24, y: 27 }));
-        assert_eq!(spot(StageKind::Build, Place::Queue(0)), Some(Tile { x: 29, y: 19 }));
     }
 
     #[test]
-    fn no_2_spots_share_a_tile() {
-        let mut all = spots();
+    fn a_way_ends_at_its_target_and_goes_through_the_aisle() {
         for s in StageKind::ALL {
-            all.extend([more_spot(s, false), more_spot(s, true)]);
-        }
-        assert_eq!(all.len(), 6 * (8 + 6 + 4 + 1 + 1 + 2));
-        let mut unique = all.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), all.len());
-    }
-
-    #[test]
-    fn every_spot_is_walkable_and_in_its_room_or_in_the_corridor() {
-        for s in StageKind::ALL {
+            let d = door(s);
+            assert!(!room(s).contains((d.x, d.y)));
             for p in places() {
-                let t = spot(s, p).unwrap();
-                assert!(walkable(t), "{s:?} {p:?}");
-                let in_corridor = CORRIDOR.contains(t) && room_at(t).is_none();
-                assert_eq!(in_corridor, matches!(p, Place::Queue(_)), "{s:?} {p:?}");
-                assert_eq!(floor(s).contains(t), !matches!(p, Place::Queue(_)), "{s:?} {p:?}");
+                let to = spot(s, p).unwrap();
+                let there = way(s, (d.x, d.y), (to.x, to.y));
+                assert_eq!(there.last(), Some(&(to.x, to.y)), "{s:?} {p:?}");
+                let back = way(s, (to.x, to.y), (d.x, d.y));
+                assert_eq!(back.last(), Some(&(d.x, d.y)), "{s:?} {p:?}");
+                // Each part of a way is a straight line along 1 direction.
+                let mut at = (d.x, d.y);
+                for next in there {
+                    assert!(at.0 == next.0 || at.1 == next.1, "{s:?} {p:?} {at:?} {next:?}");
+                    at = next;
+                }
             }
-            for t in [you_spot(s), more_spot(s, true)] {
-                assert!(walkable(t) && CORRIDOR.contains(t), "{s:?} {t:?}");
-            }
-            assert!(walkable(more_spot(s, false)) && floor(s).contains(more_spot(s, false)), "{s:?}");
-            assert!(walkable(door(s)) && walkable(Tile { x: door(s).x + 1, y: door(s).y }), "{s:?}");
+            let desk = spot(s, Place::Desk(0)).unwrap();
+            assert!(way(s, (desk.x, desk.y), (desk.x, desk.y)).is_empty());
+            assert!(way(s, (d.x, d.y), (desk.x, desk.y)).len() >= 3, "{s:?}");
         }
-    }
-
-    #[test]
-    fn walls_desks_and_plants_block() {
-        let s = StageKind::Discuss;
-        assert!(!walkable(Tile { x: room(s).x, y: room(s).y }));
-        assert!(!walkable(Tile { x: door(s).x - 1, y: door(s).y }));
-        for i in 0..CAPACITY.desks {
-            let d = desk(s, i).unwrap();
-            assert!(!walkable(Tile { x: d.x, y: d.y }) && !walkable(Tile { x: d.x + 1, y: d.y }), "desk {i}");
-        }
-        assert_eq!(desk(s, CAPACITY.desks), None);
-        for thing in things() {
-            let t = Tile { x: thing.at.x, y: thing.at.y };
-            assert_eq!(walkable(t), thing.kind == ThingKind::Rug, "{thing:?}");
-        }
-        assert_eq!(things().len(), 4 + 6 * 4);
-        assert!(!walkable(Tile { x: -1, y: 15 }) && !walkable(Tile { x: W, y: 15 }) && !walkable(Tile { x: 0, y: 0 }));
-        assert!(walkable(Tile { x: 30, y: 16 }));
-    }
-
-    #[test]
-    fn only_the_door_opens_the_wall_of_a_room() {
-        for s in StageKind::ALL {
-            let (r, d) = (room(s), door(s));
-            let across = (r.x..r.x + r.w).flat_map(|x| [Tile { x, y: r.y }, Tile { x, y: r.y + r.h - 1 }]);
-            let down = (r.y..r.y + r.h).flat_map(|y| [Tile { x: r.x, y }, Tile { x: r.x + r.w - 1, y }]);
-            for t in across.chain(down) {
-                // The door is 2 tiles wide: `door` and the tile on its right.
-                let is_door = t.y == d.y && (t.x == d.x || t.x == d.x + 1);
-                assert_eq!(walkable(t), is_door, "{s:?} {t:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn every_spot_can_be_reached_from_every_other_spot() {
-        // A way from A to B is also a way from B to A. So a way to and from the first spot proves every pair.
-        let all = spots();
-        for t in &all[1..] {
-            assert!(!path(all[0], *t).is_empty(), "to {t:?}");
-            assert!(!path(*t, all[0]).is_empty(), "from {t:?}");
-        }
-    }
-
-    #[test]
-    fn a_path_never_crosses_a_wall() {
-        let all = spots();
-        for (i, from) in all.iter().enumerate() {
-            let to = all[(i * 7 + 13) % all.len()];
-            let mut at = *from;
-            for step in path(*from, to) {
-                assert!(walkable(step), "{step:?} blocks the way from {from:?} to {to:?}");
-                assert_eq!((step.x - at.x).abs() + (step.y - at.y).abs(), 1, "jump from {at:?} to {step:?}");
-                at = step;
-            }
-            assert_eq!(at, to);
-        }
-    }
-
-    #[test]
-    fn the_way_between_2_rooms_goes_through_both_doors() {
-        let (a, b) = (StageKind::Discuss, StageKind::FeatureLock);
-        let (from, to) = (spot(a, Place::Desk(0)).unwrap(), spot(b, Place::Desk(0)).unwrap());
-        let way = path(from, to);
-        let in_door = |s: StageKind| way.iter().any(|t| t.y == door(s).y && (t.x == door(s).x || t.x == door(s).x + 1));
-        assert!(in_door(a) && in_door(b));
-        assert!(way.len() as i32 > (to.x - from.x).abs() + (to.y - from.y).abs());
-    }
-
-    #[test]
-    fn a_path_from_a_tile_to_itself_is_empty() {
-        let t = you_spot(StageKind::Build);
-        assert!(path(t, t).is_empty());
-    }
-
-    #[test]
-    fn a_path_to_a_blocked_tile_is_empty_and_blocked_tiles_are_avoided() {
-        let s = StageKind::Discuss;
-        assert!(path(you_spot(s), Tile { x: room(s).x, y: room(s).y }).is_empty());
-        let (from, to, d) = (you_spot(s), spot(s, Place::Front).unwrap(), door(s));
-        let way = path_avoid(from, to, &[d]);
-        assert!(!way.is_empty() && !way.contains(&d));
-        assert!(path_avoid(from, to, &[d, Tile { x: d.x + 1, y: d.y }]).is_empty());
     }
 }

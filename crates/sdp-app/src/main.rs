@@ -26,6 +26,9 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 enum Screen {
     Setup(Entity<SetupView>),
     Work(Entity<Workspace>),
+    /// The office page with fixed data, for look checks.
+    #[cfg(feature = "dev-seed")]
+    Office(Entity<views::office::OfficePage>),
 }
 
 struct AppRoot {
@@ -36,6 +39,16 @@ struct AppRoot {
 
 impl AppRoot {
     fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
+        // Look checks: SDP_OFFICE=1 shows the office page with demo data.
+        #[cfg(feature = "dev-seed")]
+        if std::env::var("SDP_OFFICE").is_ok_and(|v| v == "1") {
+            let page = cx.new(|cx| {
+                let mut page = views::office::OfficePage::new(cx);
+                page.set_input(views::office::demo::input(), cx);
+                page
+            });
+            return AppRoot { rt, screen: Screen::Office(page), _subs: vec![] };
+        }
         let mut root = AppRoot { rt, screen: Screen::Setup(cx.new(|_| SetupView::new(None))), _subs: vec![] };
         match Settings::load() {
             Some(settings) => root.start(settings, window, cx),
@@ -96,6 +109,8 @@ impl Render for AppRoot {
         let (title, usage, body) = match &self.screen {
             Screen::Setup(v) => (None, None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
+            #[cfg(feature = "dev-seed")]
+            Screen::Office(v) => (Some("Office · demo data".to_string()), None, v.clone().into_any_element()),
         };
         let usage = usage.map(|(text, warn)| {
             let color = if warn { t.warn } else { t.mute };
