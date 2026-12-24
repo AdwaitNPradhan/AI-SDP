@@ -327,6 +327,7 @@ mod tests {
             text: String::new(),
             structured: None,
             started: chrono::Utc::now(),
+            ended: None,
             level: None,
             model: None,
             usage: None,

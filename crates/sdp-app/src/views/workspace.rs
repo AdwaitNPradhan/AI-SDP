@@ -965,6 +965,36 @@ mod tests {
         assert_eq!(top(cx), 7);
     }
 
+    #[gpui_kit::test]
+    fn the_rail_opens_a_list_and_jumps_to_a_chapter(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let add = |text: String| {
+            let note = ThreadEntry::System { ts: chrono::Utc::now(), text };
+            studio.append_thread("acme-crm", StageKind::Discuss, &note).unwrap();
+        };
+        let fill = || (0..30).for_each(|n| add(format!("Note {n}")));
+        fill();
+        add(sdp_core::locked_note("You", 1));
+        open(&ws, cx, None);
+        assert!(cx.debug_bounds("rail").is_none(), "1 chapter needs no rail");
+        fill();
+        add(sdp_core::unlocked_note("You", "A new wish"));
+        fill();
+        open(&ws, cx, None);
+        cx.run_until_parked();
+        let rail = cx.debug_bounds("rail").expect("2 chapters");
+        assert!(cx.debug_bounds("chapter-0").is_none());
+        cx.simulate_mouse_move(rail.center(), None, Default::default());
+        cx.run_until_parked();
+        let row = cx.debug_bounds("chapter-0").expect("a hover opens the list");
+        cx.simulate_mouse_move(row.center(), None, Default::default());
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(ws.read_with(cx, |ws, cx| ws.thread.read(cx).top_row_for_test(cx)), 30);
+        assert!(cx.debug_bounds("chapter-0").is_none(), "the list closes");
+    }
+
     /// Main with 2 messages to the product manager. The test engine has no CLI, so each run failed.
     fn with_2_messages(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) {
         for text in ["@product-manager frist", "@product-manager second"] {

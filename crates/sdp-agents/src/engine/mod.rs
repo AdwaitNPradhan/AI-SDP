@@ -830,6 +830,7 @@ impl Engine {
         let action = StageAction::Lock { by: self.author.clone(), at: Utc::now(), input_hashes };
         let after = apply(&before, action, &NO_CTX)?;
         self.set_stage(project, stage, &after)?;
+        self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
         self.event(project, stage, None, EventKind::StageLocked, json!({ "version": after.version }));
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
         let message = format!("Lock {} v{} ({project})", stage.dir_name(), after.version);
@@ -859,8 +860,9 @@ impl Engine {
             self.set_stage(project, later, &stale)?;
             self.event(project, later, None, EventKind::StageStale, json!({ "because": stage.dir_name() }));
         }
-        let text = format!("Unlocked by {}: {reason}", self.author);
-        self.note(project, stage, None, text)?;
+        self.note(project, stage, None, sdp_core::unlocked_note(&self.author, reason))?;
+        let data = json!({ "reason": reason, "version": after.version });
+        self.event(project, stage, None, EventKind::StageReopened, data);
         if stage == StageKind::Discuss {
             // Nothing changed yet, so the old score and research may pass the gate again.
             let review = discuss::read_review(self, project, stage)?;
@@ -893,6 +895,7 @@ impl Engine {
         self.event(project, next, None, EventKind::StageEntered, json!({ "from": stage.dir_name() }));
         let text = format!("Inputs from {} copied: {} files.", stage.label(), files.len());
         self.note(project, next, None, text)?;
+        self.note(project, stage, None, sdp_core::passed_note(next))?;
         let message = format!("Pass {} → {} ({project})", stage.dir_name(), next.dir_name());
         self.commit(&Path::new("projects").join(project), &message);
         Ok(next)

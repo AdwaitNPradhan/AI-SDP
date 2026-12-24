@@ -949,6 +949,21 @@ async fn unlock_needs_a_reason_and_marks_later_stages_stale() {
         |e| matches!(e, ThreadEntry::System { text, .. } if text == "Unlocked by Test Person: Client wants a map"),
     );
     assert!(unlocked, "{:?}", h.thread());
+    let titles: Vec<String> = sdp_core::chapters(&sdp_core::fold_thread(&h.thread(), &Default::default()))
+        .into_iter()
+        .map(|c| c.title)
+        .collect();
+    assert_eq!(titles[titles.len() - 3..], ["Locked", "Passed", "Unlocked"], "{titles:?}");
+    let events = std::fs::read_dir(h.root().join("projects").join(SLUG).join("events")).unwrap();
+    let reopened: Vec<sdp_core::Event> = events
+        .flat_map(|f| {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<sdp_core::Event>>()
+        })
+        .filter(|e| e.kind == sdp_core::EventKind::StageReopened)
+        .collect();
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].data, serde_json::json!({ "reason": "Client wants a map", "version": 2 }));
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Reopen 01-discuss v2 (acme-crm)");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%b"]).trim(), "Client wants a map");
 

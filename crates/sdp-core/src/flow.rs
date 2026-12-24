@@ -339,7 +339,7 @@ pub fn summary(input: &FlowInput, active: StageKind, cost_today: f64) -> Summary
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{CriterionScore, FeatureBrief, Question, RUBRIC, Track};
 

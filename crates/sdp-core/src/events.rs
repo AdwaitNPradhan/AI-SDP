@@ -14,6 +14,8 @@ pub enum EventKind {
     StageEntered,
     GatePassed,
     StageLocked,
+    /// The person unlocked a stage. Data: `{ "reason": text, "version": n }`.
+    StageReopened,
     StageStale,
     RunStarted,
     AgentText,

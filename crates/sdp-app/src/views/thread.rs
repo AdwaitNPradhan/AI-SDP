@@ -12,9 +12,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
 use sdp_core::WebAnswer;
-use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
+use sdp_core::{Chapter, PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
 
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
+use super::rail::{Rail, render_rail};
 
 use crate::state::is_image;
 use crate::state::{CardStatus, LiveRun, Place, apply_run_event, purpose_label, score_rows, time_label};
@@ -43,6 +44,8 @@ pub struct ThreadView {
     open: bool,
     /// The row whose text was copied last.
     copied: Option<usize>,
+    chapters: Vec<Chapter>,
+    chapters_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -75,12 +78,15 @@ impl ThreadView {
                 this.remeasure_latest_score(cx);
             }
         });
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        // The rail marks the chapter on screen.
+        let scrolled = cx.observe(&scroller, |_, _, cx| cx.notify());
         ThreadView {
             engine,
             items: vec![],
             live: HashMap::new(),
             open_tools: HashSet::new(),
-            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            scroller,
             score_bar: 80,
             research: (0, 0),
             place: None,
@@ -90,7 +96,9 @@ impl ThreadView {
             latest_score: None,
             open: true,
             copied: None,
-            _subs: vec![sub],
+            chapters: vec![],
+            chapters_open: false,
+            _subs: vec![sub, scrolled],
         }
     }
 
@@ -114,7 +122,7 @@ impl ThreadView {
 
     fn find_latest_score(&self) -> Option<String> {
         let scored = |item: &ThreadItem| match item {
-            ThreadItem::Run(r) if r.purpose == RunPurpose::Score && valid_review(r).is_some() => Some(r.run_id.clone()),
+            ThreadItem::Run(r) if r.purpose == RunPurpose::Score && r.review().is_some() => Some(r.run_id.clone()),
             _ => None,
         };
         self.items.iter().rev().find_map(scored)
@@ -156,6 +164,8 @@ impl ThreadView {
         self.items = items;
         self.latest_score = self.find_latest_score();
         self.copied = None;
+        self.chapters = sdp_core::chapters(&self.items);
+        self.chapters_open = false;
         let n = self.items.len();
         let top = self.place.as_ref().and_then(|p| self.tops.remove(p));
         self.scroller.update(cx, |s, cx| {
@@ -191,17 +201,19 @@ impl ThreadView {
                     text: String::new(),
                     structured: None,
                     started: ts,
+                    ended: None,
                     level,
                     model,
                     usage: None,
                 };
                 self.push(ThreadItem::Run(run), cx)
             }
-            ThreadEntry::RunEnded { run_id, status, text, structured, model, usage, .. } => {
+            ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 self.forget_live(&run_id, status, &text);
                 if let Some(i) = self.index_of(&run_id) {
                     if let ThreadItem::Run(r) = &mut self.items[i] {
                         r.state = RunState::Ended(status);
+                        r.ended = Some(ts);
                         r.text = text;
                         r.structured = structured;
                         r.usage = usage;
@@ -212,6 +224,28 @@ impl ThreadView {
                 }
             }
         }
+        self.chapters = sdp_core::chapters(&self.items);
+    }
+
+    pub fn show_chapters(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.chapters_open != open {
+            self.chapters_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to the row where a chapter starts.
+    pub fn go_to_chapter(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.chapters_open = false;
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(index, cx));
+        cx.notify();
+    }
+
+    /// The chapter on screen: the last one that starts at or above the top row.
+    fn chapter_now(&self, cx: &App) -> usize {
+        let scroller = self.scroller.read(cx);
+        let top = if scroller.is_following_tail() { usize::MAX } else { scroller.logical_scroll_top().item_ix };
+        self.chapters.iter().rposition(|c| c.index <= top).unwrap_or(0)
     }
 
     /// A run of a stage that is not on screen ended: keep its final status for when it is shown.
@@ -281,7 +315,7 @@ impl ThreadView {
             Some(ThreadItem::Person { text, .. }) => (text.clone(), None),
             // The source text, not the drawn one.
             Some(ThreadItem::Run(r)) => {
-                (valid_review(r).map_or_else(|| r.text.clone(), |v| v.to_markdown()), Some(r.run_id.clone()))
+                (r.review().map_or_else(|| r.text.clone(), |v| v.to_markdown()), Some(r.run_id.clone()))
             }
             _ => return,
         };
@@ -520,7 +554,7 @@ impl ThreadView {
             // Plain text while streaming: no Markdown parse on every chunk.
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
-            CardStatus::Done if run.purpose == RunPurpose::Score => match valid_review(run) {
+            CardStatus::Done if run.purpose == RunPurpose::Score => match run.review() {
                 // The cards show the open questions, so the plain list stays only on earlier cards.
                 Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
                 None => markdown(run).into_any_element(),
@@ -613,11 +647,6 @@ impl ThreadView {
     }
 }
 
-fn valid_review(run: &RunView) -> Option<PlanReview> {
-    let review: PlanReview = serde_json::from_value(run.structured.clone()?).ok()?;
-    review.validate().ok().map(|_| review)
-}
-
 impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.weak_entity();
@@ -629,12 +658,23 @@ impl Render for ThreadView {
         .jump_button(true)
         .with_bottom_fade(t.bg);
         let hint = self.hint.filter(|_| self.items.is_empty());
+        // Look checks: SDP_SEED_RAIL=1 shows the open list without the mouse.
+        let seen = cfg!(feature = "dev-seed") && std::env::var_os("SDP_SEED_RAIL").is_some();
+        // 1 chapter is no choice.
+        let rail = (self.chapters.len() > 1).then(|| Rail {
+            chapters: &self.chapters,
+            rows: self.items.len(),
+            now: self.chapter_now(cx),
+            open: self.chapters_open || seen,
+        });
         div()
             .size_full()
+            .relative()
             .when_some(hint, |d, hint| {
                 d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint)
             })
             .when(hint.is_none(), |d| d.child(rows))
+            .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)))
     }
 }
 
@@ -699,13 +739,7 @@ mod tests {
             assert_eq!(v.latest_score.as_deref(), Some("r1"), "the question cards go under this card");
             assert_eq!(v.items.len(), 2);
             assert!(matches!(&v.items[1], ThreadItem::Run(r) if r.structured.is_some()));
-            assert!(
-                super::valid_review(match &v.items[1] {
-                    ThreadItem::Run(r) => r,
-                    _ => unreachable!(),
-                })
-                .is_some()
-            );
+            assert!(matches!(&v.items[1], ThreadItem::Run(r) if r.review().is_some() && r.ended.is_some()));
         });
     }
 }

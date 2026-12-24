@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Level;
+use crate::{Level, PlanReview};
 
 /// Why a run was started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +137,19 @@ pub struct RunView {
     pub text: String,
     pub structured: Option<Value>,
     pub started: DateTime<Utc>,
+    pub ended: Option<DateTime<Utc>>,
     pub level: Option<Level>,
     /// The model that the CLI reported, or else the one that the app asked for.
     pub model: Option<String>,
     pub usage: Option<RunUsage>,
+}
+
+impl RunView {
+    /// The review of a score run, when it is a valid one.
+    pub fn review(&self) -> Option<PlanReview> {
+        let review: PlanReview = serde_json::from_value(self.structured.clone()?).ok()?;
+        review.validate().ok().map(|_| review)
+    }
 }
 
 /// What the thread view draws: entries with each run's start and end merged.
@@ -175,14 +184,16 @@ pub fn fold_thread(entries: &[ThreadEntry], live: &HashSet<String>) -> Vec<Threa
                     text: String::new(),
                     structured: None,
                     started: *ts,
+                    ended: None,
                     level: *level,
                     model: model.clone(),
                     usage: None,
                 }));
             }
-            ThreadEntry::RunEnded { run_id, status, text, structured, model, usage, .. } => {
+            ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 if let Some(ThreadItem::Run(r)) = runs.get(run_id.as_str()).and_then(|i| items.get_mut(*i)) {
                     r.state = RunState::Ended(*status);
+                    r.ended = Some(*ts);
                     r.text = text.clone();
                     r.structured = structured.clone();
                     r.usage = usage.clone();

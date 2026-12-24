@@ -296,13 +296,10 @@ pub(super) fn save_answers(
         .filter(|q| !done.contains(&q.id))
         .map(|q| format!("{}: {}", q.id, clip(&q.text, 200)))
         .collect();
-    let n = answers.len();
     let earlier =
         if open.is_empty() { String::new() } else { format!(" Earlier open questions: {}.", open.join("; ")) };
-    Ok(format!(
-        "The person answered {n} question{} in inputs/{ANSWERS_MD} (round {round}).{earlier} Read it and score the plan again.",
-        if n == 1 { "" } else { "s" }
-    ))
+    let answered = sdp_core::answered_note(answers.len(), round);
+    Ok(format!("{answered}{earlier} Read it and score the plan again."))
 }
 
 /// The number of the next score round: the highest saved round + 1.

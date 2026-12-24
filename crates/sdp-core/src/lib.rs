@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod answers;
+pub mod chapter;
 pub mod chat;
 pub mod docx;
 pub mod estimate;
@@ -18,6 +19,7 @@ pub mod thread;
 
 pub use agents::*;
 pub use answers::*;
+pub use chapter::*;
 pub use chat::*;
 pub use docx::*;
 pub use estimate::*;
