@@ -30,6 +30,9 @@ use walk::Walkers;
 /// The key context of the page. Every office key is bound in this context only.
 pub const CONTEXT: &str = "Office";
 
+/// The widest that a row of the list gets. The list stands in the middle of the page.
+const LIST_WIDTH: Pixels = px(960.0);
+
 /// What the page asks the app to do. The page opens nothing itself.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OfficeEvent {
@@ -556,6 +559,7 @@ impl OfficePage {
             .id("office-list")
             .flex_1()
             .min_h_0()
+            .items_center()
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
             .role(Role::List)
@@ -570,7 +574,8 @@ impl OfficePage {
         for row in &self.rows {
             if stage != Some(row.stage) {
                 stage = Some(row.stage);
-                let heading = div().pt_4().pb_1().px_2().text_xs().font_weight(FontWeight::SEMIBOLD);
+                let heading =
+                    div().w_full().max_w(LIST_WIDTH).pt_4().pb_1().px_2().text_xs().font_weight(FontWeight::SEMIBOLD);
                 list = list.child(heading.text_color(t.mute).child(row.stage.label()));
             }
             let (id, open) = (row.id.clone(), row.open.clone());
@@ -583,7 +588,8 @@ impl OfficePage {
                 .aria_label(row.label())
                 .flex_none()
                 .h(px(32.0))
-                .max_w(px(960.0))
+                .w_full()
+                .max_w(LIST_WIDTH)
                 .px_2()
                 .gap_3()
                 .rounded(t.radius_btn)
@@ -987,7 +993,11 @@ mod tests {
         cx.simulate_keystrokes("tab tab enter");
         assert_eq!(*events.borrow(), [OfficeEvent::Open(Open::Stage(StageKind::Discuss))]);
         // A click on a row opens it.
-        let at = cx.debug_bounds("office-row-03-prototype/run/r12").unwrap().center();
+        let row = cx.debug_bounds("office-row-03-prototype/run/r12").unwrap();
+        let page_width = cx.update(|window, _| window.viewport_size().width);
+        assert!((row.center().x - page_width / 2.0).abs() < px(1.0), "the list is in the middle: {row:?}");
+        assert!(row.size.width <= super::LIST_WIDTH && row.left() > px(0.0));
+        let at = row.center();
         cx.simulate_click(at, Modifiers::none());
         let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r12".into() };
         assert_eq!(events.borrow()[1..], [OfficeEvent::Open(run)]);
