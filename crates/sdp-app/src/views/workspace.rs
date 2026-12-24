@@ -7,7 +7,7 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, ProjectSummary, StageView};
-use sdp_core::{StageKind, Step, StepAction, Summary, ThreadEntry};
+use sdp_core::{ChatMeta, Memory, StageKind, Step, StepAction, Summary, ThreadEntry};
 
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
@@ -17,7 +17,7 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
-use crate::state::header_actions;
+use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
 
 actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel, CloseSheet]);
@@ -43,6 +43,12 @@ pub struct Workspace {
     pub engine: Arc<Engine>,
     pub projects: Vec<ProjectSummary>,
     pub selected: Option<(String, StageKind)>,
+    /// The open chat of the selected stage. None is Main.
+    pub chat: Option<String>,
+    /// The chats of the selected stage, Main first.
+    pub chats: Vec<ChatMeta>,
+    /// "From 2 chats…" is open: the picked chats, in the order of the clicks.
+    pub picked: Option<Vec<String>>,
     pub new_project: Option<Entity<NewProjectForm>>,
     pub notice: Option<String>,
     pub view: Option<StageView>,
@@ -92,6 +98,9 @@ impl Workspace {
             engine,
             projects: vec![],
             selected: None,
+            chat: None,
+            chats: vec![],
+            picked: None,
             new_project: None,
             notice: None,
             view: None,
@@ -121,8 +130,26 @@ impl Workspace {
     /// Reads the selected stage again. `with_thread` also rebuilds the thread rows from disk.
     fn refresh_view(&mut self, with_thread: bool, cx: &mut Context<Self>) {
         let Some((slug, stage)) = self.selected.clone() else { return };
-        match self.engine.stage_view(&slug, stage) {
+        self.chats = self.engine.chats(&slug, stage).unwrap_or_default();
+        if self.chat.is_some() && self.open_meta().is_none() {
+            self.notice = Some("This chat is gone. Main is open now.".to_string());
+            self.chat = None;
+        }
+        let read = self.engine.stage_view(&slug, stage).and_then(|mut view| {
+            if with_thread && self.chat.is_some() {
+                view.thread = self.engine.chat_items(&slug, stage, self.chat.as_deref())?;
+            }
+            Ok(view)
+        });
+        match read {
             Ok(view) => {
+                let place = Place { project: slug.clone(), stage, chat: self.chat.clone() };
+                let meta = self.open_meta();
+                let hint = meta.map(|c| match c.memory {
+                    Memory::Shared => "The agents remember the other shared chats of this stage.",
+                    Memory::Separate => "The agents start fresh here. They do not know the other chats.",
+                });
+                let brief = meta.and_then(|c| c.brief.clone());
                 let bar = self.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
                 let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
@@ -131,14 +158,19 @@ impl Workspace {
                 let open = view.review.iter().flat_map(|r| &r.questions).filter(|q| !view.answered.contains(&q.id));
                 let (questions, web) = (open.cloned().collect(), view.web_answers.clone());
                 self.thread.update(cx, |th, cx| {
-                    th.set_place(slug.clone(), stage);
+                    th.set_place(place.clone(), hint, cx);
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
                     th.set_context(bar, (researched.min(features), features), cx);
                     th.set_questions(questions, web, enabled, cx);
                 });
-                self.composer.update(cx, |c, cx| c.set_target(Some((slug.clone(), stage)), enabled, cx));
+                self.composer.update(cx, |c, cx| {
+                    c.set_target(Some(place.clone()), enabled, cx);
+                    if let Some(brief) = brief {
+                        c.offer_brief(place, &brief, cx);
+                    }
+                });
                 self.view = Some(view);
                 if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
                     self.today_cost = self.engine.cost_today(&slug).unwrap_or(0.0);
@@ -147,6 +179,58 @@ impl Workspace {
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
         }
         self.refresh_steps();
+    }
+
+    /// The entry of the open chat. None: Main is open.
+    fn open_meta(&self) -> Option<&ChatMeta> {
+        let id = self.chat.as_ref()?;
+        self.chats.iter().find(|c| c.id == *id)
+    }
+
+    /// A locked stage takes no messages and no new chats.
+    pub fn stage_open(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| header_actions(&v.state, v.next_state.as_ref(), 0).composer)
+    }
+
+    /// Makes a chat and opens it. With `from`, its brief is on the way.
+    pub fn new_chat(&mut self, memory: Memory, from: Option<(String, String)>, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        match self.engine.new_chat(&slug, stage, memory, from) {
+            Ok(chat) => self.open_chat(slug, stage, Some(chat.id), cx),
+            Err(e) => self.notice = Some(format!("No new chat: {e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn pick_chats(&mut self, cx: &mut Context<Self>) {
+        self.picked = Some(vec![]);
+        cx.notify();
+    }
+
+    /// A third pick replaces the first one.
+    pub fn toggle_pick(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(picked) = &mut self.picked else { return };
+        match picked.iter().position(|p| p == id) {
+            Some(i) => drop(picked.remove(i)),
+            None => {
+                if picked.len() == 2 {
+                    picked.remove(0);
+                }
+                picked.push(id.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn start_brief_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some([a, b]) = self.picked.as_deref() {
+            self.new_chat(Memory::Separate, Some((a.clone(), b.clone())), cx);
+        }
+    }
+
+    pub fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picked = None;
+        cx.notify();
     }
 
     /// The chips, and the sheet when it is open.
@@ -175,7 +259,8 @@ impl Workspace {
         let summary = self.summary.take();
         match action {
             StepAction::AnswerQuestions | StepAction::CheckWebAnswers => {
-                self.go_to(&slug, StageKind::Discuss, cx);
+                // The critic writes in Main.
+                self.go_to(&slug, StageKind::Discuss, None, cx);
                 self.thread.update(cx, |th, cx| th.scroll_to_questions(cx));
             }
             StepAction::Rescore => {
@@ -185,17 +270,18 @@ impl Workspace {
             }
             StepAction::RetryRun(run_id) => {
                 // The Summary speaks of the active stage; the chips speak of the shown one.
-                if let Some(s) = summary {
-                    self.go_to(&slug, s.active, cx);
-                }
+                let shown = self.selected.as_ref().map_or(StageKind::Discuss, |(_, k)| *k);
+                let stage = summary.map_or(shown, |s| s.active);
+                let chat = self.chat_of(&slug, stage, &run_id);
+                self.go_to(&slug, stage, chat, cx);
                 self.retry_run(&run_id, cx);
             }
             StepAction::Lock(stage) => {
-                self.go_to(&slug, stage, cx);
+                self.go_to_stage(&slug, stage, cx);
                 self.confirm = Some(Confirm::Lock);
             }
             StepAction::Pass(stage) => {
-                self.go_to(&slug, stage, cx);
+                self.go_to_stage(&slug, stage, cx);
                 self.confirm = Some(Confirm::Pass);
             }
             StepAction::OpenStage(stage) => self.select(slug, stage, cx),
@@ -212,15 +298,33 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the stage of a run and scrolls to its card.
+    /// Opens the chat of a run and scrolls to its card.
     pub fn show_run(&mut self, project: &str, stage: StageKind, run_id: &str, cx: &mut Context<Self>) {
         self.summary = None;
-        self.go_to(project, stage, cx);
-        self.thread.update(cx, |th, cx| th.scroll_to_run(run_id, cx));
+        let here = self.is_selected(project, stage);
+        // A run that just started can be on screen and not on disk yet.
+        if !(here && self.thread.update(cx, |th, cx| th.scroll_to_run(run_id, cx))) {
+            let chat = self.chat_of(project, stage, run_id);
+            self.go_to(project, stage, chat, cx);
+            self.thread.update(cx, |th, cx| th.scroll_to_run(run_id, cx));
+        }
         cx.notify();
     }
 
-    fn go_to(&mut self, project: &str, stage: StageKind, cx: &mut Context<Self>) {
+    /// The chat that shows a run. None: Main, or the run is unknown.
+    fn chat_of(&self, project: &str, stage: StageKind, run_id: &str) -> Option<String> {
+        let runs = self.engine.runs(project).ok()?;
+        runs.into_iter().find(|r| r.stage == stage && r.run_id == run_id)?.chat
+    }
+
+    fn go_to(&mut self, project: &str, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
+        if !(self.is_selected(project, stage) && self.chat == chat) {
+            self.open_chat(project.to_string(), stage, chat, cx);
+        }
+    }
+
+    /// Stays in the open chat when its stage is the right one.
+    fn go_to_stage(&mut self, project: &str, stage: StageKind, cx: &mut Context<Self>) {
         if !self.is_selected(project, stage) {
             self.select(project.to_string(), stage, cx);
         }
@@ -279,8 +383,9 @@ impl Workspace {
                 EngineUpdate::Notice(text) => self.notice = Some(text),
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
-                    if chat.is_none() && self.is_selected(&project, stage) {
-                        refresh |= matches!(entry, ThreadEntry::RunEnded { .. });
+                    let here = self.is_selected(&project, stage);
+                    refresh |= here && matches!(entry, ThreadEntry::RunEnded { .. });
+                    if here && chat == self.chat {
                         self.thread.update(cx, |th, cx| th.on_entry(entry, cx));
                     } else if let ThreadEntry::RunEnded { run_id, status, text, .. } = entry {
                         self.thread.update(cx, |th, _| th.forget_live(&run_id, status, &text));
@@ -290,6 +395,10 @@ impl Workspace {
                     // A waiting run became a running one.
                     steps |= open.as_ref() == Some(&project) && matches!(event, AgentEvent::Spawned { .. });
                     self.thread.update(cx, |th, cx| th.on_run_event(&run_id, event, cx));
+                }
+                EngineUpdate::ChatBrief { project, stage, chat, text } => {
+                    let place = Place { project, stage, chat: Some(chat) };
+                    self.composer.update(cx, |c, cx| c.offer_brief(place, &text, cx));
                 }
             }
         }
@@ -374,11 +483,17 @@ impl Workspace {
         }
     }
 
+    /// Opens Main of a stage.
     pub fn select(&mut self, slug: String, stage: StageKind, cx: &mut Context<Self>) {
+        self.open_chat(slug, stage, None, cx);
+    }
+
+    pub fn open_chat(&mut self, slug: String, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
         self.new_project = None;
         self.confirm = None;
         self.summary = None;
-        self.selected = Some((slug, stage));
+        self.picked = None;
+        (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
         cx.notify();
     }
@@ -454,6 +569,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 Some(_) => this.set_summary_open(false, cx),
+                None if this.picked.is_some() => this.close_picker(cx),
                 None => cx.propagate(),
             }))
             .bg(t.bg)
@@ -476,7 +592,9 @@ impl Render for Workspace {
 mod tests {
     use super::{Confirm, NewProjectEvent, Workspace};
     use gpui_kit::TestAppContext;
-    use sdp_core::{ProjectConfig, StageKind, StageStatus, StepAction, Track};
+    use sdp_agents::EngineUpdate;
+    use sdp_core::{ChatMeta, Memory, ProjectConfig, RunPurpose, StageKind, StageStatus, StepAction};
+    use sdp_core::{ThreadEntry, ThreadItem, Track};
 
     #[gpui_kit::test]
     fn creating_a_project_selects_its_discuss_stage(cx: &mut TestAppContext) {
@@ -597,8 +715,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn retry_is_on_the_last_failed_run_only(cx: &mut TestAppContext) {
-        use sdp_agents::EngineUpdate;
-        use sdp_core::{RunPurpose, RunStatus, ThreadEntry};
+        use sdp_core::RunStatus;
         let (_te, ws, cx) = with_project(cx);
         let ts = chrono::Utc::now();
         let research = || RunPurpose::Research { feature: "Login".into() };
@@ -683,6 +800,168 @@ mod tests {
         composer.read_with(cx, |c, _| assert_eq!(c.model_label(), "Auto"));
     }
 
+    fn box_text(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> String {
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| ws.composer.read(cx).input_for_test().read(cx).value().to_string())
+    }
+
+    fn type_in(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, text: &str) {
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.set_text(text, window, cx)));
+    }
+
+    fn open(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, chat: Option<&str>) {
+        let chat = chat.map(str::to_string);
+        ws.update(cx, |ws, cx| ws.open_chat("acme-crm".into(), StageKind::Discuss, chat, cx));
+    }
+
+    #[gpui_kit::test]
+    fn each_chat_keeps_its_own_text(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        type_in(&ws, cx, "for Main");
+        ws.update(cx, |ws, cx| ws.new_chat(Memory::Shared, None, cx));
+        let id = ws.read_with(cx, |ws, _| ws.chat.clone().expect("the new chat opens"));
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Main", "Chat 2"])
+        });
+        assert_eq!(box_text(&ws, cx), "");
+        type_in(&ws, cx, "@product-manager for Chat 2");
+        open(&ws, cx, None);
+        assert_eq!(box_text(&ws, cx), "for Main");
+        // Send right after the switch, before the next frame: the text of the open chat goes out.
+        open(&ws, cx, Some(&id));
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        let lines = te.engine.chat_items("acme-crm", StageKind::Discuss, Some(&id)).unwrap();
+        assert!(matches!(&lines[0], ThreadItem::Person { text, .. } if text == "@product-manager for Chat 2"));
+        assert!(te.engine.chat_items("acme-crm", StageKind::Discuss, None).unwrap().is_empty());
+        assert_eq!(box_text(&ws, cx), "");
+        open(&ws, cx, None);
+        assert_eq!(box_text(&ws, cx), "for Main");
+    }
+
+    #[gpui_kit::test]
+    fn brief_prefills_composer(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| ws.new_chat(Memory::Separate, None, cx));
+        let id = ws.read_with(cx, |ws, _| ws.chat.clone().unwrap());
+        let brief = |ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, chat: &str| {
+            let (project, stage) = ("acme-crm".to_string(), StageKind::Discuss);
+            let update = EngineUpdate::ChatBrief { project, stage, chat: chat.into(), text: "The brief.".into() };
+            ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        };
+        // The person started to type: the brief goes below that text.
+        type_in(&ws, cx, "My own words");
+        brief(&ws, cx, &id);
+        assert_eq!(box_text(&ws, cx), "My own words\n\nThe brief.");
+        brief(&ws, cx, &id);
+        assert_eq!(box_text(&ws, cx), "My own words\n\nThe brief.", "once only");
+        type_in(&ws, cx, "");
+        open(&ws, cx, None);
+        assert_eq!(box_text(&ws, cx), "");
+        open(&ws, cx, Some(&id));
+        assert_eq!(box_text(&ws, cx), "", "the person removed it");
+        // The person is in another chat when the brief arrives.
+        ws.update(cx, |ws, cx| ws.new_chat(Memory::Separate, None, cx));
+        let other = ws.read_with(cx, |ws, _| ws.chat.clone().unwrap());
+        open(&ws, cx, None);
+        brief(&ws, cx, &other);
+        assert_eq!(box_text(&ws, cx), "");
+        open(&ws, cx, Some(&other));
+        assert_eq!(box_text(&ws, cx), "The brief.");
+    }
+
+    /// After a restart the app has no draft: the saved brief fills the box again.
+    #[gpui_kit::test]
+    fn a_saved_brief_fills_the_box_when_the_chat_opens(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let mut chat = ChatMeta::new("Main + Pricing", Memory::Separate);
+        chat.brief = Some("Saved brief".into());
+        studio.write_chat("acme-crm", StageKind::Discuss, &chat).unwrap();
+        open(&ws, cx, Some(&chat.id));
+        assert_eq!(box_text(&ws, cx), "Saved brief");
+    }
+
+    #[gpui_kit::test]
+    fn lines_go_to_their_own_chat_only(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| ws.new_chat(Memory::Shared, None, cx));
+        let id = ws.read_with(cx, |ws, _| ws.chat.clone().unwrap());
+        let ts = chrono::Utc::now();
+        for (chat, run) in [(None, "r-main"), (Some(id.clone()), "r-chat")] {
+            let entry = ThreadEntry::run_started(ts, run, "product-manager", RunPurpose::Chat);
+            let update = EngineUpdate::Thread { project: "acme-crm".into(), stage: StageKind::Discuss, chat, entry };
+            ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        }
+        let shown = |cx: &mut gpui_kit::VisualTestContext| -> Vec<String> {
+            ws.read_with(cx, |ws, cx| ws.thread.read(cx).runs().map(|r| r.run_id.clone()).collect())
+        };
+        assert_eq!(shown(cx), ["r-chat"]);
+        // The questions of the critic are in Main.
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::AnswerQuestions, cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.chat, None));
+    }
+
+    #[gpui_kit::test]
+    fn a_run_in_another_chat_opens_that_chat(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let chat = studio.create_chat("acme-crm", StageKind::Discuss, "Pricing", Memory::Shared).unwrap();
+        let entry = ThreadEntry::run_started(chrono::Utc::now(), "r9", "product-manager", RunPurpose::Chat);
+        studio.append_chat("acme-crm", StageKind::Discuss, chat.place(), &entry).unwrap();
+        ws.update(cx, |ws, cx| ws.show_run("acme-crm", StageKind::Discuss, "r9", cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.chat, Some(chat.id.clone())));
+    }
+
+    #[gpui_kit::test]
+    fn the_reading_place_comes_back_with_the_chat(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        for n in 0..60 {
+            let note = ThreadEntry::System { ts: chrono::Utc::now(), text: format!("Note {n}") };
+            studio.append_thread("acme-crm", StageKind::Discuss, &note).unwrap();
+        }
+        let top = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, cx| ws.thread.read(cx).top_row_for_test(cx))
+        };
+        open(&ws, cx, None);
+        assert!(top(cx) > 20, "a chat opens at its end");
+        ws.update(cx, |ws, cx| ws.thread.update(cx, |th, cx| th.scroll_to_row_for_test(7, cx)));
+        assert_eq!(top(cx), 7);
+        ws.update(cx, |ws, cx| ws.new_chat(Memory::Shared, None, cx));
+        open(&ws, cx, None);
+        assert_eq!(top(cx), 7);
+    }
+
+    #[gpui_kit::test]
+    fn the_picker_takes_2_chats(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        for _ in 0..2 {
+            ws.update(cx, |ws, cx| ws.new_chat(Memory::Shared, None, cx));
+        }
+        let ids: Vec<String> = ws.read_with(cx, |ws, _| ws.chats.iter().map(|c| c.id.clone()).collect());
+        ws.update(cx, |ws, cx| ws.pick_chats(cx));
+        let picked = |cx: &mut gpui_kit::VisualTestContext| ws.read_with(cx, |ws, _| ws.picked.clone().unwrap());
+        assert!(picked(cx).is_empty());
+        for id in &ids {
+            ws.update(cx, |ws, cx| ws.toggle_pick(id, cx));
+        }
+        assert_eq!(picked(cx), ids[1..], "the third pick replaces the first");
+        ws.update(cx, |ws, cx| ws.toggle_pick(&ids[1], cx));
+        assert_eq!(picked(cx), ids[2..]);
+        // Empty chats have nothing to sum up: the person reads why, and can pick again.
+        ws.update(cx, |ws, cx| ws.toggle_pick(&ids[0], cx));
+        ws.update(cx, |ws, cx| ws.start_brief_chat(cx));
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.notice.as_ref().unwrap().contains("no messages yet"), "{:?}", ws.notice);
+            assert!(ws.picked.is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        ws.read_with(cx, |ws, _| assert!(ws.picked.is_none()));
+    }
+
     #[gpui_kit::test]
     fn right_panel_starts_closed(cx: &mut TestAppContext) {
         let (_te, ws, cx) = with_project(cx);
@@ -723,7 +1002,8 @@ mod tests {
             let view = ws.view.as_mut().unwrap();
             view.state.status = StageStatus::Locked;
             let a = crate::state::header_actions(&view.state, view.next_state.as_ref(), 0);
-            ws.composer.update(cx, |c, cx| c.set_target(Some(("acme-crm".into(), StageKind::Discuss)), a.composer, cx));
+            let place = crate::state::Place { project: "acme-crm".into(), stage: StageKind::Discuss, chat: None };
+            ws.composer.update(cx, |c, cx| c.set_target(Some(place), a.composer, cx));
         });
         ws.read_with(cx, |ws, cx| assert!(!ws.composer.read(cx).enabled_for_test()));
     }

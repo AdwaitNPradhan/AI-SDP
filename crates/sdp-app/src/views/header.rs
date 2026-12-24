@@ -50,7 +50,8 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
             .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
     );
 
-    let live = ws.thread.read(cx).live_count();
+    // Every chat counts: the engine locks no stage with a live run.
+    let live = ws.engine.live_runs(slug, stage);
     let actions = header_actions(&view.state, view.next_state.as_ref(), live);
     match ws.confirm {
         Some(c) => {

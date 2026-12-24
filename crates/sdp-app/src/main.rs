@@ -96,6 +96,8 @@ impl AppRoot {
                 if std::env::var_os("SDP_SEED_SUMMARY").is_some() {
                     ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
                 }
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_chat);
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {

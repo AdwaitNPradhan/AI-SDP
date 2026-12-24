@@ -18,6 +18,15 @@ pub enum Memory {
     Separate,
 }
 
+/// A chat that a brief sums up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSource {
+    pub chat: String,
+    /// The first items of that chat only. None: all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<usize>,
+}
+
 /// `chat.toml` of a chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMeta {
@@ -28,6 +37,9 @@ pub struct ChatMeta {
     /// The text that the first message starts from, until the person sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The chats that the brief sums up, so that its run can start again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<ChatSource>,
     /// Agent -> session id, for a separate chat. A shared chat uses the map of the stage.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<String, String>,
@@ -41,6 +53,7 @@ impl ChatMeta {
             memory: Memory::Shared,
             created: DateTime::UNIX_EPOCH,
             brief: None,
+            from: vec![],
             sessions: BTreeMap::new(),
         }
     }

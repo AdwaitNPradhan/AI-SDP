@@ -67,7 +67,58 @@ pub fn seed(engine: &Engine) {
     let path = stage.join("thread.jsonl");
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("thread file");
     std::io::Write::write_all(&mut f, lines.as_bytes()).expect("write seed");
+    seed_chats(&stage, &slug);
     eprintln!("dev-seed: {slug} has {n} thread entries");
+}
+
+/// 2 more chats in Discuss: 1 with a message and a reply, 1 with nothing in it.
+fn seed_chats(stage: &std::path::Path, slug: &str) {
+    use sdp_core::Memory;
+    let root = stage.ancestors().nth(4).expect("studio root");
+    let studio = sdp_core::Studio::open(root).expect("studio");
+    let new = |title, memory| studio.create_chat(slug, StageKind::Discuss, title, memory).expect("chat");
+    let pricing = new("Pricing", Memory::Shared);
+    new("Data migration", Memory::Separate);
+    let (ts, agent) = (Utc::now(), "product-manager");
+    let entries = [
+        ThreadEntry::Person {
+            ts,
+            author: "Seed".into(),
+            text: "@product-manager Is a price per seat right for this client?".into(),
+            attachments: vec![],
+            to_agent: Some(agent.into()),
+        },
+        ThreadEntry::run_started(ts, "seed-chat", agent, RunPurpose::Chat),
+        ThreadEntry::run_ended(
+            ts,
+            "seed-chat",
+            RunStatus::Done,
+            "Yes, with a floor of 5 seats:\n\n- the team has 12 people today\n- the client wants 1 invoice each month",
+            None,
+        ),
+    ];
+    for e in &entries {
+        studio.append_chat(slug, StageKind::Discuss, pricing.place(), e).expect("chat line");
+    }
+}
+
+/// Look checks: `SDP_SEED_CHAT=1` opens the second chat (0 is Main), `SDP_SEED_PICK=1` opens the picker.
+pub fn show_chat(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    let n = std::env::var("SDP_SEED_CHAT").ok().and_then(|v| v.parse::<usize>().ok());
+    if let Some(chat) = n.and_then(|n| ws.chats.get(n).cloned())
+        && let Some((slug, stage)) = ws.selected.clone()
+    {
+        ws.open_chat(slug, stage, chat.place().map(str::to_string), cx);
+    }
+    if std::env::var_os("SDP_SEED_PICK").is_some() {
+        ws.pick_chats(cx);
+        for chat in ws.chats.clone().iter().take(2) {
+            ws.toggle_pick(&chat.id, cx);
+        }
+    }
 }
 
 /// `SDP_SEED_REVIEW=1`: the thread ends with a plan review that has 3 open questions, 1 of them

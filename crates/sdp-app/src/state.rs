@@ -64,6 +64,14 @@ pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
 }
 
 /// Which header buttons and inputs are on.
+/// 1 chat of 1 stage. What the person does in a chat stays with it. `chat`: None is Main.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub project: String,
+    pub stage: StageKind,
+    pub chat: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderActions {
     pub lock: bool,

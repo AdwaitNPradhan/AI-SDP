@@ -1,5 +1,6 @@
 //! The message box: text, attached or pasted files, model choice, Send.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,9 +11,9 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
-use sdp_core::{Level, ModelChoice, StageKind};
+use sdp_core::{Level, ModelChoice};
 
-use crate::state::{is_image, save_pasted_image};
+use crate::state::{Place, is_image, save_pasted_image};
 use crate::theme::Tokens;
 
 fn choice_label(choice: &ModelChoice) -> &str {
@@ -32,6 +33,14 @@ pub enum ComposerEvent {
     Notice(String),
 }
 
+/// What the person typed and attached in a chat that is not on screen now.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    attachments: Vec<PathBuf>,
+    model: ModelChoice,
+}
+
 pub struct Composer {
     engine: Arc<Engine>,
     input: Entity<TextareaState>,
@@ -40,7 +49,12 @@ pub struct Composer {
     model: ModelChoice,
     /// Some when the typed message goes to the critic: its level, which the person cannot change.
     fixed: Option<Level>,
-    target: Option<(String, StageKind)>,
+    target: Option<Place>,
+    drafts: HashMap<Place, Draft>,
+    /// A text for the box that waits for the window: only the window can write into the box.
+    load: Option<String>,
+    /// The chats whose brief is already in the box or in a draft.
+    briefed: HashSet<Place>,
     enabled: bool,
     _subs: Vec<Subscription>,
 }
@@ -65,6 +79,9 @@ impl Composer {
             model: ModelChoice::Auto,
             fixed: None,
             target: None,
+            drafts: HashMap::new(),
+            load: None,
+            briefed: HashSet::new(),
             enabled: true,
             _subs: vec![sub],
         }
@@ -72,17 +89,50 @@ impl Composer {
 
     /// The first word of the message decides who gets it, and so whether the level is fixed.
     fn update_fixed(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().to_string();
-        let fixed =
-            self.target.as_ref().and_then(|(slug, stage)| self.engine.fixed_level(slug, *stage, None, text.trim()));
+        let text = self.text(cx);
+        let level = |p: &Place| self.engine.fixed_level(&p.project, p.stage, p.chat.as_deref(), text.trim());
+        let fixed = self.target.as_ref().and_then(level);
         if fixed != self.fixed {
             self.fixed = fixed;
             cx.notify();
         }
     }
 
+    fn text(&self, cx: &App) -> String {
+        self.load.clone().unwrap_or_else(|| self.input.read(cx).value().to_string())
+    }
+
+    /// Writes a waiting text into the box. Every use of the box with a window starts here.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.load.take() {
+            self.set_text(&text, window, cx);
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// The brief of a new chat goes below what the person typed there, once.
+    pub fn offer_brief(&mut self, place: Place, brief: &str, cx: &mut Context<Self>) {
+        if !self.briefed.insert(place.clone()) {
+            return;
+        }
+        let below = |text: &str| if text.is_empty() { brief.to_string() } else { format!("{text}\n\n{brief}") };
+        if self.target.as_ref() == Some(&place) {
+            self.load = Some(below(self.text(cx).trim_end()));
+            self.update_fixed(cx);
+            cx.notify();
+        } else {
+            let draft = self.drafts.entry(place).or_default();
+            draft.text = below(draft.text.trim_end());
+        }
+    }
+
     /// Puts text in the box. The library sends no change event for this, so the target is read here.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.load = None;
         self.input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
         self.update_fixed(cx);
     }
@@ -104,9 +154,19 @@ impl Composer {
         }
     }
 
-    pub fn set_target(&mut self, target: Option<(String, StageKind)>, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_target(&mut self, target: Option<Place>, enabled: bool, cx: &mut Context<Self>) {
         if self.target != target {
-            self.attachments.clear();
+            let next = target.as_ref().and_then(|t| self.drafts.remove(t)).unwrap_or_default();
+            let text = self.text(cx);
+            let left = Draft {
+                text,
+                attachments: std::mem::replace(&mut self.attachments, next.attachments),
+                model: std::mem::replace(&mut self.model, next.model),
+            };
+            self.load = Some(next.text);
+            if let Some(place) = self.target.take() {
+                self.drafts.insert(place, left);
+            }
         }
         (self.target, self.enabled) = (target, enabled);
         self.update_fixed(cx);
@@ -114,7 +174,8 @@ impl Composer {
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = self.target.clone().filter(|_| self.enabled) else { return };
+        self.settle(window, cx);
+        let Some(place) = self.target.clone().filter(|_| self.enabled) else { return };
         let mut text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
@@ -124,8 +185,9 @@ impl Composer {
         }
         self.update_fixed(cx);
         // Auto goes as None, so a model set per agent in project.toml still applies.
-        let msg = PersonMessage { text, attachments: self.attachments.clone(), model: self.asked_model(), chat: None };
-        match self.engine.send_message(&slug, stage, msg) {
+        let (attachments, model) = (self.attachments.clone(), self.asked_model());
+        let msg = PersonMessage { text, attachments, model, chat: place.chat };
+        match self.engine.send_message(&place.project, place.stage, msg) {
             Ok(()) => {
                 let pasted = pasted_dir();
                 for p in self.attachments.drain(..) {
@@ -195,7 +257,8 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle(window, cx);
         let t = Tokens::get(cx);
         let mut chips = h_flex().gap_1().flex_wrap();
         for (i, path) in self.attachments.iter().enumerate() {

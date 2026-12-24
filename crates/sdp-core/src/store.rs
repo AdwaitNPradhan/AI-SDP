@@ -457,6 +457,7 @@ fn cut_torn_tail(f: &mut fs::File) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ChatSource;
     use crate::{ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
     use chrono::Utc;
 
@@ -524,6 +525,7 @@ mod tests {
         assert!(s.read_thread(slug, stage).unwrap().is_empty());
         chat.sessions.insert("product-manager".into(), "s1".into());
         chat.brief = Some("Line 1\nLine 2".into());
+        chat.from = vec![ChatSource { chat: "main".into(), items: Some(3) }];
         s.write_chat(slug, stage, &chat).unwrap();
         let toml = fs::read_to_string(s.stage_dir(slug, stage).join("chats").join(&chat.id).join("chat.toml")).unwrap();
         assert!(toml.contains("memory = \"separate\""), "{toml}");

@@ -11,12 +11,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
 use sdp_core::WebAnswer;
-use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, StageKind, ThreadEntry, ThreadItem};
+use sdp_core::{PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
 
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 
 use crate::state::is_image;
-use crate::state::{CardStatus, LiveRun, apply_run_event, purpose_label, score_rows};
+use crate::state::{CardStatus, LiveRun, Place, apply_run_event, purpose_label, score_rows};
 use crate::theme::{MONO, Tokens};
 
 pub struct ThreadView {
@@ -28,8 +28,12 @@ pub struct ThreadView {
     scroller: Entity<MessageScrollerState>,
     score_bar: u8,
     research: (usize, usize),
-    /// The shown project and stage; attachment paths are relative to its folder.
-    place: Option<(String, StageKind)>,
+    /// The shown chat; attachment paths are relative to the folder of its stage.
+    place: Option<Place>,
+    /// Where the person stopped to read in the chats that are not on screen.
+    tops: HashMap<Place, ListOffset>,
+    /// What an empty chat says.
+    hint: Option<&'static str>,
     /// The open questions of the latest review; drawn under the latest score card only.
     cards: Entity<QuestionCards>,
     /// The run id of the latest score card that holds a valid review.
@@ -61,6 +65,8 @@ impl ThreadView {
             score_bar: 80,
             research: (0, 0),
             place: None,
+            tops: HashMap::new(),
+            hint: None,
             cards,
             latest_score: None,
             _subs: vec![sub],
@@ -79,7 +85,8 @@ impl ThreadView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        let place = self.place.clone();
+        // The questions belong to the stage: typed answers stay while the person looks at another chat.
+        let place = self.place.as_ref().map(|p| (p.project.clone(), p.stage));
         self.cards.update(cx, |c, cx| c.set_data(place, questions, web, enabled, cx));
     }
 
@@ -109,15 +116,31 @@ impl ThreadView {
         }
     }
 
-    pub fn set_place(&mut self, slug: String, stage: StageKind) {
-        self.place = Some((slug, stage));
+    pub fn set_place(&mut self, place: Place, hint: Option<&'static str>, cx: &App) {
+        self.hint = hint;
+        if self.place.as_ref() == Some(&place) {
+            return;
+        }
+        if let Some(left) = self.place.replace(place) {
+            let scroller = self.scroller.read(cx);
+            // At the end, the chat opens at its end again: new lines can come.
+            if !scroller.is_following_tail() {
+                self.tops.insert(left, scroller.logical_scroll_top());
+            }
+        }
     }
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
         self.latest_score = self.find_latest_score();
         let n = self.items.len();
-        self.scroller.update(cx, |s, cx| s.reset(n, cx));
+        let top = self.place.as_ref().and_then(|p| self.tops.remove(p));
+        self.scroller.update(cx, |s, cx| {
+            s.reset(n, cx);
+            if let Some(top) = top {
+                s.scroll_to_offset(top, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -215,9 +238,14 @@ impl ThreadView {
         self.runs().filter(research).filter(|r| self.is_latest(r))
     }
 
-    /// Runs of this stage that have started and not ended.
-    pub fn live_count(&self) -> usize {
-        self.items.iter().filter(|i| matches!(i, ThreadItem::Run(r) if r.state == RunState::Running)).count()
+    #[cfg(test)]
+    pub fn top_row_for_test(&self, cx: &App) -> usize {
+        self.scroller.read(cx).logical_scroll_top().item_ix
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to_row_for_test(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(i, cx));
     }
 
     fn push(&mut self, item: ThreadItem, cx: &mut Context<Self>) {
@@ -283,12 +311,12 @@ impl ThreadView {
                         .bg(t.soft)
                         .child(div().text_xs().text_color(t.mute).child(format!("{author}{to}")))
                         .child(div().text_sm().child(text.clone()))
-                        .when_some(self.place.as_ref(), |d, (slug, stage)| {
+                        .when_some(self.place.as_ref(), |d, place| {
                             // Thread files can come from teammates: draw only plain files inside this stage.
                             let images = attachments
                                 .iter()
                                 .filter(|a| is_image(a))
-                                .filter_map(|a| self.engine.input_path(slug, *stage, a))
+                                .filter_map(|a| self.engine.input_path(&place.project, place.stage, a))
                                 .map(|p| img(p).w(px(240.)).h(px(160.)).object_fit(ObjectFit::Contain).rounded_md());
                             d.child(h_flex().gap_2().flex_wrap().children(images))
                         })
@@ -471,7 +499,13 @@ impl Render for ThreadView {
         })
         .jump_button(true)
         .with_bottom_fade(t.bg);
-        div().size_full().child(rows)
+        let hint = self.hint.filter(|_| self.items.is_empty());
+        div()
+            .size_full()
+            .when_some(hint, |d, hint| {
+                d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint)
+            })
+            .when(hint.is_none(), |d| d.child(rows))
     }
 }
 

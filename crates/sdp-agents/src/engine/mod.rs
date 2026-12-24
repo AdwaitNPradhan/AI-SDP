@@ -56,6 +56,13 @@ pub enum EngineUpdate {
         run_id: String,
         event: AgentEvent,
     },
+    /// The brief of a new chat is ready. The person sends it, not the app.
+    ChatBrief {
+        project: String,
+        stage: StageKind,
+        chat: String,
+        text: String,
+    },
     Stage {
         project: String,
         stage: StageKind,
@@ -306,6 +313,11 @@ impl Engine {
         let _io = lock(&self.io);
         for p in self.studio.list_projects()? {
             for stage in StageKind::ALL {
+                for chat in self.studio.list_chats(&p.slug, stage)? {
+                    if let Err(e) = self.studio.read_chat(&p.slug, stage, chat.place()) {
+                        self.notice(format!("Could not read the chat {} of {}: {e}", chat.title, p.name));
+                    }
+                }
                 for (chat, entries) in self.chat_threads(&p.slug, stage)? {
                     let mut waiting: Vec<String> = Vec::new();
                     for e in entries {
@@ -411,7 +423,9 @@ impl Engine {
         if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
             return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to send messages.", stage.label())));
         }
-        let chat = self.studio.read_chat_meta(project, stage, msg.chat.as_deref())?;
+        let mut chat = self.studio.read_chat_meta(project, stage, msg.chat.as_deref())?;
+        // The brief of a new chat is no plan: as an input file, the critic would read it.
+        let paste = paste && chat.brief.is_none();
         let (agent, mut agent_text) = route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
 
         let mut thread_text = msg.text.clone();
@@ -454,6 +468,9 @@ impl Engine {
             to_agent,
         };
         self.append(project, stage, chat.place(), person)?;
+        if chat.brief.take().is_some() {
+            self.studio.write_chat(project, stage, &chat)?;
+        }
         for text in notes {
             self.note(project, stage, chat.place(), text)?;
         }
@@ -564,8 +581,9 @@ impl Engine {
         let from_person = matches!(run.purpose, RunPurpose::Score | RunPurpose::Chat);
         let keeper = self.studio.read_chat_meta(project, stage, chat)?.keeper();
         let key = SessionKey { project: project.to_string(), stage, keeper, agent: run.agent.clone() };
-        let busy = from_person && self.session_busy(&key);
-        if busy || self.purpose_live(project, stage, &run.purpose) {
+        let busy =
+            if from_person { self.session_busy(&key) } else { self.purpose_live(project, stage, chat, &run.purpose) };
+        if busy {
             return Err(EngineError::NotAllowed(format!("{} is still working. Try again after that.", run.agent)));
         }
         match run.purpose {
@@ -580,9 +598,10 @@ impl Engine {
                 let old = || EngineError::NotAllowed("This run has no saved message. Send the message again.".into());
                 self.start_person_run(project, stage, chat, &run.agent, run.asked.ok_or_else(old)?, None)
             }
-            RunPurpose::FeatureList | RunPurpose::ChatBrief => {
-                Err(EngineError::NotAllowed("This run cannot start again on its own.".into()))
+            RunPurpose::ChatBrief => {
+                self.start_brief(project, stage, &self.studio.read_chat_meta(project, stage, chat)?)
             }
+            RunPurpose::FeatureList => Err(EngineError::NotAllowed("This run cannot start again on its own.".into())),
         }
     }
 
@@ -691,7 +710,8 @@ impl Engine {
         })
     }
 
-    /// Every run of a project, stage by stage in start order; the held runs come last.
+    /// Every run of a project: stage by stage, chat by chat (Main first), each chat in start order.
+    /// The held runs come last.
     pub fn runs(&self, project: &str) -> Result<Vec<RunBrief>, EngineError> {
         let live: HashMap<String, bool> =
             lock(&self.inner).live.iter().map(|(id, r)| (id.clone(), r.spawned)).collect();
@@ -767,10 +787,15 @@ impl Engine {
         })
     }
 
+    /// The live runs of a stage, in all of its chats.
+    pub fn live_runs(&self, project: &str, stage: StageKind) -> usize {
+        lock(&self.inner).live.values().filter(|r| r.info.project == project && r.info.stage == stage).count()
+    }
+
     /// A person locks a stage whose gate passed. The hashes let later stages see what changed.
     pub fn lock(&self, project: &str, stage: StageKind) -> Result<StageState, EngineError> {
         let _io = lock(&self.io);
-        if lock(&self.inner).live.values().any(|r| r.info.project == project && r.info.stage == stage) {
+        if self.live_runs(project, stage) > 0 {
             return Err(EngineError::NotAllowed("runs still live".to_string()));
         }
         let mut input_hashes = std::collections::BTreeMap::new();
@@ -878,9 +903,11 @@ impl Engine {
     // ---- runs ----
 
     /// A run with this purpose is live, or it waits for the usage limit.
-    fn purpose_live(&self, project: &str, stage: StageKind, purpose: &RunPurpose) -> bool {
+    fn purpose_live(&self, project: &str, stage: StageKind, chat: Option<&str>, purpose: &RunPurpose) -> bool {
         let inner = lock(&self.inner);
-        let same = |i: &RunInfo| i.project == project && i.stage == stage && i.purpose == *purpose;
+        let same = |i: &RunInfo| {
+            (i.project.as_str(), i.stage, i.chat.as_deref(), &i.purpose) == (project, stage, chat, purpose)
+        };
         inner.live.values().any(|r| same(&r.info)) || inner.held.iter().any(|h| same(&h.info))
     }
 
@@ -948,10 +975,9 @@ impl Engine {
             RunPurpose::Score => discuss::score_instructions(),
             RunPurpose::Research { .. } => include_str!("../prompts/research.md").to_string(),
             RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
-            // No run has the last 2 purposes yet; each gets its own prompt with its feature.
-            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => {
-                include_str!("../prompts/chat.md").to_string()
-            }
+            RunPurpose::ChatBrief => include_str!("../prompts/chat_brief.md").to_string(),
+            // No run has the last purpose yet; it gets its own prompt with its feature.
+            RunPurpose::Chat | RunPurpose::FeatureList => include_str!("../prompts/chat.md").to_string(),
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
         let spec = RunSpec {
@@ -1136,7 +1162,8 @@ impl Engine {
             RunPurpose::QuestionResearch { question_id } => {
                 discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
             }
-            RunPurpose::Chat | RunPurpose::FeatureList | RunPurpose::ChatBrief => Ok(()),
+            RunPurpose::ChatBrief => self.after_brief(info, status, text),
+            RunPurpose::Chat | RunPurpose::FeatureList => Ok(()),
         }
     }
 

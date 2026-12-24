@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use sdp_agents::{EngineError, PersonMessage};
+use sdp_agents::{EngineError, EngineUpdate, PersonMessage};
 use sdp_core::{ChatMeta, Memory, RunPurpose, RunStatus, StageKind, StoreError, Studio, ThreadEntry};
 
 const PM: &str = "product-manager";
@@ -252,6 +252,134 @@ async fn a_retry_stays_in_its_chat() {
     h.until_runs_end(1).await;
     assert_eq!(replies(&h.lines(&c)), 1);
     assert_eq!(messages(&h).iter().filter(|m| m.contains("hello")).count(), 2);
+}
+
+/// 2 agents in 2 chats: a run of one does not stop a retry of the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_waits_for_its_own_agent_only() {
+    let mut h = Harness::new(&["error.jsonl", "text.jsonl", "text.jsonl"], &["FAKE_DELAY=0.1"]);
+    let c = h.chat("C", Memory::Separate);
+    h.send_in(&c, "@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let id = h.engine.runs(SLUG).unwrap()[0].run_id.clone();
+    h.send("@research-synthesist work").unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap();
+    let again = h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap_err();
+    assert!(again.to_string().contains("still working"), "{again}");
+    h.until_runs_end(2).await;
+    assert_eq!(replies(&h.lines(&c)), 1);
+}
+
+/// 1 damaged chat file: the app says so once, and the others keep working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_chat_is_reported_at_the_start() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    let (bad, good) = (h.chat("Bad", Memory::Shared), h.chat("Good", Memory::Shared));
+    h.send_in(&good, "@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.run_commits() == 1).await; // 2 engines must not use git at the same time.
+    let file = h.stage_dir().join("chats").join(&bad.id).join("thread.jsonl");
+    std::fs::write(file, "not json\nnot json\n").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = sdp_agents::Engine::new(Harness::config(h.dir.path()), tx).unwrap();
+    let mut told = vec![];
+    while let Ok(up) = rx.try_recv() {
+        if let sdp_agents::EngineUpdate::Notice(text) = up {
+            told.push(text);
+        }
+    }
+    assert!(told.len() == 1 && told[0].contains("Bad"), "{told:?}");
+    assert_eq!(engine.runs(SLUG).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_chats_get_the_next_free_title() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    let new = |h: &Harness, memory| h.engine.new_chat(SLUG, StageKind::Discuss, memory, None).unwrap();
+    let a = new(&h, Memory::Shared);
+    let b = new(&h, Memory::Separate);
+    assert_eq!((a.title.as_str(), a.memory), ("Chat 2", Memory::Shared));
+    assert_eq!((b.title.as_str(), b.memory), ("Chat 3", Memory::Separate));
+    let titles: Vec<_> = h.engine.chats(SLUG, StageKind::Discuss).unwrap().into_iter().map(|c| c.title).collect();
+    assert_eq!(titles, ["Main", "Chat 2", "Chat 3"]);
+    h.pass_gate().await;
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    let err = h.engine.new_chat(SLUG, StageKind::Discuss, Memory::Shared, None).unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+}
+
+/// The brief of 2 chats: a separate chat that opens with a text for the person to send.
+#[tokio::test(flavor = "multi_thread")]
+async fn brief_chat_starts_separate_with_brief() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "brief.jsonl", "text.jsonl"], &[]);
+    let a = h.chat("Pricing", Memory::Shared);
+    h.send("@product-manager in main").unwrap();
+    h.until_runs_end(1).await;
+    h.send_in(&a, "@product-manager 5 lakh is the limit").unwrap();
+    h.until_runs_end(1).await;
+    let from = Some(("main".to_string(), a.id.clone()));
+    let c = h.engine.new_chat(SLUG, StageKind::Discuss, Memory::Shared, from).unwrap();
+    assert_eq!((c.title.as_str(), c.memory), ("Main + Pricing", Memory::Separate));
+    let mut told = None;
+    while told.is_none() {
+        let up = tokio::time::timeout(Duration::from_secs(20), h.rx.recv()).await.unwrap().unwrap();
+        if let EngineUpdate::ChatBrief { chat, text, .. } = up {
+            told = Some((chat, text));
+        }
+    }
+    let (chat, text) = told.unwrap();
+    assert_eq!((chat, text.split_whitespace().count()), (c.id.clone(), 600), "the fixture has 700 words");
+    assert!(text.starts_with("Decisions:\n- "), "line breaks stay: {}", &text[..20]);
+    assert_eq!(h.meta(&c.id).brief.as_deref(), Some(text.as_str()));
+    // The run reads the text of both chats and has no web tools.
+    let message = messages(&h).pop().unwrap();
+    for part in ["in main", "5 lakh is the limit", "Hello", "\"Pricing\""] {
+        assert!(message.contains(part), "{part} in {message}");
+    }
+    let call = h.calls().pop().unwrap();
+    assert!(call.contains(&"haiku".to_string()) && !call.iter().any(|a| a.contains("Web")));
+    assert_eq!(h.engine.runs(SLUG).unwrap().last().unwrap().chat, Some(c.id.clone()));
+    // It is no message: nobody has said anything in the new chat, and no agent knows it yet.
+    assert!(h.meta(&c.id).sessions.is_empty());
+    // The first message carries the brief whole, not as a pasted input file that the critic reads.
+    h.send_in(&c, &format!("@product-manager {text}")).unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(h.meta(&c.id).brief, None);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_that_does_not_finish_says_so_and_can_start_again() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "error.jsonl", "brief.jsonl"], &[]);
+    let a = h.chat("A", Memory::Shared);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    h.send_in(&a, "@product-manager two").unwrap();
+    h.until_runs_end(1).await;
+    let from = Some(("main".to_string(), a.id.clone()));
+    let c = h.engine.new_chat(SLUG, StageKind::Discuss, Memory::Separate, from).unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| notes(&h.lines(&c)) == ["The brief did not finish."]).await;
+    let failed = h.engine.runs(SLUG).unwrap().into_iter().find(|r| r.purpose == RunPurpose::ChatBrief).unwrap();
+    h.engine.retry_run(SLUG, StageKind::Discuss, &failed.run_id).unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.meta(&c.id).brief.is_some()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_needs_2_chats_with_messages() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    let a = h.chat("A", Memory::Shared);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let new = |from: (&str, &str)| {
+        let from = Some((from.0.to_string(), from.1.to_string()));
+        h.engine.new_chat(SLUG, StageKind::Discuss, Memory::Separate, from).unwrap_err().to_string()
+    };
+    assert!(new(("main", "main")).contains("2 different chats"));
+    assert!(new(("main", &a.id)).contains("A has no messages"), "{}", new(("main", &a.id)));
+    assert!(new(("main", "c-0191e2b0-0000-7000-8000-000000000000")).contains("no chat"));
+    assert_eq!(h.engine.chats(SLUG, StageKind::Discuss).unwrap().len(), 2, "no empty chat stays behind");
 }
 
 #[tokio::test(flavor = "multi_thread")]

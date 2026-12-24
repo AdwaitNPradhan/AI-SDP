@@ -96,7 +96,7 @@ pub(super) fn after_score(
         for f in &review.features {
             let done = engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some();
             let purpose = RunPurpose::Research { feature: f.name.clone() };
-            if done || engine.purpose_live(project, stage, &purpose) {
+            if done || engine.purpose_live(project, stage, None, &purpose) {
                 continue;
             }
             start_research(engine, project, stage, purpose, research_message(f, &review.summary))?;
@@ -193,7 +193,7 @@ fn start_question_research(
         let found = engine.studio.read_artifact(project, stage, &web_answer_file(&q.id))?.is_some();
         let purpose = RunPurpose::QuestionResearch { question_id: q.id.clone() };
         let Some(message) = question_message(q) else { continue };
-        if found || engine.purpose_live(project, stage, &purpose) {
+        if found || engine.purpose_live(project, stage, None, &purpose) {
             continue;
         }
         start_research(engine, project, stage, purpose, message)?;
