@@ -827,7 +827,8 @@ impl Workspace {
 
     /// The app can read the studio folder again.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
-        self.notice = None; // it said that a read or a send did not work
+        // It said that a read or a send did not work. But it can also hold the only copy of a text.
+        self.notice.take_if(|text| !text.contains(" was not saved: "));
         self.reload();
         self.refresh_view(true, cx);
         if self.page == Page::Office {
@@ -2575,8 +2576,17 @@ mod tests {
         assert!(refused(cx), "it is still closed");
 
         drop(closed);
+        // The table gave back a text that it could not save: this note is its only copy.
+        let kept = "Your text in Login, Days was not saved: 3 to 5";
+        ws.update(cx, |ws, _| ws.notice = Some(kept.into()));
         click("alert-action-StudioFolder", cx);
         assert!(!refused(cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice.as_deref(), Some(kept)));
+        ws.update(cx, |ws, cx| {
+            ws.notice = Some("Could not read this chat".into());
+            ws.read_again(cx);
+            assert_eq!(ws.notice, None);
+        });
         assert_eq!(box_text(&ws, cx), "a draft");
         ws.read_with(cx, |ws, cx| {
             assert!(ws.view.is_some() && ws.composer.read(cx).enabled_for_test());
