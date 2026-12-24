@@ -91,6 +91,8 @@ struct Drag {
     moved: bool,
 }
 
+/// A longer pause of the animation clock during a walk: the page was not on the screen.
+const PAUSE: Duration = Duration::from_secs(1);
 /// The time between 2 pictures while people only type or read. A walk uses each frame of the screen.
 const CALM: Duration = Duration::from_millis(180);
 
@@ -103,7 +105,7 @@ pub struct OfficePage {
     /// The rows of the list, 1 for each person of `full`.
     rows: Vec<ListRow>,
     list_scroll: ScrollHandle,
-    /// The slug and the name of each project of the app, and the slug of the selected project.
+    /// The slug and the name of each project of the app, and the slug of the open project.
     projects: Vec<(String, String)>,
     project: Option<String>,
     menu_open: bool,
@@ -164,17 +166,28 @@ impl OfficePage {
         }
     }
 
-    /// Takes the data of the project. The scene is built again only when the input changed.
-    pub fn set_input(&mut self, input: OfficeInput, cx: &mut Context<Self>) {
-        if self.input.as_ref() == Some(&input) {
+    /// Takes the slug and the data of the project. The scene is built again only when 1 of them changed.
+    pub fn set_input(&mut self, project: &str, input: OfficeInput, cx: &mut Context<Self>) {
+        let new_project = self.project.as_deref() != Some(project);
+        if !new_project && self.input.as_ref() == Some(&input) {
             return;
         }
         self.scene = scene(&input, map::CAPACITY);
         self.full = scene(&input, Capacity::NO_LIMIT);
         self.rows = list::list_rows(&self.full, self.clock_text);
-        // The people of the first scene are in their places. Later people come in through the door.
-        let still = self.input.is_none() || cx.reduce_motion();
+        let now = cx.background_executor().now();
+        if let Some((_, last)) = &mut self.clock {
+            if now.duration_since(*last) > PAUSE {
+                self.walkers.settle();
+            }
+            // A quiet office draws nothing. That is not a pause of the walks that start now.
+            *last = now;
+        }
+        // The people of a new project, and of the first picture, are in their places. Later people come in
+        // through the door.
+        let still = new_project || self.clock.is_none() || cx.reduce_motion();
         self.walkers.update(&self.scene.people, still);
+        self.project = Some(project.to_string());
         self.drop_lost_focus();
         self.builds += 1;
         self.input = Some(input);
@@ -185,11 +198,10 @@ impl OfficePage {
         &self.scene
     }
 
-    /// Takes the projects of the app as (slug, name), and the slug of the selected project.
+    /// Takes the projects of the app as (slug, name), for the project menu. `set_input` says which 1 is open.
     /// The page never selects a project itself: it sends `OfficeEvent::SelectProject`.
-    pub fn set_projects(&mut self, projects: Vec<(String, String)>, selected: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_projects(&mut self, projects: Vec<(String, String)>, cx: &mut Context<Self>) {
         self.projects = projects;
-        self.project = selected;
         cx.notify();
     }
 
@@ -242,7 +254,7 @@ impl OfficePage {
     /// The person under a window point. When 2 people overlap, it is the one in front.
     fn person_at(&self, at: Point<Pixels>) -> Option<&Person> {
         let at = self.camera.to_map(self.view_point(at));
-        let body = |w: &&walk::Walker| w.body().contains(at);
+        let body = |w: &&walk::Walker| !w.leaving && w.body().contains(at);
         self.walkers.all().filter(body).max_by(|a, b| a.at.1.total_cmp(&b.at.1)).map(|w| &w.person)
     }
 
@@ -707,9 +719,13 @@ impl OfficePage {
         let now = cx.background_executor().now();
         let (start, last) = *self.clock.get_or_insert((now, now));
         self.clock = Some((start, now));
-        // After a pause of the page, people continue from where they were.
-        let step = now.duration_since(last).as_secs_f32().min(0.1);
-        self.walkers.advance(step);
+        let step = now.duration_since(last);
+        if step > PAUSE {
+            self.walkers.settle();
+        } else {
+            // After a slow frame, people continue from where they were.
+            self.walkers.advance(step.as_secs_f32().min(0.1));
+        }
         if self.walkers.moving() {
             window.request_animation_frame();
         } else if self.scene.people.iter().any(|p| p.state == PersonState::Working) {
@@ -788,7 +804,7 @@ mod tests {
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
             let mut page = OfficePage::new(cx);
-            page.set_input(input, cx);
+            page.set_input("acme-crm", input, cx);
             window.focus(&page.focus, cx);
             page
         });
@@ -817,9 +833,9 @@ mod tests {
     #[gpui_kit::test]
     fn the_scene_is_built_again_only_when_the_input_changed(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::input());
-        page.update(cx, |p, cx| p.set_input(demo::input(), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
         page.read_with(cx, |p, _| assert_eq!(p.builds, 1));
-        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
         page.read_with(cx, |p, _| assert_eq!((p.builds, p.scene().people.len()), (2, 2)));
     }
 
@@ -827,7 +843,7 @@ mod tests {
     fn a_new_person_walks_in_from_the_door_and_a_gone_person_walks_out(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::small(false, &[]));
         let before = page.read_with(cx, |p, _| p.walkers.all().count());
-        page.update(cx, |p, cx| p.set_input(demo::input(), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
         let id = "03-prototype/run/r12";
         page.read_with(cx, |p, _| {
             assert!(p.walkers.moving());
@@ -836,10 +852,57 @@ mod tests {
             assert_eq!(p.walkers.get(id).unwrap().at, (door.x, door.y));
         });
         page.update(cx, |p, _| p.walkers.advance(60.0));
-        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
         page.read_with(cx, |p, _| assert!(p.walkers.get(id).is_some(), "still on the way out"));
         page.update(cx, |p, _| p.walkers.advance(60.0));
         page.read_with(cx, |p, _| assert!(p.walkers.get(id).is_none() && !p.walkers.moving()));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_project_shows_its_people_in_their_places(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::small(false, &[]));
+        page.update(cx, |p, cx| p.set_input("beta", demo::input(), cx));
+        page.read_with(cx, |p, _| {
+            assert!(!p.walkers.moving());
+            assert_eq!(p.walkers.all().count(), p.scene().people.len());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_that_comes_back_to_the_screen_shows_no_old_walk(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::small(false, &[]));
+        let moving = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.walkers.moving());
+        // Nobody works, so the page draws nothing for a long time. It is on the screen, so a new person walks.
+        cx.executor().advance_clock(super::PAUSE * 10);
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
+        cx.run_until_parked();
+        assert!(moving(cx));
+        // No frame for a long time in a walk: the page was not on the screen.
+        cx.executor().advance_clock(super::PAUSE * 2);
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!moving(cx));
+        // The same when new data comes before the first frame.
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
+        cx.run_until_parked();
+        assert!(moving(cx));
+        cx.executor().advance_clock(super::PAUSE * 2);
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(true, &[]), cx));
+        let out = page.read_with(cx, |p, _| p.walkers.get("03-prototype/run/r12").is_some());
+        assert!(!out, "the walk to the door is over");
+    }
+
+    #[gpui_kit::test]
+    fn the_first_picture_of_the_page_has_no_walk(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            let mut page = OfficePage::new(cx);
+            page.set_input("acme-crm", demo::small(false, &[]), cx);
+            page.set_input("acme-crm", demo::input(), cx);
+            page
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(!p.walkers.moving()));
     }
 
     #[gpui_kit::test]
@@ -854,7 +917,7 @@ mod tests {
 
         let mut quiet = demo::input();
         quiet.runs.clear();
-        page.update(cx, |p, cx| p.set_input(quiet, cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", quiet, cx));
         page.update(cx, |p, _| p.walkers.settle());
         cx.executor().advance_clock(super::CALM * 4);
         cx.run_until_parked();
@@ -958,7 +1021,7 @@ mod tests {
         cx.simulate_keystrokes("tab");
         assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
         // A person who is no longer in the office loses the focus.
-        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
         assert_eq!(focused(cx), None);
     }
 
@@ -1038,7 +1101,7 @@ mod tests {
         let (root, cx) = cx.add_window_view(|window, cx| {
             let page = cx.new(|cx| {
                 let mut page = OfficePage::new(cx);
-                page.set_input(demo::input(), cx);
+                page.set_input("acme-crm", demo::input(), cx);
                 page
             });
             let other = cx.focus_handle();
@@ -1088,7 +1151,7 @@ mod tests {
         assert_eq!(next(CountKind::Waits, cx), "02-feature-lock/product-manager");
         assert_eq!(next(CountKind::Waits, cx), "01-discuss/plan-architect");
         // With nobody in that state, the focus stays.
-        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
         page.update(cx, |p, cx| p.focus_count(CountKind::Queued, cx));
         page.read_with(cx, |p, _| assert_eq!(p.focused, None));
     }
@@ -1097,7 +1160,7 @@ mod tests {
     fn the_strip_buttons_do_their_work(cx: &mut TestAppContext) {
         let (page, events, cx) = open(cx, demo::input());
         let projects = vec![("acme-crm".to_string(), "Acme CRM".to_string()), ("beta".to_string(), "Beta".to_string())];
-        page.update(cx, |p, cx| p.set_projects(projects, Some("acme-crm".into()), cx));
+        page.update(cx, |p, cx| p.set_projects(projects, cx));
         cx.run_until_parked();
         let click = |what: &'static str, cx: &mut VisualTestContext| {
             let at = cx.debug_bounds(what).unwrap().center();

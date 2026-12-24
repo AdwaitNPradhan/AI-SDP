@@ -75,7 +75,7 @@ impl AppRoot {
         if let Ok(id) = std::env::var("SDP_OFFICE") {
             let page = cx.new(|cx| {
                 let mut page = views::office::OfficePage::new(cx);
-                page.set_input(views::office::demo::input(), cx);
+                page.set_input("acme-crm", views::office::demo::input(), cx);
                 page.look(&id);
                 page
             });

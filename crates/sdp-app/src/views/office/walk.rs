@@ -8,6 +8,9 @@ use sdp_core::office::{Person, PersonState};
 /// The speed of a walk, in map pixels for each second.
 const SPEED: f32 = 230.0;
 
+/// The time between 2 people who start at the same door, in seconds. It is more than the width of a person.
+const START_GAP: f32 = 0.25;
+
 #[derive(Debug, Clone)]
 pub struct Walker {
     pub person: Person,
@@ -16,7 +19,10 @@ pub struct Walker {
     pub spot: Spot,
     /// The points that are still in front of the person.
     path: Vec<(f32, f32)>,
-    leaving: bool,
+    /// The seconds before the walk starts, so people do not cover each other at the door.
+    wait: f32,
+    /// True on the way out. The scene does not have this person any more.
+    pub leaving: bool,
 }
 
 impl Walker {
@@ -37,7 +43,9 @@ impl Walker {
     }
 
     fn advance(&mut self, seconds: f32) {
-        let mut left = SPEED * seconds;
+        let waited = self.wait.min(seconds);
+        self.wait -= waited;
+        let mut left = SPEED * (seconds - waited);
         while let Some(&(x, y)) = self.path.first() {
             let (dx, dy) = (x - self.at.0, y - self.at.1);
             let far = dx.hypot(dy);
@@ -77,17 +85,22 @@ impl Walkers {
                 // A person who leaves does no work and asks nothing.
                 walker.person.state = PersonState::Idle;
                 walker.person.note = None;
+                walker.person.live = None;
                 walker.go(map::door(walker.person.stage));
             }
         }
         for person in people {
             let Some(spot) = map::spot(person.stage, person.place) else { continue };
             let door = map::door(person.stage);
+            // After the last person who still stands at this door.
+            let at_door = self.0.values().filter(|w| w.at == (door.x, door.y) && !w.leaving);
+            let wait = at_door.map(|w| w.wait + START_GAP).fold(0.0, f32::max);
             let walker = self.0.entry(person.id.clone()).or_insert_with(|| Walker {
                 person: person.clone(),
                 at: (door.x, door.y),
                 spot: door,
                 path: Vec::new(),
+                wait,
                 leaving: false,
             });
             walker.person = person.clone();
@@ -150,6 +163,36 @@ mod tests {
         walkers.advance(60.0);
         let w = walkers.get(&one[0].id).unwrap();
         assert_eq!(w.at, (w.spot.x, w.spot.y));
+        assert!(!walkers.moving());
+    }
+
+    #[test]
+    fn a_person_who_leaves_has_no_live_run() {
+        let mut walkers = Walkers::default();
+        let one: Vec<Person> = people().into_iter().filter(|p| p.live.is_some()).take(1).collect();
+        walkers.update(&one, true);
+        walkers.update(&[], false);
+        let w = walkers.get(&one[0].id).unwrap();
+        assert!(w.leaving && w.person.live.is_none());
+    }
+
+    #[test]
+    fn people_who_start_together_at_the_door_do_not_cover_each_other() {
+        let mut walkers = Walkers::default();
+        let team: Vec<Person> = people().into_iter().filter(|p| p.id.starts_with("03-prototype/run/")).collect();
+        assert!(team.len() > 2);
+        // 1 more person comes while the others are still at the door.
+        walkers.update(&team[1..], false);
+        walkers.update(&team, false);
+        walkers.advance((team.len() + 1) as f32 * START_GAP);
+        // On the first part of the way, all people are on the front line of the room.
+        let mut on_way: Vec<f32> = walkers.all().filter(|w| w.heading().is_some()).map(|w| w.at.0).collect();
+        on_way.sort_by(f32::total_cmp);
+        assert!(on_way.len() > 1);
+        for pair in on_way.windows(2) {
+            assert!(pair[1] - pair[0] > map::PERSON_W, "{on_way:?}");
+        }
+        walkers.advance(60.0);
         assert!(!walkers.moving());
     }
 }
