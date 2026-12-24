@@ -247,7 +247,7 @@ pub fn active_stage(stages: &BTreeMap<StageKind, StageState>) -> StageKind {
     let started = || stages.iter().filter(|(_, s)| s.status != StageStatus::NotStarted);
     started()
         .find(|(_, s)| s.status != StageStatus::Locked)
-        .or(started().last())
+        .or_else(|| started().next_back())
         .map_or(StageKind::Discuss, |(k, _)| *k)
 }
 

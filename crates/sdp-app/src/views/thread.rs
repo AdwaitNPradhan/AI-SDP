@@ -188,6 +188,17 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Brings a run card to the top. False when the thread has no such run.
+    pub fn scroll_to_run(&mut self, run_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.index_of(run_id) else { return false };
+        self.scroller.update(cx, |s, cx| s.scroll_to_item(i, cx))
+    }
+
+    /// Brings the question cards into view; they are part of the latest score card.
+    pub fn scroll_to_questions(&mut self, cx: &mut Context<Self>) -> bool {
+        self.latest_score.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
+    }
+
     fn index_of(&self, run_id: &str) -> Option<usize> {
         self.items.iter().rposition(|i| matches!(i, ThreadItem::Run(r) if r.run_id == run_id))
     }

@@ -6,8 +6,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_agents::{Engine, EngineUpdate, ProjectSummary, StageView};
-use sdp_core::{StageKind, ThreadEntry};
+use sdp_agents::{AgentEvent, Engine, EngineUpdate, ProjectSummary, StageView};
+use sdp_core::{StageKind, Step, StepAction, Summary, ThreadEntry};
 
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
@@ -15,11 +15,12 @@ use super::new_project::{NewProjectEvent, NewProjectForm};
 use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
+use super::summary::{render_chips, render_sheet};
 use super::thread::ThreadView;
 use crate::state::header_actions;
 use crate::theme::Tokens;
 
-actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel]);
+actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel, CloseSheet]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -27,6 +28,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-]", NextStage, None),
         KeyBinding::new("cmd-[", PrevStage, None),
         KeyBinding::new("cmd-i", ToggleRightPanel, None),
+        KeyBinding::new("escape", CloseSheet, None),
     ]);
 }
 
@@ -55,6 +57,10 @@ pub struct Workspace {
     limit: Option<sdp_core::LimitStatus>,
     /// The cost of today's runs in the open project; read only while the CLI reports no limit share.
     today_cost: f64,
+    /// What to do next in the shown stage.
+    pub steps: Vec<Step>,
+    /// Where the open project stands; read while the sheet is open.
+    pub summary: Option<Summary>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -94,6 +100,8 @@ impl Workspace {
             push_status: None,
             limit: None,
             today_cost: 0.0,
+            steps: vec![],
+            summary: None,
             focus,
             _subs: vec![sub, cards_sub],
         };
@@ -131,6 +139,72 @@ impl Workspace {
                 }
             }
             Err(e) => self.notice = Some(format!("Could not read {slug}: {e}")),
+        }
+        self.refresh_steps();
+    }
+
+    /// The chips, and the sheet when it is open.
+    fn refresh_steps(&mut self) {
+        let Some((slug, stage)) = &self.selected else { return };
+        self.steps = self.engine.next_steps(slug, *stage).unwrap_or_default();
+        if self.summary.is_some() {
+            self.summary = self.engine.summary(slug).ok();
+        }
+    }
+
+    pub fn set_summary_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.summary = None;
+        if open && let Some((slug, _)) = &self.selected {
+            match self.engine.summary(slug) {
+                Ok(s) => self.summary = Some(s),
+                Err(e) => self.notice = Some(format!("Could not read the summary: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The person clicked a step, in the chips or in the Summary. Lock and Pass still ask first.
+    pub fn run_step(&mut self, action: StepAction, cx: &mut Context<Self>) {
+        let Some((slug, _)) = self.selected.clone() else { return };
+        let was_open = self.summary.take().is_some();
+        match action {
+            StepAction::AnswerQuestions | StepAction::CheckWebAnswers => {
+                self.go_to(&slug, StageKind::Discuss, cx);
+                self.thread.update(cx, |th, cx| th.scroll_to_questions(cx));
+            }
+            StepAction::Rescore => {
+                if let Err(e) = self.engine.rescore(&slug, StageKind::Discuss) {
+                    self.notice = Some(format!("The new score did not start: {e}"));
+                }
+            }
+            StepAction::RetryRun(run_id) => {
+                self.thread.update(cx, |th, cx| th.scroll_to_run(&run_id, cx));
+            }
+            StepAction::Lock(stage) => {
+                self.go_to(&slug, stage, cx);
+                self.confirm = Some(Confirm::Lock);
+            }
+            StepAction::Pass(stage) => {
+                self.go_to(&slug, stage, cx);
+                self.confirm = Some(Confirm::Pass);
+            }
+            StepAction::OpenStage(stage) => self.select(slug, stage, cx),
+            _ => self.set_summary_open(was_open, cx),
+        }
+        cx.notify();
+    }
+
+    /// Opens the stage of a run and scrolls to its card.
+    pub fn show_run(&mut self, project: &str, stage: StageKind, run_id: &str, cx: &mut Context<Self>) {
+        self.summary = None;
+        self.go_to(project, stage, cx);
+        self.thread.update(cx, |th, cx| th.scroll_to_run(run_id, cx));
+        cx.notify();
+    }
+
+    fn go_to(&mut self, project: &str, stage: StageKind, cx: &mut Context<Self>) {
+        if !self.is_selected(project, stage) {
+            self.select(project.to_string(), stage, cx);
         }
     }
 
@@ -174,7 +248,8 @@ impl Workspace {
     }
 
     pub fn apply_updates(&mut self, updates: Vec<EngineUpdate>, cx: &mut Context<Self>) {
-        let (mut reload, mut refresh) = (false, false);
+        let (mut reload, mut refresh, mut steps) = (false, false, false);
+        let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         for u in updates {
             match u {
                 EngineUpdate::ProjectsChanged => reload = true,
@@ -184,6 +259,7 @@ impl Workspace {
                 }
                 EngineUpdate::Notice(text) => self.notice = Some(text),
                 EngineUpdate::Thread { project, stage, entry } => {
+                    steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
                     if self.is_selected(&project, stage) {
                         refresh |= matches!(entry, ThreadEntry::RunEnded { .. });
                         self.thread.update(cx, |th, cx| th.on_entry(entry, cx));
@@ -191,7 +267,9 @@ impl Workspace {
                         self.thread.update(cx, |th, _| th.forget_live(&run_id, status, &text));
                     }
                 }
-                EngineUpdate::Run { run_id, event, .. } => {
+                EngineUpdate::Run { project, run_id, event, .. } => {
+                    // A waiting run became a running one.
+                    steps |= open.as_ref() == Some(&project) && matches!(event, AgentEvent::Spawned { .. });
                     self.thread.update(cx, |th, cx| th.on_run_event(&run_id, event, cx));
                 }
             }
@@ -202,6 +280,9 @@ impl Workspace {
         }
         if refresh {
             self.refresh_view(false, cx);
+        } else if steps {
+            self.refresh_steps();
+            cx.notify();
         }
     }
 
@@ -277,6 +358,7 @@ impl Workspace {
     pub fn select(&mut self, slug: String, stage: StageKind, cx: &mut Context<Self>) {
         self.new_project = None;
         self.confirm = None;
+        self.summary = None;
         self.selected = Some((slug, stage));
         self.refresh_view(true, cx);
         cx.notify();
@@ -316,13 +398,19 @@ impl Workspace {
                 .into_any_element();
         };
         let (slug, stage) = (slug.clone(), *stage);
+        let bar = self.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
+        let sheet = self.summary.clone().map(|s| render_sheet(self, &s, &slug, bar, t, cx));
+        let chips = render_chips(self, t, cx);
         let center = v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(render_header(self, &slug, stage, t, cx))
             .child(div().flex_1().min_h_0().child(self.thread.clone()))
-            .child(self.composer.clone());
+            .children(chips)
+            .child(self.composer.clone())
+            .children(sheet);
         div()
             .flex()
             .size_full()
@@ -345,6 +433,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
+            .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
+                Some(_) => this.set_summary_open(false, cx),
+                None => cx.propagate(),
+            }))
             .bg(t.bg)
             .text_color(t.ink)
             .child(
@@ -363,9 +455,9 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{NewProjectEvent, Workspace};
+    use super::{Confirm, NewProjectEvent, Workspace};
     use gpui_kit::TestAppContext;
-    use sdp_core::{ProjectConfig, StageKind, StageStatus, Track};
+    use sdp_core::{ProjectConfig, StageKind, StageStatus, StepAction, Track};
 
     #[gpui_kit::test]
     fn creating_a_project_selects_its_discuss_stage(cx: &mut TestAppContext) {
@@ -448,9 +540,46 @@ mod tests {
         ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
         cx.run_until_parked();
         ws.read_with(cx, |ws, cx| assert_eq!(ws.thread.read(cx).cards().read(cx).open_ids(), ["r1-q2"]));
+        // The chips and the Summary count the same open question.
+        ws.read_with(cx, |ws, _| assert_eq!(labels(ws), ["Answer 1 question", "Re-score"]));
+        ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.summary.as_ref().unwrap().waiting_on_you, ["1 question"]));
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::AnswerQuestions, cx));
+        ws.read_with(cx, |ws, _| assert!(ws.summary.is_none(), "the sheet closes, so the cards show"));
         // Another stage has no question cards.
         cx.dispatch_action(super::NextStage);
         ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
+    }
+
+    fn labels(ws: &Workspace) -> Vec<&str> {
+        ws.steps.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_step_goes_to_its_stage_and_lock_asks_first(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        cx.dispatch_action(super::NextStage);
+        ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::Lock(StageKind::Discuss), cx));
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss);
+            assert_eq!(ws.confirm, Some(Confirm::Lock));
+            assert!(ws.summary.is_none());
+        });
+        let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
+        assert_eq!(state.status, StageStatus::Active, "a click alone locks nothing");
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::OpenStage(StageKind::FeatureLock), cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::FeatureLock));
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_summary(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.summary.as_ref().unwrap().stages.len(), 6));
+        cx.simulate_keystrokes("escape");
+        ws.read_with(cx, |ws, _| assert!(ws.summary.is_none()));
     }
 
     /// The level choice is for 1 message, and a message to the critic cannot change the level.

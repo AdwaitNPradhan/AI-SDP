@@ -130,5 +130,17 @@ fn seed_review(stage: &std::path::Path) -> String {
             usage: Some(sdp_core::RunUsage { tokens: 12_400, cost_usd: Some(0.18), duration_ms: 41_000 }),
         },
     ];
-    entries.iter().map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()
+    // Runs in other states: 1 done, 1 failed, and 1 with no end, which the app shows as interrupted.
+    let run = |id: &str, feature: &str| {
+        ThreadEntry::run_started(ts, id, "product-trend-researcher", RunPurpose::Research { feature: feature.into() })
+    };
+    let more = [
+        run("seed-r1", "Login"),
+        ThreadEntry::run_ended(ts, "seed-r1", RunStatus::Done, "Login research is saved.", None),
+        run("seed-r2", "Billing"),
+        ThreadEntry::run_ended(ts, "seed-r2", RunStatus::Failed, "The run stopped with an error.", None),
+        run("seed-r3", "Import"),
+    ];
+    let (before, last) = (&more[..], &entries[..]);
+    before.iter().chain(last).map(|e| serde_json::to_string(e).expect("entry") + "\n").collect()
 }

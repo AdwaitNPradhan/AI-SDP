@@ -6,5 +6,6 @@ pub mod question_cards;
 pub mod right_panel;
 pub mod setup;
 pub mod sidebar;
+pub mod summary;
 pub mod thread;
 pub mod workspace;

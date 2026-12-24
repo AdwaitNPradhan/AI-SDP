@@ -13,7 +13,8 @@ mod views;
 
 use std::time::Duration;
 
-use gpui_kit::component::{TitleBar, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig};
 
@@ -78,6 +79,11 @@ impl AppRoot {
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                // Look checks: SDP_SEED_SUMMARY=1 starts with the Summary open.
+                #[cfg(feature = "dev-seed")]
+                if std::env::var_os("SDP_SEED_SUMMARY").is_some() {
+                    ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+                }
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {
@@ -101,6 +107,16 @@ impl Render for AppRoot {
             let color = if warn { t.warn } else { t.mute };
             div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
         });
+        let summary =
+            match &self.screen {
+                Screen::Work(ws) if ws.read(cx).selected.is_some() => {
+                    let ws = ws.clone();
+                    Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
+                        ws.update(cx, |ws, cx| ws.set_summary_open(ws.summary.is_none(), cx))
+                    }))
+                }
+                _ => None,
+            };
         let bar = TitleBar::new().h(px(48.)).child(
             h_flex()
                 .flex_1()
@@ -109,6 +125,7 @@ impl Render for AppRoot {
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("AI-SDP"))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
                 .child(div().flex_1())
+                .children(summary)
                 .children(usage),
         );
         v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))

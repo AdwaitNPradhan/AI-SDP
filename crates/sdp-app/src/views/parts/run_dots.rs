@@ -1,22 +1,12 @@
 //! One 10 px dot per run. Only a running dot moves: its arc turns once each second.
-#![allow(dead_code)] // No view uses this part yet.
 
 use std::time::Duration;
 
 use gpui_kit::*;
+use sdp_core::RunDot;
 
 use super::paint_arc;
 use crate::theme::Tokens;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DotState {
-    Waiting,
-    Running,
-    Done,
-    Failed,
-    Cancelled,
-    Interrupted,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DotStyle {
@@ -25,17 +15,17 @@ pub struct DotStyle {
     pub spins: bool,
 }
 
-pub fn dot_style(s: DotState, t: Tokens) -> DotStyle {
+pub fn dot_style(s: RunDot, t: Tokens) -> DotStyle {
     match s {
-        DotState::Waiting => DotStyle { fill: None, ring: t.mute, spins: false },
-        DotState::Running => DotStyle { fill: None, ring: t.accent, spins: true },
-        DotState::Done => DotStyle { fill: Some(t.accent), ring: t.accent, spins: false },
-        DotState::Failed => DotStyle { fill: Some(t.danger), ring: t.danger, spins: false },
-        DotState::Cancelled | DotState::Interrupted => DotStyle { fill: Some(t.line), ring: t.mute, spins: false },
+        RunDot::Waiting => DotStyle { fill: None, ring: t.mute, spins: false },
+        RunDot::Running => DotStyle { fill: None, ring: t.accent, spins: true },
+        RunDot::Done => DotStyle { fill: Some(t.accent), ring: t.accent, spins: false },
+        RunDot::Failed => DotStyle { fill: Some(t.danger), ring: t.danger, spins: false },
+        RunDot::Cancelled | RunDot::Interrupted => DotStyle { fill: Some(t.line), ring: t.mute, spins: false },
     }
 }
 
-pub fn run_dot(s: DotState, t: Tokens) -> Div {
+pub fn run_dot(s: RunDot, t: Tokens) -> Div {
     let style = dot_style(s, t);
     let dot = div().size(px(10.)).flex_none().rounded_full();
     if style.spins {
@@ -66,15 +56,16 @@ pub fn run_dot(s: DotState, t: Tokens) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{DotState, dot_style};
+    use super::dot_style;
     use crate::theme::Tokens;
+    use sdp_core::RunDot;
 
     #[test]
     fn dot_styles_follow_status() {
         let t = Tokens::light();
-        assert_eq!(dot_style(DotState::Waiting, t).fill, None);
-        assert!(dot_style(DotState::Running, t).spins);
-        assert_eq!(dot_style(DotState::Done, t).fill, Some(t.accent));
-        assert_eq!(dot_style(DotState::Failed, t).fill, Some(t.danger));
+        assert_eq!(dot_style(RunDot::Waiting, t).fill, None);
+        assert!(dot_style(RunDot::Running, t).spins);
+        assert_eq!(dot_style(RunDot::Done, t).fill, Some(t.accent));
+        assert_eq!(dot_style(RunDot::Failed, t).fill, Some(t.danger));
     }
 }
