@@ -1989,7 +1989,7 @@ mod tests {
         assert_eq!(marked(cx).as_deref(), Some(lead));
         cx.simulate_keystrokes("enter");
         let open_lead = OfficeEvent::Open(Open::Stage(StageKind::FeatureLock));
-        assert_eq!(*events.borrow(), [open_lead.clone()]);
+        assert_eq!(*events.borrow(), std::slice::from_ref(&open_lead));
         // Escape takes the card away, and the next step brings it back.
         cx.simulate_keystrokes("escape");
         assert_eq!(marked(cx), None);
