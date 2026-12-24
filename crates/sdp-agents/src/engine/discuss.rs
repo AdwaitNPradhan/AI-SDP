@@ -22,7 +22,7 @@ pub(super) fn score_instructions() -> String {
 }
 
 /// Structured output first; else the reply text, with a Markdown code fence removed.
-fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&Value>) -> Result<T, String> {
+pub(super) fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&Value>) -> Result<T, String> {
     match structured {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string()),
         None => {
@@ -39,9 +39,17 @@ fn parse_review(text: &str, structured: Option<&Value>) -> Result<PlanReview, St
     Ok(review)
 }
 
+/// The review of an ended score run that came as text. The thread draws the score card from it.
+pub(super) fn review_in_text(info: &RunInfo, status: RunStatus, text: &str) -> Option<Value> {
+    if info.purpose != RunPurpose::Score || status != RunStatus::Done {
+        return None;
+    }
+    serde_json::to_value(parse_review(text, None).ok()?).ok()
+}
+
 /// The message for a run whose reply did not match its schema. The error text is cut short:
 /// it can quote the reply.
-fn schema_retry_message(error: &str) -> String {
+pub(super) fn schema_retry_message(error: &str) -> String {
     format!("Your last reply did not match the schema: {}. Reply again with JSON only.", clip(error, 300))
 }
 
@@ -57,10 +65,14 @@ pub(super) fn after_score(
         RunStatus::Done => {}
         // The stored score no longer matches what the person sent: the gate must not stay passed.
         RunStatus::Failed => return score_round_failed(engine, project, stage),
+        // The first reply of this round was not valid, so nothing stands behind the earlier score.
+        RunStatus::Cancelled | RunStatus::Interrupted if info.retry => {
+            return score_round_failed(engine, project, stage);
+        }
         // The person stopped the run, or the app closed: the earlier score stands.
         RunStatus::Cancelled | RunStatus::Interrupted => return Ok(()),
     }
-    let review = match parse_review(text, structured) {
+    let mut review = match parse_review(text, structured) {
         Ok(r) => r,
         Err(e) if !info.retry => {
             let retry = RunInfo {
@@ -70,12 +82,12 @@ pub(super) fn after_score(
                 person: None,
                 ..info.clone()
             };
-            return engine.start_run(
-                retry,
-                schema_retry_message(&e),
-                ToolPolicy::ReadOnly,
-                Some(engine.studio.stage_dir(project, stage)),
-            );
+            let dir = engine.studio.stage_dir(project, stage);
+            let started = engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(dir));
+            if started.is_err() {
+                score_round_failed(engine, project, stage)?;
+            }
+            return started;
         }
         Err(e) => {
             engine.note(project, stage, None, format!("Plan review failed: {e}"))?;
@@ -83,6 +95,8 @@ pub(super) fn after_score(
         }
     };
     let round = score_round(engine, project, stage)?;
+    let taken = answered(engine, project, stage)?;
+    rename_answered(&mut review, &info.answered, taken, round);
     let pretty = serde_json::to_string_pretty(&review).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;
     engine.studio.write_artifact(project, stage, REVIEW_JSON, pretty.as_bytes())?;
     engine.studio.write_artifact(project, stage, &format!("reviews/round-{round}.json"), pretty.as_bytes())?;
@@ -90,6 +104,8 @@ pub(super) fn after_score(
     let data = json!({ "round": round, "total": review.total() });
     engine.event(project, stage, None, EventKind::ScoreRecorded, data);
     set_score_failed(engine, project, stage, false)?;
+    // Before the research: a run that cannot start must not hold the score back.
+    update_gate(engine, project, stage, Some(&review))?;
 
     engine.forget_paused(project, stage);
     let hold = engine.over_day_budget();
@@ -101,21 +117,42 @@ pub(super) fn after_score(
             if done || engine.purpose_live(project, stage, None, &purpose) {
                 continue;
             }
-            start_research(engine, project, stage, purpose, research_message(f, &review.summary), hold)?;
+            let message = research_message(f, &review.summary);
+            if let Err(e) = start_research(engine, project, stage, purpose, message, None, hold) {
+                engine.note(project, stage, None, format!("The research on {} could not start: {e}", f.name))?;
+            }
         }
     }
     start_question_research(engine, project, stage, &review, hold)?;
-    update_gate(engine, project, stage, Some(&review))
+    if hold {
+        // A run that waits for a click writes no line: this tells the app about the new step.
+        update_gate(engine, project, stage, Some(&review))?;
+    }
+    Ok(())
+}
+
+/// The critic knew the answer and asks again, so the answer was not enough. An old id would hide
+/// the question from the person: it gets the first free id of this round. `known` holds the answers
+/// from before the run: one that came during the run still counts.
+fn rename_answered(review: &mut PlanReview, known: &BTreeSet<String>, mut taken: BTreeSet<String>, round: u32) {
+    taken.extend(review.questions.iter().map(|q| q.id.clone()));
+    for q in review.questions.iter_mut().filter(|q| known.contains(&q.id)) {
+        let free = (1..).map(|n| format!("r{round}-q{n}")).find(|id| !taken.contains(id));
+        q.id = free.expect("unbounded range");
+        taken.insert(q.id.clone());
+    }
 }
 
 /// Starts 1 research run. It can search only: a line in the plan must not make a run fetch a page.
-/// `hold`: the day budget is used up, so the run waits for a click.
+/// `question` is the text of the question that the run answers. `hold`: the day budget is used up,
+/// so the run waits for a click.
 fn start_research(
     engine: &Arc<Engine>,
     project: &str,
     stage: StageKind,
     purpose: RunPurpose,
     message: String,
+    question: Option<&str>,
     hold: bool,
 ) -> Result<(), EngineError> {
     if engine.pause_research(project, stage, &purpose, hold) {
@@ -137,6 +174,8 @@ fn start_research(
         fallback,
         retry: false,
         person: None,
+        question: question.map(str::to_string),
+        answered: BTreeSet::new(),
     };
     engine.start_run(run, message, ToolPolicy::WebSearch, None)
 }
@@ -150,17 +189,19 @@ pub(super) fn retry_research(
 ) -> Result<(), EngineError> {
     let review = read_review(engine, project, stage)?;
     let answered = answered(engine, project, stage)?;
-    let message = review.as_ref().and_then(|r| match &purpose {
+    let job = review.as_ref().and_then(|r| match &purpose {
         RunPurpose::Research { feature } => {
-            r.features.iter().find(|f| f.name == *feature).map(|f| research_message(f, &r.summary))
+            r.features.iter().find(|f| f.name == *feature).map(|f| (research_message(f, &r.summary), None))
         }
         RunPurpose::QuestionResearch { question_id } => {
-            for_the_web(r, &answered).find(|q| q.id == *question_id).and_then(question_message)
+            let q = for_the_web(r, &answered).find(|q| q.id == *question_id)?;
+            Some((question_message(q)?, Some(q.text.as_str())))
         }
         _ => None,
     });
     let gone = || EngineError::NotAllowed("The latest plan review does not need this research any more.".into());
-    start_research(engine, project, stage, purpose, message.ok_or_else(gone)?, false)
+    let (message, question) = job.ok_or_else(gone)?;
+    start_research(engine, project, stage, purpose, message, question, false)
 }
 
 pub(super) fn research_again(
@@ -181,20 +222,25 @@ pub(super) fn research_again(
         let names: Vec<_> = review.features.iter().map(|f| f.name.as_str()).collect();
         return refuse(format!("No feature has the name {feature:?}. Features: {}.", names.join(", ")));
     }
+    let bar = engine.studio.read_project(project)?.score_bar;
+    let early = feature.is_none() && review.total() < bar;
     let mut started = 0;
-    for f in picked {
+    for f in picked.into_iter().filter(|_| !early) {
         let purpose = RunPurpose::Research { feature: f.name.clone() };
         let found = engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some();
         if engine.purpose_live(project, stage, None, &purpose) || (found && feature.is_none()) {
             continue;
         }
-        start_research(engine, project, stage, purpose, research_message(f, &review.summary), false)?;
+        start_research(engine, project, stage, purpose, research_message(f, &review.summary), None, false)?;
         started += 1;
     }
     if feature.is_none() {
         started += start_question_research(engine, project, stage, &review, false)?;
     }
     match (started, feature) {
+        (0, None) if early => refuse(format!(
+            "The research on every feature starts at score {bar}. Type /research and a name for 1 feature."
+        )),
         (0, None) => refuse("Every feature has its research, or it is on the way.".into()),
         (0, Some(feature)) => refuse(format!("Research on {feature:?} is running already.")),
         _ => Ok(()),
@@ -209,10 +255,10 @@ fn for_the_web<'a>(
     review.questions.iter().filter(|q| q.web && !answered.contains(&q.id))
 }
 
-/// Only the question: the plan and the inputs never go to an agent with web access.
+/// Only the question: the plan and the inputs never go to an agent with web access. None: the
+/// question cannot go out whole, so it stays for the person.
 fn question_message(q: &sdp_core::Question) -> Option<String> {
-    let question = sdp_core::clean_question(&q.text);
-    (!question.is_empty()).then(|| format!("Question: {question}"))
+    sdp_core::clean_question(&q.text).map(|question| format!("Question: {question}"))
 }
 
 fn web_answer_file(question_id: &str) -> String {
@@ -221,7 +267,7 @@ fn web_answer_file(question_id: &str) -> String {
 
 /// Starts web research for the open questions that public sources can answer, in question order.
 /// A question is skipped when it has an answer, a web answer, or a live research run. Gives the
-/// number of runs that it started, or put on hold.
+/// number of runs that it started, or put on hold. 1 that cannot start does not stop the others.
 fn start_question_research(
     engine: &Arc<Engine>,
     project: &str,
@@ -231,19 +277,24 @@ fn start_question_research(
 ) -> Result<usize, EngineError> {
     let answered = answered(engine, project, stage)?;
     let max = usize::from(engine.limits().question_research_max);
+    let found = web_answers(engine, project, stage, Some(review))?;
     let mut started = 0;
     for q in for_the_web(review, &answered) {
         if started == max {
             break;
         }
-        let found = engine.studio.read_artifact(project, stage, &web_answer_file(&q.id))?.is_some();
         let purpose = RunPurpose::QuestionResearch { question_id: q.id.clone() };
         let Some(message) = question_message(q) else { continue };
-        if found || engine.purpose_live(project, stage, None, &purpose) {
+        if found.contains_key(&q.id) || engine.purpose_live(project, stage, None, &purpose) {
             continue;
         }
-        start_research(engine, project, stage, purpose, message, hold)?;
-        started += 1;
+        match start_research(engine, project, stage, purpose, message, Some(&q.text), hold) {
+            Ok(()) => started += 1,
+            Err(e) => {
+                let text = format!("The research on question {} could not start: {e}", q.id);
+                engine.note(project, stage, None, text)?;
+            }
+        }
     }
     Ok(started)
 }
@@ -263,7 +314,7 @@ pub(super) fn after_question_research(
     let (project, stage) = (info.project.as_str(), info.stage);
     let parsed = parse_reply::<sdp_core::WebAnswer>(text, structured).and_then(|a| a.validate().map(|()| a));
     let answer = match parsed {
-        Ok(a) => a,
+        Ok(a) => sdp_core::WebAnswer { question: info.question.clone().unwrap_or_default(), ..a },
         Err(e) if !info.retry => {
             let retry = RunInfo {
                 run_id: new_run_id(),
@@ -288,12 +339,19 @@ pub(super) fn after_question_research(
     update_gate(engine, project, stage, review.as_ref())
 }
 
-/// Every valid web answer of the stage, by question id.
+/// Every valid web answer of the stage, by question id. An answer to another text than the
+/// question of `review` with that id does not count.
 pub(super) fn web_answers(
     engine: &Engine,
     project: &str,
     stage: StageKind,
+    review: Option<&PlanReview>,
 ) -> Result<BTreeMap<String, sdp_core::WebAnswer>, EngineError> {
+    // An answer file from before the text was stored has an empty question.
+    let other_question = |id: &str, a: &sdp_core::WebAnswer| {
+        let mut questions = review.iter().flat_map(|r| &r.questions);
+        !a.question.is_empty() && questions.any(|q| q.id == id && q.text != a.question)
+    };
     let mut out = BTreeMap::new();
     for file in engine.studio.list_files(project, stage, "artifacts")? {
         let Some(id) = file.strip_prefix("answers/").and_then(|f| f.strip_suffix(".json")) else { continue };
@@ -301,6 +359,7 @@ pub(super) fn web_answers(
         // A file that a person or a sync damaged is skipped, not shown.
         if let Ok(answer) = serde_json::from_slice::<sdp_core::WebAnswer>(&bytes)
             && answer.validate().is_ok()
+            && !other_question(id, &answer)
         {
             out.insert(id.to_string(), answer);
         }
@@ -323,7 +382,10 @@ pub(super) fn save_answers(
     stage: StageKind,
     answers: &[sdp_core::Answer],
 ) -> Result<String, EngineError> {
+    // Everything that can fail comes before the write: an error must mean "not saved".
     let round = score_round(engine, project, stage)?;
+    let review = read_review(engine, project, stage)?;
+    let web = web_answers(engine, project, stage, review.as_ref())?;
     let mut md = engine.studio.read_input(project, stage, ANSWERS_MD)?.unwrap_or_default();
     if !md.is_empty() {
         md.push(b'\n');
@@ -333,9 +395,12 @@ pub(super) fn save_answers(
     let web_checked = answers.iter().filter(|a| a.from_web).count();
     let data = json!({ "round": round, "count": answers.len(), "web_checked": web_checked });
     engine.event(project, stage, None, EventKind::AnswersSubmitted, data);
+    // An answer on a web card is a check, also when the person wrote another text.
+    for id in answers.iter().map(|a| &a.question_id).filter(|id| web.contains_key(*id)) {
+        engine.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": id }));
+    }
 
     let done = sdp_core::answered_ids(&String::from_utf8_lossy(&md));
-    let review = read_review(engine, project, stage)?;
     let open: Vec<String> = review
         .iter()
         .flat_map(|r| &r.questions)
@@ -372,7 +437,7 @@ fn set_score_failed(engine: &Engine, project: &str, stage: StageKind, failed: bo
 
 /// A score round failed: flag it and drop the gate, in 1 write. With the flag set the gate cannot
 /// pass, so no reader sees "gate passed" together with a failed round.
-fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
+pub(super) fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
     let mut state = engine.studio.read_stage(project, stage)?;
     state.score_failed = true;
     // The review read must not stop this write: on an error the stored score stays.
@@ -450,7 +515,13 @@ pub(super) fn update_gate(
     let Ok(after) = apply(&before, action, &MachineCtx { feature_lock_locked: false }) else { return Ok(()) };
     engine.set_stage(project, stage, &after)?;
     if after.status == StageStatus::GatePassed && before.status != StageStatus::GatePassed {
-        engine.event(project, stage, None, EventKind::GatePassed, json!({ "score": after.score }));
+        engine.event(
+            project,
+            stage,
+            None,
+            EventKind::GatePassed,
+            json!({ "score": after.score, "version": after.version }),
+        );
         engine.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "start" }));
     }
     Ok(())
@@ -473,5 +544,9 @@ mod tests {
     fn critic_is_told_the_feature_cap() {
         let cap = format!("at most {} features", sdp_core::MAX_FEATURES);
         assert!(score_instructions().contains(&cap), "{cap}");
+        for (what, max) in [("question", sdp_core::QUESTION_MAX), ("option", sdp_core::OPTION_MAX)] {
+            let cap = format!("at most {max} characters");
+            assert!(score_instructions().contains(&cap), "{what}: {cap}");
+        }
     }
 }

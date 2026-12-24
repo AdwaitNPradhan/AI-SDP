@@ -1,17 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 14:10
+Last update: 2026-12-24 15:05
 
-**The work is not finished.** The first 2 phases of milestone 2 are on `main` since 14:10, checked and pushed. The second 2 phases, the app shell and the office view are in work on their branches.
+**The work is not finished.** All 23 tasks of milestone 2 are on `main` since 15:05, checked, reviewed and pushed. The app shell, the office view and the release `.app` are not on `main`.
 
-| Part | State at 14:10 |
+| Part | State at 15:05 |
 |---|---|
-| Milestone 2 | **Phases A and B are on `main`** (12 of 12 and 6 of 6 tasks): the Discuss quest with question cards, answers and re-score; the gate check list and the Summary; automatic models that respect the limit; the new look in light and dark; several chats in a stage, message actions, and the `@` and `/` pop-ups. 305 tests pass. The review of the whole part found no critical fault, 4 important ones and 9 small ones. 2 important ones blocked the landing and are fixed. The other 11 are with the builder (section 6). In work on branch `milestone-2`: phase C (Feature Lock with estimates) and phase D (XP, achievements, artifact viewer). |
-| App shell | Part 1 (the parts with no page) is complete on its branch (`b6ebc63`). Its builder reports 208 tests pass and a clean lint; the governor did not check it yet. It holds the tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI, and the bundle script. In work since 13:55: the pages (Home, Settings, Agents, first run). Not on `main`. Not done: the release `.app`. |
-| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. In work: the list, the keys and the top strip. **After that task it pauses, because the allowance is used too fast (decision 28).** The owner did not say yet if this look is right. Not done: "You"; real data; the entry in the app. |
-| Milestone 3 | Spec written and reviewed. No plan yet. |
+| Milestone 2 | **On `main`, all 23 tasks.** New since 14:10: Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 391 tests pass. 3 fresh reviews read the code: no critical fault. Every important fault is fixed, except the 2 newest (section 6). In work: those 2 and about 15 small ones. |
+| App shell | Paused at `5119a85` since 14:50, because milestone 2 had priority; it starts again now. Its builder reports 470 tests pass. Built: navigation, settings storage, first run, limits for agent runs, Home. Not built: Settings page, notifications, agent tuning, Agents page, command palette. First step: join it with milestone 2 (8 files in conflict). Not done: its reviews, the landing, the release `.app`. Open fault: the "Not signed in" alert was missing in 2 of 14 starts, cause not known. |
+| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
+| Milestone 3 | Spec written and reviewed. Plan written (`docs/superpowers/plans/2026-12-24-milestone-3.md`, 30 tasks); nobody except its author reviewed it. No code. |
 
-**Usage of the account at 14:07 (read from the app):** the 5-hour allowance is 34% used and resets at 18:20. The line for 14:30 is 25%, so the work is too fast. The weekly limits are 6% used and reset at 19:30. Extra usage stays off (the owner keeps the limit).
+**Usage of the account at 14:55 (read from the app):** the 5-hour allowance is 57% used and resets at 18:20. The pace line was 34% at that time. The weekly limits are 9% used and reset at 19:30. Extra usage stays off (the owner keeps the limit).
 
 ## 1. Where the product stands
 
@@ -25,8 +25,8 @@ Last update: 2026-12-24 14:10
 | Gate checklist, next steps, Summary | Done | Milestone 2, phase A, on `main` |
 | Auto model choice that respects the subscription limit | Done | Milestone 2, phase A, on `main` |
 | Several chats in a stage, message actions, `@` and `/` pop-ups | Done | Milestone 2, phase B, on `main` |
-| Feature Lock sets time, approach and order for each feature | In work | Milestone 2, phase C |
-| XP, levels, streak, achievements; artifact viewer | In work | Milestone 2, phase D |
+| Feature Lock sets time, approach and order for each feature | Done | Milestone 2, phase C, on `main` |
+| XP, levels, streak, achievements; artifact viewer | Done | Milestone 2, phase D, on `main` |
 | The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
 | Home page, settings, notifications, agents page, logo, `.app` bundle | Spec and plan part 1 written; build started | Branch `claude/app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
@@ -71,6 +71,8 @@ Last update: 2026-12-24 14:10
 | 13:40 | The owner decided: "redesign to avoid copyrights. even the sprites." The governor deleted that art before any commit, and drew its own rooms and people with a script. |
 | 13:50 | The new office map is committed on `office-view` (`6e80724`). The app shell builder continues with part 1. |
 | 14:10 | Milestone 2, phases A and B, landed on `main` with 2 fixes from the review. Usage is above the line; the office view pauses after its task in hand. |
+| 14:41 | Usage 49%, the line is 29%. The app shell pauses after its task in hand. |
+| 15:05 | All of milestone 2 landed on `main` after 2 more reviews and their fixes. The app shell starts again. |
 
 Sessions that work now:
 
@@ -111,7 +113,7 @@ Each line is a decision that the owner can change. The reason is after the dash.
 24. **For the office view, a mid model types the code that the plan already holds in full, and a strong model reviews each task.** The plan itself (with the complete code and tests) came from the strongest model. Reason: the usage allowance ran out once; typing needs no design judgment; the tests and the reviews catch a typing fault. The builders of milestone 2 and of the app shell keep their own settings.
 25. **The governor deleted 2 build caches to free the disk**: its own (6 GB, 04:57) and the old debug cache of the main checkout (7 GB, 11:25, after the disk was full a second time and no build used it). The release build of the main checkout stays, because a running app uses it. A build makes a cache again when it needs it.
 26. **Builders use a mid model for mechanical tasks, and the app shell builder pauses when the allowance is short.** The first rule was "strongest model for every builder". The usage numbers show that this rule stops all work after about 50 minutes in each 5-hour window. New rule: a mid model writes code when the task brief already holds the complete code or the task is mechanical; the strongest model stays for tasks that need judgment and for the reviews of engine, safety and data code. Each session runs 1 helper at a time and makes fewer turns. When the allowance is short, milestone 2 gets it first, because every other part waits for it. Proof from the office view: 5 tasks built this way, 49 tests pass, and the strong reviewers still found the 1 real fault. The owner can reverse this with 1 word; then the governor goes back to the strongest model everywhere.
-27. **Office view: pixel art, all of it our own** — decided by the owner at 13:35 and 13:40. No picture, sprite or code from another project is used, also not from projects with a free licence. The script `crates/sdp-app/assets/office/make.py` draws everything, so the owner can change a room or a person there.
+27. **Office view: pixel art, all of it our own** — decided by the owner at 13:35 and 13:40. No picture, sprite or code from another project is used, also not from projects with a free licence. The script `crates/sdp-app/assets/office/make.py` draws everything, so the owner can change a room or a person there. The owner saw the result and wrote "keep it for now".
 28. **The sessions select the model and the effort for each task** — the owner said: "self optimize the effort and model then". This replaces decisions 24 and 26. A mid model does tasks that the plan fully specifies, tests, small fixes and reviews of small changes. A strong model does engine work, work with a risk of data loss, drawing code, and the reviews of these. The strongest model does only the review of a whole branch before it lands and the final UI and UX review. The pace has a line: 25% of the allowance at 14:30, 45% at 15:30, 65% at 16:30, 85% at 17:30. Above the line, the office view stops first, then the app shell. No test and no review is skipped to save allowance.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
@@ -193,15 +195,17 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at `3a3dab5` (code of milestone 2, phases A and B) |
+| Check | `main` at the code of `1ec3c35` (all of milestone 2) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 305 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
-| App run, light and dark | chat, live runs, Summary and command pop-up looked at in captures, with demo data. Not tried by hand: clicks and typing |
+| `cargo test --workspace` | green: 391 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
+| App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 
-Known faults on `main`, with the builder of milestone 2: a question that the critic asks again under an answered id stays hidden; a fork of a chat also remembers messages that came after the fork; a run that waits for the limit cannot be cancelled and leaves no note when the app closes; `/research` with no name below the score bar starts a run for every feature; and 7 small ones.
+Known faults on `main`, with the builder of milestone 2: (1) "Cancel" for runs that wait for the usage limit does not remove a message in a copied chat that waits behind them, so it still goes out at the reset; (2) when the critic asks an answered question again in more than 1 round, its card can open again and lose text that is typed but not sent; and small ones. A copied chat also remembers messages that came after the copy point (accepted; the chat says so).
+
+For the owner to decide later: events do not record who did an action, so after a sync the locks of a teammate also give you XP and badges.
 
 `main` is now at a later commit that adds only files under `docs/` (this page, the 2 new specs and the research notes). No code changed after `2ee4180`, so the checks above still hold.
 

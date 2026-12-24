@@ -99,7 +99,8 @@ fn discuss_checks(input: &FlowInput) -> Vec<GateCheck> {
 pub fn gate(stage: StageKind, input: &FlowInput) -> GateReport {
     let mut checks = match stage {
         StageKind::Discuss => discuss_checks(input),
-        // Feature Lock gets its checks with the estimate; the later stages have none yet.
+        StageKind::FeatureLock => crate::feature_lock_checks(input.estimate),
+        // The later stages have no checks yet.
         _ => vec![check("No gate in this version", false, "")],
     };
     let passed = checks.iter().all(|c| c.ok);
@@ -135,6 +136,9 @@ pub enum StepAction {
     RetryRun(String),
     /// Start the research that today's budget paused.
     StartHeld,
+    MakeFeatureList,
+    /// The list has holes that the person can fill in the table.
+    FillFeatures,
     Lock(StageKind),
     Pass(StageKind),
     OpenStage(StageKind),
@@ -149,6 +153,7 @@ impl StepAction {
             StepAction::AnswerQuestions
                 | StepAction::CheckWebAnswers
                 | StepAction::StartHeld
+                | StepAction::FillFeatures
                 | StepAction::Lock(_)
                 | StepAction::Pass(_)
         )
@@ -253,13 +258,41 @@ fn discuss_steps(input: &FlowInput) -> Vec<Step> {
     steps
 }
 
+fn feature_lock_steps(input: &FlowInput) -> Vec<Step> {
+    let stage = StageKind::FeatureLock;
+    if !input.stages.get(&stage).is_some_and(|s| matches!(s.status, StageStatus::Active | StageStatus::GatePassed)) {
+        return vec![];
+    }
+    let mut steps = vec![];
+    let last = input.runs.iter().rev().find(|r| r.stage == stage && r.purpose == RunPurpose::FeatureList);
+    match last {
+        Some(r) if matches!(r.state, RunDot::Waiting | RunDot::Running) => {
+            return vec![Step::new("Wait for the feature list", StepAction::None)];
+        }
+        Some(r) if matches!(r.state, RunDot::Failed | RunDot::Interrupted) => {
+            steps.push(Step::new("Retry the feature list", StepAction::RetryRun(r.run_id.clone())));
+        }
+        _ => {}
+    }
+    if input.estimate.is_some_and(|e| !e.features.is_empty()) {
+        // An earlier list stays usable when a new run fails.
+        let hole = gate(stage, input).checks.into_iter().find(|c| !c.ok);
+        let label = |c: GateCheck| format!("Complete the feature list: {}", c.needs);
+        steps.extend(hole.map(|c| Step::new(label(c), StepAction::FillFeatures)));
+    } else if steps.is_empty() {
+        steps.push(Step::new("Make the feature list", StepAction::MakeFeatureList));
+    }
+    steps
+}
+
 /// What to do next in a stage, the most useful step first.
 pub fn next_steps(stage: StageKind, input: &FlowInput) -> Vec<Step> {
     let status = |k: StageKind| input.stages.get(&k).map_or(StageStatus::NotStarted, |s| s.status);
     let mut steps = match stage {
         _ if status(stage) == StageStatus::Locked => vec![],
         StageKind::Discuss => discuss_steps(input),
-        // Feature Lock gets its steps with the estimate; the later stages have none yet.
+        StageKind::FeatureLock => feature_lock_steps(input),
+        // The later stages have no steps yet.
         _ => return vec![],
     };
     let live = input.runs.iter().any(|r| r.stage == stage && matches!(r.state, RunDot::Waiting | RunDot::Running));
@@ -386,6 +419,48 @@ pub(crate) mod tests {
         assert!(b.ends_with("Never say the stage is ready to lock unless every check is met. Only the person locks."));
         let b = gate_brief(StageKind::Discuss, &GateReport { passed: true, checks: vec![check(true, "")] });
         assert!(b.starts_with("Gate for Discuss: 1 of 1 checks met. Missing: nothing."), "{b}");
+    }
+
+    #[test]
+    fn feature_lock_steps() {
+        use crate::estimate::tests::{est, f};
+        let stage = StageKind::FeatureLock;
+        let mut fx = Fx::new(None, 0, false);
+        fx.stages.get_mut(&StageKind::Discuss).unwrap().status = StageStatus::Locked;
+        let now = |fx: &mut Fx, status| {
+            fx.stages.get_mut(&stage).unwrap().status = status;
+            next_steps(stage, &fx.input()).into_iter().map(|s| (s.label, s.action)).collect::<Vec<_>>()
+        };
+        let run = |state| RunBrief {
+            run_id: "r1".into(),
+            stage,
+            chat: None,
+            agent: "a".into(),
+            purpose: RunPurpose::FeatureList,
+            state,
+        };
+        let step = |label: &str, action| vec![(label.to_string(), action)];
+        // No list and no run, for example a project from an earlier version.
+        let steps = now(&mut fx, StageStatus::Active);
+        assert_eq!(steps, step("Make the feature list", StepAction::MakeFeatureList));
+        assert_eq!(now(&mut fx, StageStatus::NotStarted), []);
+        fx.runs = vec![run(RunDot::Running)];
+        assert_eq!(now(&mut fx, StageStatus::Active), step("Wait for the feature list", StepAction::None));
+        fx.runs = vec![run(RunDot::Failed)];
+        let steps = now(&mut fx, StageStatus::Active);
+        assert_eq!(steps, step("Retry the feature list", StepAction::RetryRun("r1".into())));
+        fx.runs = vec![run(RunDot::Done)];
+        fx.estimate = Some(est(&[crate::FeatureEstimate { size: None, ..f("f1", &[]) }]));
+        let steps = now(&mut fx, StageStatus::Active);
+        assert_eq!(steps, step("Complete the feature list: size for 1 of 1 feature", StepAction::FillFeatures));
+        assert!(StepAction::FillFeatures.waits_on_person());
+        fx.runs = vec![run(RunDot::Failed)];
+        assert_eq!(now(&mut fx, StageStatus::Active).len(), 2, "a failed second run does not hide the list");
+        fx.runs = vec![run(RunDot::Done)];
+        fx.estimate = Some(est(&[f("f1", &[])]));
+        assert_eq!(now(&mut fx, StageStatus::GatePassed), step("Lock Feature Lock", StepAction::Lock(stage)));
+        assert_eq!(now(&mut fx, StageStatus::Locked), step("Pass to Prototype", StepAction::Pass(stage)));
+        assert!(gate(stage, &fx.input()).passed);
     }
 
     pub(crate) fn review(score: u8, features: usize) -> PlanReview {
@@ -550,7 +625,7 @@ pub(crate) mod tests {
         let mut r = review(72, 0);
         r.questions = vec![question("r1-q1", 5, false), question("r1-q2", 3, true), question("r1-q3", 4, false)];
         let mut fx = Fx::new(Some(r), 0, false);
-        fx.web_answers.insert("r1-q2".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        fx.web_answers.insert("r1-q2".into(), WebAnswer { answer: "Stripe".into(), ..Default::default() });
         fx
     }
 
@@ -634,7 +709,7 @@ pub(crate) mod tests {
         fx.answered = ["q1".to_string()].into();
         assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "answered");
         fx.answered.clear();
-        fx.web_answers.insert("q1".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        fx.web_answers.insert("q1".into(), WebAnswer { answer: "Stripe".into(), ..Default::default() });
         assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "an answer is there");
     }
 

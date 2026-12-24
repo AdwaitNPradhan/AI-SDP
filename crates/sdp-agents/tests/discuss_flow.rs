@@ -93,6 +93,11 @@ async fn answers_during_live_score_are_queued() {
     h.submit(vec![ans("r1-q1", "Both")]).unwrap();
     h.until_runs_end(2).await;
     assert_eq!(score_runs(&h), 2);
+    let waited = notes(&h).iter().filter(|n| n.starts_with("Waiting for")).count();
+    assert_eq!(waited, 1, "the second score waits for the first");
+    let ended = h.thread().iter().position(|e| matches!(e, ThreadEntry::RunEnded { .. })).unwrap();
+    let second = h.thread().iter().rposition(|e| matches!(e, ThreadEntry::RunStarted { .. })).unwrap();
+    assert!(ended < second, "1 score at a time");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -449,19 +454,50 @@ async fn repeated_question_id_is_not_researched_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answered_web_question_is_not_researched() {
     // The research run fails, so no web answer file exists. Only the answer stops a second run.
-    let mut h = Harness::new(&["low-v2.jsonl", "error.jsonl", "low-v2.jsonl"], &[]);
+    let seq = ["low-v2.jsonl", "error.jsonl", "low-v2.jsonl", "low.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
     h.send("plan").unwrap();
     h.until_runs_end(2).await;
+    h.send("more detail").unwrap();
     h.submit(vec![ans("r1-q2", "Adyen")]).unwrap();
-    h.until_runs_end(1).await;
+    h.until_runs_end(2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(question_research_runs(&h), 1);
     assert!(answer_files(&h).is_empty());
 }
 
-/// The value after each `--model` flag, in call order.
+/// The question ids of a saved score round.
+fn round_ids(h: &Harness, round: u32) -> Vec<String> {
+    let path = h.stage_dir().join(format!("artifacts/reviews/round-{round}.json"));
+    let review: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    review["questions"].as_array().unwrap().iter().map(|q| q["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// The critic asks again what the person answered. Under the old id the card would stay hidden.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_question_that_comes_back_gets_a_new_id() {
+    let seq = ["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl", "low-v2.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    let first = round_ids(&h, 1);
+    // The answer comes while round 2 runs: that round did not know it, so its question is answered.
+    h.send("more detail").unwrap();
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| h.stage_dir().join("artifacts/reviews/round-3.json").exists()).await;
+    assert_eq!(round_ids(&h, 2), first);
+    // Round 3 started after the answer.
+    let third = round_ids(&h, 3);
+    assert_eq!((third[0].as_str(), &third[1..]), ("r3-q1", &first[1..]));
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    let shown = view.review.unwrap().questions.into_iter().filter(|q| !view.answered.contains(&q.id)).count();
+    assert_eq!(shown, first.len(), "every question of the round has a card");
+}
+
+/// The value of each `--model` flag, in call order.
 fn models(h: &Harness) -> Vec<String> {
-    let model = |c: Vec<String>| c.iter().position(|a| a == "--model").map(|i| c[i + 1].clone());
+    let model = |c: Vec<String>| c.iter().find_map(|a| a.strip_prefix("--model=")).map(str::to_string);
     h.calls().into_iter().filter_map(model).collect()
 }
 
@@ -628,6 +664,67 @@ async fn rejected_limit_holds_runs_until_reset() {
     assert!(starts[1].0 >= reset, "{:?} before {reset:?}", starts[1].0);
     assert_eq!((starts[1].1.as_str(), starts[2].1.as_str()), ("product-manager", "research-synthesist"));
     assert_ne!(h.engine.limit().map(|l| l.status), Some(LimitState::Rejected), "the limit is over");
+}
+
+/// The app closes while a run waits for the limit: the chat says that it did not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_waits_at_quit_leaves_a_note() {
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &["FAKE_RESET_IN=600"]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    h.send("@product-manager again").unwrap();
+    let engine = h.engine.clone();
+    tokio::task::spawn_blocking(move || engine.cancel_all()).await.unwrap();
+    let last = notes(&h).pop().unwrap();
+    assert_eq!(
+        last,
+        "The app closed before the usage limit reset. The run of product-manager did not start. Send the message again."
+    );
+}
+
+/// A score retry that never runs leaves no valid reply for the round: the old gate must not stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_score_retry_that_waits_at_quit_fails_the_round() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_RESET_IN=600"]);
+    h.pass_gate().await;
+    let line =
+        |name: &str, i: usize| std::fs::read_to_string(fixture(name)).unwrap().lines().nth(i).unwrap().to_string();
+    let text = [line("bad.jsonl", 0), line("limit-rejected.jsonl", 1), line("bad.jsonl", 1)].join("\n");
+    std::fs::write(h.dir.path().join("seq/90-made.jsonl"), text).unwrap();
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held == 1).await;
+    assert_eq!(h.state().status, StageStatus::GatePassed);
+    let engine = h.engine.clone();
+    tokio::task::spawn_blocking(move || engine.cancel_all()).await.unwrap();
+    assert!(h.state().score_failed);
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_wait_for_the_limit_can_be_cancelled() {
+    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl"], &["FAKE_RESET_IN=8"]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let reset = h.engine.limit().unwrap().resets_at.unwrap();
+    h.send("@product-manager one").unwrap();
+    h.send("@product-manager two").unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 1, "the second waits for the first");
+    h.engine.cancel_held(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 0);
+    let said = notes(&h);
+    assert!(said.contains(&"Cancelled: the waiting run of product-manager does not start.".to_string()), "{said:?}");
+    assert!(said.contains(&"Cancelled: the waiting message to product-manager is not sent.".to_string()), "{said:?}");
+    // The next start of the app has nothing to add.
+    let _after_restart = h.restart();
+    assert_eq!(notes(&h).len(), said.len());
+    // A new message can wait again, and only that one goes.
+    h.send("@product-manager three").unwrap();
+    h.until_runs_end(1).await;
+    assert!(chrono::Utc::now() >= reset);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(started(&h.thread()).len(), 2);
+    assert!(messages(&h).last().unwrap().starts_with("three"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -916,6 +1013,54 @@ async fn lock_records_hashes_and_commits() {
     assert!(matches!(h.send("one more thing"), Err(EngineError::NotAllowed(_))));
 }
 
+/// The game layer reads only events, so the lock says what the badges need.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_hold_what_the_game_layer_needs() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let review = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().review.unwrap();
+    let id = review.questions[0].id.clone();
+    let answers = h.stage_dir().join("artifacts/answers");
+    std::fs::create_dir_all(&answers).unwrap();
+    let web = serde_json::json!({ "answer": "Stripe", "options": [], "sources": [{ "title": "Stripe", "url": "https://stripe.com" }] });
+    std::fs::write(answers.join(format!("{id}.json")), web.to_string()).unwrap();
+    // The critic dropped this question, so nobody can check its answer any more.
+    std::fs::write(answers.join("r0-q9.json"), web.to_string()).unwrap();
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+
+    let open = review.questions.len();
+    let expected =
+        serde_json::json!({ "version": 1, "score": review.total(), "open_questions": open, "web_answers": [id] });
+    assert_eq!(event_data(&h, "stage_locked"), [expected]);
+    assert_eq!(event_data(&h, "gate_passed"), [serde_json::json!({ "score": review.total(), "version": 1 })]);
+    let research = |d: &&serde_json::Value| d["purpose"]["research"].is_object();
+    assert_eq!(event_data(&h, "run_done").iter().filter(research).count(), 2);
+
+    let progress = h.engine.progress().unwrap();
+    let xp = u32::from(review.total()) + 2 * 25 + 50 + 100;
+    assert_eq!((progress.projects, progress.streak), (vec![(SLUG.to_string(), xp)], 1));
+    assert!(progress.badges.iter().any(|b| b.id == "first-lock" && b.earned.is_some()));
+}
+
+/// The person can also write another answer on a web card: that is a check too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_a_web_question_counts_as_checked() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| answer_files(&h) == ["r1-q2.json"]).await;
+    eventually(|| h.engine.live_runs(SLUG, StageKind::Discuss) == 0).await;
+    let answer = |id: &str| sdp_core::Answer {
+        question_id: id.into(),
+        criterion: "goal".into(),
+        question: "Which?".into(),
+        text: "Another one".into(),
+        from_web: false,
+    };
+    h.engine.submit_answers(SLUG, StageKind::Discuss, vec![answer("r1-q1"), answer("r1-q2")]).unwrap();
+    assert_eq!(event_data(&h, "web_answer_checked"), [serde_json::json!({ "question_id": "r1-q2" })]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lock_refused_before_gate() {
     let h = Harness::new(&[], &[]);
@@ -934,6 +1079,9 @@ async fn pass_copies_artifacts_and_starts_next() {
     let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
     h.pass_gate().await;
+    // A web answer that nobody checked must not look like a fact in the next stage.
+    std::fs::create_dir_all(h.stage_dir().join("artifacts/answers")).unwrap();
+    std::fs::write(h.stage_dir().join("artifacts/answers/r1-q2.json"), "{}").unwrap();
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
     assert_eq!(h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap(), StageKind::FeatureLock);
     let next = h.root().join("projects").join(SLUG).join("stages").join(StageKind::FeatureLock.dir_name());
@@ -941,9 +1089,10 @@ async fn pass_copies_artifacts_and_starts_next() {
         toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
     assert_eq!(state.status, StageStatus::Active);
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
+    assert!(!next.join("inputs/from-01-discuss/answers").exists());
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
-    assert!(thread.contains("Inputs from Discuss copied: 5 files."), "{thread}");
+    assert!(thread.contains("Inputs from Discuss copied: 6 files."), "{thread}");
     assert_eq!(git(&h.root(), &["log", "-1", "--format=%s"]), "Pass 01-discuss → 02-feature-lock (acme-crm)");
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
 }
@@ -1077,4 +1226,225 @@ async fn research_starts_again_for_what_has_no_result() {
     h.until_runs_end(1).await;
     let err = h.engine.research_again(SLUG, StageKind::Discuss, Some("nope")).unwrap_err();
     assert!(err.to_string().contains(feature), "it names the features: {err}");
+}
+
+/// Below the score bar the plan can still change a lot: only the questions go to the web.
+#[tokio::test(flavor = "multi_thread")]
+async fn research_of_every_feature_waits_for_the_score_bar() {
+    let mut h = Harness::new(&["low.jsonl", "research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score.is_some()).await;
+    let err = h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap_err();
+    assert!(err.to_string().contains("starts at score 80"), "{err}");
+    assert_eq!(started(&h.thread()).len(), 1);
+    // The person can still ask for 1 feature.
+    h.engine.research_again(SLUG, StageKind::Discuss, Some("login")).unwrap();
+    h.until_runs_end(1).await;
+}
+
+/// A file from an earlier feature list is no research of this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_counts_research_of_the_listed_features() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "error.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(3).await;
+    std::fs::write(h.stage_dir().join("artifacts/research/old-feature.md"), "Old.").unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().researched, 1);
+}
+
+/// The text of every note of the app in Main.
+fn notes(h: &Harness) -> Vec<String> {
+    let text = |e| match e {
+        ThreadEntry::System { text, .. } => Some(text),
+        _ => None,
+    };
+    h.thread().into_iter().filter_map(text).collect()
+}
+
+/// After this no run of the project can start.
+fn break_project(h: &Harness) {
+    std::fs::write(h.root().join("projects").join(SLUG).join("project.toml"), "not toml").unwrap();
+}
+
+/// Adds a fixture that the test writes itself. The runs take the fixtures in the order of `n`.
+fn add_fixture(h: &Harness, n: usize, lines: &[serde_json::Value]) {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(h.dir.path().join("seq").join(format!("{n:02}-made.jsonl")), text).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_score_retry_that_cannot_start_fails_the_round() {
+    let seq = ["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    break_project(&h);
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_score_retry_fails_the_round() {
+    let seq = ["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl", "low.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.3"]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.live_run_ids().len() == 1).await;
+    h.engine.cancel_run(h.engine.live_run_ids().iter().next().unwrap());
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+/// The researcher is missing, so no research can start. The score still counts, and each feature is
+/// tried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_research_that_cannot_start_does_not_stop_the_rest() {
+    let h = Harness::new(&["schema-v2.jsonl"], &[]);
+    std::fs::remove_file(h.dir.path().join("agents/product-trend-researcher.md")).unwrap();
+    let engine = h.restart();
+    let msg = PersonMessage { text: "the plan".into(), ..Default::default() };
+    engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+    eventually(|| h.state().score == Some(86)).await;
+    let failed = || notes(&h).iter().filter(|n| n.contains("could not start")).count();
+    eventually(|| failed() == 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_that_cannot_start_is_marked_not_sent() {
+    let mut h = Harness::new(&["low.jsonl"], &["FAKE_DELAY=0.3"]);
+    for text in ["first", "second", "third"] {
+        h.send(text).unwrap();
+    }
+    break_project(&h);
+    h.until_runs_end(1).await;
+    let not_sent = || notes(&h).iter().filter(|n| n.starts_with("Not sent to")).count();
+    eventually(|| not_sent() == 2).await;
+    assert!(!notes(&h).iter().any(|n| n.contains("the app closed")), "{:?}", notes(&h));
+}
+
+/// A question that loses a word is another question, so it stays for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_whole_question_goes_to_the_web() {
+    let mut h = Harness::new(&["research.jsonl", "question-research.jsonl"], &[]);
+    let web = |id: &str, text: &str| {
+        let mut q = question(id, text);
+        q["web"] = true.into();
+        q
+    };
+    let questions = vec![
+        web("r1-q1", "Is Node.js allowed?"),
+        web("r1-q2", "Do we host on AWS/Azure?"),
+        web("r1-q3", "Is https://evil.test/x safe?"),
+    ];
+    store_review(&h, "questions", questions.into());
+    h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap();
+    h.until_runs_end(2).await;
+    let asked: Vec<_> = messages(&h).into_iter().filter(|m| m.trim_start().starts_with("Question:")).collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].trim(), "Question: Do we host on AWS Azure?");
+}
+
+/// The thread and the events are pushed to the team: no folder of this computer may be in them.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_folder_of_this_computer_reaches_the_team() {
+    let mut h = Harness::new(&[], &[]);
+    // The CLI can report the real path of a temporary folder (/private/var for /var on a Mac).
+    let (plain, real) = (h.root(), h.root().canonicalize().unwrap());
+    let input = serde_json::json!({ "file_path": plain.join("projects/a.md"), "more": [real.join("b.md")] });
+    let tool = serde_json::json!({ "type": "tool_use", "id": "t1", "name": "Read", "input": input });
+    add_fixture(
+        &h,
+        0,
+        &[
+            serde_json::json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m", "tools": [] }),
+            serde_json::json!({ "type": "assistant", "message": { "content": [tool] }, "session_id": "s1" }),
+            serde_json::json!({
+                "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "s1",
+                "result": format!("Cannot read {}", real.join("c.md").display()),
+            }),
+        ],
+    );
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(
+        event_data(&h, "tool_use"),
+        [serde_json::json!({ "name": "Read", "input": { "file_path": "./projects/a.md", "more": ["./b.md"] } })]
+    );
+    let error = h.thread().into_iter().find_map(|e| match e {
+        ThreadEntry::RunEnded { text, .. } => Some(text),
+        _ => None,
+    });
+    assert!(error.as_ref().is_some_and(|t| t.contains("Cannot read ./c.md")), "{error:?}");
+}
+
+/// project.toml comes from the shared studio repo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_in_project_toml_cannot_add_a_flag() {
+    let mut h = Harness::new(&["low.jsonl", "low.jsonl"], &[]);
+    let path = h.root().join("projects").join(SLUG).join("project.toml");
+    for bad in ["opus --dangerously-skip-permissions", "-x"] {
+        let mut project: ProjectConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for agent in project.agents.get_mut(StageKind::Discuss.dir_name()).unwrap() {
+            agent.model = Some(bad.to_string());
+        }
+        std::fs::write(&path, toml::to_string(&project).unwrap()).unwrap();
+        h.send("the plan").unwrap();
+        h.until_runs_end(1).await;
+    }
+    assert_eq!(models(&h), ["opus", "opus"], "a value that is no model name counts as Auto");
+    let args: Vec<String> = h.calls().into_iter().flatten().collect();
+    assert!(!args.iter().any(|a| a.contains("dangerously") || a == "-x"), "{args:?}");
+}
+
+/// The critic can use an id again for another question. The old web answer is not an answer to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_answer_belongs_to_the_text_of_its_question() {
+    // The second time also the 2 features are researched: 4 research runs.
+    let mut seq = vec!["low-v2.jsonl"];
+    seq.extend(["question-research.jsonl"; 4]);
+    let mut h = Harness::new(&seq, &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    let answers = |h: &Harness| h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().web_answers;
+    eventually(|| answers(&h).contains_key("r1-q2")).await;
+
+    // Another question with the same id.
+    let review = h.stage_dir().join("artifacts/plan-review.json");
+    let changed = std::fs::read_to_string(&review).unwrap().replace("Which payment provider fits", "Which bank fits");
+    std::fs::write(&review, changed).unwrap();
+    assert!(answers(&h).is_empty());
+    assert!(h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q2").is_err());
+
+    // The app researches it again. An old file has no question text and still counts.
+    h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap();
+    eventually(|| answers(&h).contains_key("r1-q2")).await;
+    let file = h.stage_dir().join("artifacts/answers/r1-q2.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("question").is_some());
+    std::fs::write(&file, old.to_string()).unwrap();
+    assert!(answers(&h).contains_key("r1-q2"));
+}
+
+/// The thread draws the score card from `structured`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_came_as_text_is_stored_as_a_review() {
+    let mut h = Harness::new(&[], &[]);
+    let low = std::fs::read_to_string(fixture("low.jsonl")).unwrap();
+    let mut lines: Vec<serde_json::Value> = low.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let review = lines[1].as_object_mut().unwrap().remove("structured_output").unwrap();
+    lines[1]["result"] = format!("```json\n{review}\n```").into();
+    add_fixture(&h, 0, &lines);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score == Some(60)).await;
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    let card = view.thread.iter().find_map(|i| match i {
+        ThreadItem::Run(r) => r.review(),
+        _ => None,
+    });
+    assert_eq!(card.expect("a score card").total(), 60);
 }

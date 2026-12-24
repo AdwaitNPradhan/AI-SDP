@@ -2,11 +2,11 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::StageKind;
+use crate::{StageKind, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +31,8 @@ pub enum EventKind {
     AnswersSubmitted,
     /// The person accepted or edited a web answer. Data: `{ "question_id": id }`.
     WebAnswerChecked,
+    /// The feature list was saved, by an agent run or by the person. Data: `{ "version": n }`.
+    FeatureListSaved,
 }
 
 /// One line of an event file. The visualizer and productivity numbers read only these.
@@ -42,22 +44,6 @@ pub struct Event {
     pub run_id: Option<String>,
     pub kind: EventKind,
     pub data: Value,
-}
-
-/// Every event of a project, file by file. A line that cannot be read is left out. Symlinks are not followed:
-/// the studio repo comes from git.
-pub fn read_events(project_dir: &Path) -> Vec<Event> {
-    let dir = project_dir.join("events");
-    if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        return vec![];
-    }
-    let Ok(files) = fs::read_dir(dir) else { return vec![] };
-    files
-        .flatten()
-        .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|f| fs::read_to_string(f.path()).ok())
-        .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<_>>())
-        .collect()
 }
 
 /// Appends events to `<project>/events/`: one file per run and one per app session,
@@ -92,6 +78,34 @@ impl EventLog {
         line.push('\n');
         fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())
     }
+}
+
+/// The files of the studio repo come from other computers. A time at the end of the calendar panics
+/// when it is shown in the local time zone.
+pub(crate) fn plausible(ts: DateTime<Utc>) -> bool {
+    (2000..2200).contains(&ts.year())
+}
+
+/// Every event of a project, in the order of time. A line that cannot be read is skipped: a sync or
+/// a later version of the app wrote it. So is an impossible time. A symlink is never read.
+pub fn read_events(project_dir: &Path) -> Result<Vec<Event>, StoreError> {
+    let dir = project_dir.join("events");
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => {}
+        _ => return Ok(vec![]),
+    }
+    let mut events: Vec<Event> = vec![];
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+            let bytes = fs::read(&path)?;
+            events.extend(bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()));
+        }
+    }
+    events.retain(|e| plausible(e.ts));
+    events.sort_by_key(|e| e.ts);
+    Ok(events)
 }
 
 #[cfg(test)]
@@ -133,6 +147,43 @@ mod tests {
     fn kinds_serialize_snake_case() {
         assert_eq!(serde_json::to_value(EventKind::WaitingOnPerson).unwrap(), "waiting_on_person");
         assert_eq!(serde_json::to_value(EventKind::GatePassed).unwrap(), "gate_passed");
+    }
+
+    #[test]
+    fn read_events_sorts_and_skips_bad_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_events(dir.path()).unwrap(), vec![], "a new project has no folder yet");
+        let (mut a, b) = (ev(Some("r1"), EventKind::RunStarted), ev(None, EventKind::StageLocked));
+        a.ts = b.ts + chrono::Duration::seconds(5);
+        let log = EventLog::new(dir.path(), "s1");
+        log.append(&a).unwrap();
+        log.append(&b).unwrap();
+        let events = dir.path().join("events");
+        fs::write(events.join("half.jsonl"), b"{\"ts\": \"20\n\xff\xfe\n{\"kind\": \"from_a_later_version\"}\n")
+            .unwrap();
+        fs::write(events.join("notes.txt"), serde_json::to_string(&a).unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(events.join("r1.jsonl"), events.join("link.jsonl")).unwrap();
+        assert_eq!(read_events(dir.path()).unwrap(), vec![b, a]);
+    }
+
+    /// The time zone of the person moves a time by some hours. At the ends of the calendar that
+    /// panics, and the app would then stop at each start.
+    #[test]
+    fn events_from_an_impossible_time_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::new(dir.path(), "s1");
+        let real = ev(None, EventKind::StageLocked);
+        log.append(&real).unwrap();
+        for ts in [DateTime::<Utc>::MAX_UTC, DateTime::<Utc>::MIN_UTC] {
+            log.append(&Event { ts, ..real.clone() }).unwrap();
+        }
+        let events = read_events(dir.path()).unwrap();
+        for hours in [14, -12] {
+            let now = Utc::now().with_timezone(&chrono::FixedOffset::east_opt(hours * 3600).unwrap());
+            assert_eq!(crate::game::progress(vec![("p".into(), events.clone())], now).streak, 1);
+        }
+        assert_eq!(events, [real]);
     }
 
     #[cfg(unix)]

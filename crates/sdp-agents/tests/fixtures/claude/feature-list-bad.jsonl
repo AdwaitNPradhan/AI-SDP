@@ -1,0 +1,2 @@
+{"type": "system", "subtype": "init", "session_id": "s-flb", "model": "claude-opus", "tools": ["Read", "Glob", "Grep"]}
+{"type": "result", "subtype": "success", "is_error": false, "result": "", "session_id": "s-flb", "total_cost_usd": 0.07, "usage": {"input_tokens": 1200, "output_tokens": 600, "cache_read_input_tokens": 0}, "structured_output": {"notes": "No list.", "features": []}}

@@ -106,9 +106,9 @@ impl ThreadEntry {
     pub fn ts(&self) -> DateTime<Utc> {
         match self {
             ThreadEntry::Person { ts, .. }
+            | ThreadEntry::System { ts, .. }
             | ThreadEntry::RunStarted { ts, .. }
-            | ThreadEntry::RunEnded { ts, .. }
-            | ThreadEntry::System { ts, .. } => *ts,
+            | ThreadEntry::RunEnded { ts, .. } => *ts,
         }
     }
 

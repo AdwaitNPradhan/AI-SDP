@@ -302,6 +302,20 @@ mod tests {
         assert_eq!(problems, ["purpose_levels.chat"]);
     }
 
+    #[gpui_kit::test]
+    fn seen_badges_are_optional(cx: &mut TestAppContext) {
+        let (_d, path) = file(Some("studio_repo = \"/s\"\nmax_parallel = 4\n\n[purpose_levels]\nchat = \"deep\"\n"));
+        open(&path, cx);
+        assert!(read(&path).0.seen_badges.is_empty());
+        change(cx, |s| _ = s.seen_badges.insert("first-lock".into())).unwrap();
+        let (s, problems) = read(&path);
+        assert!(s.seen_badges.contains("first-lock") && problems.is_empty());
+        assert_eq!(s.purpose_levels["chat"], Level::Deep);
+        let (_d, path) = file(Some("studio_repo = \"/s\"\nmax_parallel = 2\nseen_badges = 3\n"));
+        let (s, problems) = read(&path);
+        assert_eq!((s.seen_badges.len(), s.max_parallel, problems), (0, 2, vec!["seen_badges".to_string()]));
+    }
+
     #[test]
     fn text_that_is_not_toml_is_not_a_first_run() {
         let (_d, path) = file(Some("studio_repo = = 3"));

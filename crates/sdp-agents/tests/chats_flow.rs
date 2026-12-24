@@ -338,7 +338,7 @@ async fn brief_chat_starts_separate_with_brief() {
         assert!(message.contains(part), "{part} in {message}");
     }
     let call = h.calls().pop().unwrap();
-    assert!(call.contains(&"haiku".to_string()) && !call.iter().any(|a| a.contains("Web")));
+    assert!(call.contains(&"--model=haiku".to_string()) && !call.iter().any(|a| a.contains("Web")));
     assert_eq!(h.engine.runs(SLUG).unwrap().last().unwrap().chat, Some(c.id.clone()));
     // It is no message: nobody has said anything in the new chat, and no agent knows it yet.
     assert!(h.meta(&c.id).sessions.is_empty());
@@ -571,6 +571,39 @@ async fn two_fast_messages_in_a_fork_are_1_conversation() {
     h.until_runs_end(2).await;
     let forks = h.calls().iter().filter(|c| c.contains(&"--fork-session".to_string())).count();
     assert_eq!((forks, last_session(&h)), (1, ("resume", FORKED.into(), false)));
+}
+
+/// The first chat goes on while the fork has no run yet. A copy in the middle of a reply is broken.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_run_of_a_fork_waits_for_the_first_chat() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "fork.jsonl"], &["FAKE_DELAY=0.2"]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let c = fork(&h, None, 1, None).unwrap();
+    h.send("@product-manager two").unwrap();
+    h.send_in(&c, "@product-manager three").unwrap();
+    assert_eq!(h.engine.live_run_ids().len(), 1, "the fork waits");
+    assert!(notes(&h.lines(&c)).last().unwrap().starts_with("Waiting for product-manager"));
+    h.until_runs_end(2).await;
+    assert!(last_session(&h).2, "the fork ran last");
+    assert_eq!(replies(&h.lines(&c)), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_in_a_fork_waits_for_the_first_chat() {
+    let mut h = Harness::new(&["text.jsonl", "error.jsonl", "text.jsonl"], &["FAKE_DELAY=0.2"]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let c = fork(&h, None, 1, None).unwrap();
+    h.send_in(&c, "@product-manager two").unwrap();
+    h.until_runs_end(1).await;
+    let failed = h.lines(&c).into_iter().rev().find_map(|e| match e {
+        ThreadEntry::RunEnded { run_id, .. } => Some(run_id),
+        _ => None,
+    });
+    h.send("@product-manager three").unwrap();
+    assert!(h.engine.retry_run(SLUG, StageKind::Discuss, &failed.unwrap()).is_err());
+    assert_eq!(h.engine.live_run_ids().len(), 1);
 }
 
 /// A fork takes the conversations of every agent of the chat, so it waits for each of them.

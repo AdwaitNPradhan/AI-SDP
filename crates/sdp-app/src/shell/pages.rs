@@ -13,6 +13,7 @@ pub enum Page {
     Stage,
     Agents,
     Settings(SettingsSection),
+    Achievements,
     ProjectSettings(String),
 }
 
@@ -62,6 +63,7 @@ pub fn page_title(page: &Page) -> &'static str {
         Page::Stage => "Stage",
         Page::Agents => "Agents",
         Page::Settings(_) => "Settings",
+        Page::Achievements => "Achievements",
         Page::ProjectSettings(_) => "Project settings",
     }
 }
@@ -73,6 +75,7 @@ impl Workspace {
         self.new_project = None;
         self.summary = None;
         self.picked = None;
+        self.viewer = None;
         self.confirm = None;
         self.sheet_open = false;
         self.checks = None;
@@ -105,6 +108,7 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
         Page::Agents => placeholder("Your agents come here."),
         Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
         Page::Settings(_) => placeholder("The settings come here."),
+        Page::Achievements => crate::views::achievements::render_achievements(ws, t, cx),
         Page::ProjectSettings(_) => placeholder("The settings of this project come here."),
     }
 }
@@ -177,6 +181,25 @@ mod tests {
             ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
             assert_eq!(page(&ws, cx), Page::Stage);
         }
+    }
+
+    #[gpui_kit::test]
+    fn achievements_is_a_page(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.title().as_deref(), Some("Achievements")));
+        cx.simulate_keystrokes("cmd-3");
+        assert_eq!(page(&ws, cx), Page::Agents);
+        // The form covers the page, and Esc must not close what the person cannot see.
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.simulate_keystrokes("cmd-n");
+        ws.read_with(cx, |ws, _| assert!(!ws.achievements_open() && ws.page == Page::Achievements));
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        assert_eq!(page(&ws, cx), Page::Achievements);
+        ws.read_with(cx, |ws, _| assert!(ws.new_project.is_none()));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(page(&ws, cx), Page::Agents, "it closes to the page before it");
     }
 
     #[gpui_kit::test]

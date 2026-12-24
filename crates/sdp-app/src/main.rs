@@ -149,6 +149,7 @@ impl AppRoot {
                 // Look checks show a stage; SDP_SEED_PAGE picks another page at the end.
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_stage);
+                ws.update(cx, |ws, cx| ws.watch_badges(cx));
                 // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
                 #[cfg(feature = "dev-seed")]
                 if std::env::var_os("SDP_SEED_PANEL").is_some() {
@@ -161,6 +162,8 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_chat);
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_features);
                 // Look checks: SDP_SEED_TYPE=@pro puts this text in the box as if the person typed it.
                 #[cfg(feature = "dev-seed")]
                 if let Ok(text) = std::env::var("SDP_SEED_TYPE") {

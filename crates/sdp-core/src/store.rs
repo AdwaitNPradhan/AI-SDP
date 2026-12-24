@@ -178,8 +178,9 @@ impl Studio {
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         let mut out = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
-            match serde_json::from_str(line) {
-                Ok(e) => out.push(e),
+            match serde_json::from_str::<ThreadEntry>(line) {
+                Ok(e) if crate::events::plausible(e.ts()) => out.push(e),
+                Ok(_) => {}
                 Err(_) if i + 1 == lines.len() => {}
                 Err(e) => return Err(StoreError::Json(format!("thread line {}: {e}", i + 1))),
             }
@@ -328,14 +329,19 @@ impl Studio {
         self.read_under(slug, stage, "inputs", rel)
     }
 
+    /// The size of a file under `inputs/` or `artifacts/`; None when it does not exist.
+    pub fn file_size(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<u64>, StoreError> {
+        found(fs::metadata(self.path_under(slug, stage, sub, rel)?).map(|m| m.len()))
+    }
+
     fn read_under(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let path = self.stage_dir(slug, stage).join(sub).join(safe_rel(rel)?);
+        found(fs::read(self.path_under(slug, stage, sub, rel)?))
+    }
+
+    fn path_under(&self, slug: &str, stage: StageKind, sub: &str, rel: &str) -> Result<PathBuf, StoreError> {
+        let path = self.stage_dir(slug, stage).join(safe_rel(sub)?).join(safe_rel(rel)?);
         self.checked(slug, &path)?;
-        match fs::read(path) {
-            Ok(b) => Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(path)
     }
 
     /// Files under `<stage>/<sub>/`, recursive, as `/`-joined paths relative to `sub`, sorted.
@@ -369,6 +375,14 @@ impl Studio {
             }
         }
         Ok(())
+    }
+}
+
+fn found<T>(result: std::io::Result<T>) -> Result<Option<T>, StoreError> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -700,6 +714,10 @@ mod tests {
             Some(&b"notes"[..])
         );
         assert_eq!(s.read_artifact("acme-crm", StageKind::Discuss, "nope.md").unwrap(), None);
+        let size = |rel| s.file_size("acme-crm", StageKind::Discuss, "artifacts", rel);
+        assert!(size("research/login.md").unwrap().is_some_and(|n| n > 0));
+        assert_eq!(size("nope.md").unwrap(), None);
+        assert!(size("../state.toml").is_err());
     }
 
     #[test]
@@ -728,6 +746,19 @@ mod tests {
         let e = ThreadEntry::run_started(Utc::now(), "r1", "a", RunPurpose::Research { feature: "Login".into() });
         s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
         assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), vec![e]);
+    }
+
+    /// Such a time panics when the app shows it in the local time zone.
+    #[test]
+    fn a_line_from_an_impossible_time_is_skipped() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let line = |ts| ThreadEntry::System { ts, text: "x".into() };
+        let now = Utc::now();
+        for ts in [now, chrono::DateTime::<Utc>::MAX_UTC, chrono::DateTime::<Utc>::MIN_UTC] {
+            s.append_thread("acme-crm", StageKind::Discuss, &line(ts)).unwrap();
+        }
+        assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), [line(now)]);
     }
 
     #[test]

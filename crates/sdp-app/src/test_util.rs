@@ -22,9 +22,21 @@ pub fn test_engine() -> TestEngine {
 
 /// The CLI takes its time: runs stay live until the test ends.
 pub fn slow_engine() -> TestEngine {
-    let te = engine_with("slow-claude");
-    let program = te.dir.path().join("slow-claude");
-    std::fs::write(&program, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    script_engine("exec sleep 20")
+}
+
+/// The usage limit is reached, and it resets in 2 days: only the first run starts.
+pub fn limit_engine() -> TestEngine {
+    let at = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp();
+    script_engine(&format!(
+        r#"echo '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":{at}}}}}'; exit 1"#
+    ))
+}
+
+fn script_engine(script: &str) -> TestEngine {
+    let te = engine_with("fake-cli");
+    let program = te.dir.path().join("fake-cli");
+    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     te
 }

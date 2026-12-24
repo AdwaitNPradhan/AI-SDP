@@ -53,11 +53,11 @@ impl Backend for ClaudeBackend {
             // Never --bare: it turns off OAuth, and so subscription login.
             .args(["--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#])
             .args(["--strict-mcp-config", "--disable-slash-commands"]);
+        // One token per flag, so a model name or an id can never be read as another flag.
         if let Some(model) = &spec.model {
-            cmd.args(["--model", model]);
+            cmd.arg(format!("--model={model}"));
         }
         cmd.args(limit_args(spec));
-        // One token per flag, so an id can never be read as another flag.
         cmd.arg(match &spec.session {
             SessionMode::New(id) => format!("--session-id={id}"),
             SessionMode::Resume(id) | SessionMode::Fork { from: id } => format!("--resume={id}"),
@@ -92,14 +92,14 @@ impl Backend for ClaudeBackend {
     }
 }
 
-/// The flags for the effort, the dollar limit and the model that takes over.
+/// The flags for the effort, the dollar limit and the model that takes over, 1 token each.
 pub fn limit_args(spec: &RunSpec) -> Vec<String> {
     let flags = [
         ("--effort", spec.effort.map(|e| e.as_flag().to_string())),
         ("--max-budget-usd", spec.max_usd.map(|usd| usd.to_string())),
         ("--fallback-model", spec.fallback_model.clone()),
     ];
-    flags.into_iter().filter_map(|(flag, value)| Some([flag.to_string(), value?])).flatten().collect()
+    flags.into_iter().filter_map(|(flag, value)| Some(format!("{flag}={}", value?))).collect()
 }
 
 /// Reads Claude Code `--output-format stream-json` lines.
@@ -438,7 +438,7 @@ mod tests {
         let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert_eq!(&a[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
         assert!(a.contains(&format!("--session-id={U1}")));
-        assert!(pair(&a, "--model", "opus"));
+        assert!(a.contains(&"--model=opus".to_string()));
         assert!(a.iter().any(|x| x == "--include-partial-messages"));
         assert!(!a.iter().any(|x| x == "--json-schema" || x.starts_with("--resume")));
         for banned in ["--dangerously-skip-permissions", "--bare", "--yolo", "Bash", "Write", "Edit", "WebFetch"] {
@@ -459,7 +459,7 @@ mod tests {
             fallback_model: Some("haiku".into()),
             ..plain
         };
-        let flags = ["--effort", "xhigh", "--max-budget-usd", "1.5", "--fallback-model", "haiku"];
+        let flags = ["--effort=xhigh", "--max-budget-usd=1.5", "--fallback-model=haiku"];
         assert_eq!(limit_args(&limited), flags);
         assert!(args(&limited).windows(flags.len()).any(|w| w == flags), "the CLI gets them");
     }

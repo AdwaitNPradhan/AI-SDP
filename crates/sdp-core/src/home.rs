@@ -22,6 +22,8 @@ impl NeedItem {
             StepAction::Rescore => "rescore",
             StepAction::RetryRun(_) => "retry_run",
             StepAction::StartHeld => "start_held",
+            StepAction::MakeFeatureList => "make_feature_list",
+            StepAction::FillFeatures => "fill_features",
             StepAction::Lock(_) => "lock",
             StepAction::Pass(_) => "pass",
             StepAction::OpenStage(_) => "open_stage",
@@ -79,6 +81,7 @@ pub fn activity_line(event: &Event) -> Option<String> {
             1 => "Sent 1 answer".to_string(),
             n => format!("Sent {n} answers"),
         },
+        EventKind::FeatureListSaved => format!("Saved the feature list (version {})", number("version")?),
         EventKind::GatePassed => "Gate passed".to_string(),
         EventKind::StageLocked => format!("Locked (version {})", number("version")?),
         EventKind::StageReopened => format!("Unlocked: {}", word("reason")?.lines().next()?),
@@ -140,6 +143,13 @@ mod tests {
     fn answers_submitted() {
         assert_eq!(line(EventKind::AnswersSubmitted, json!({ "count": 3 })).unwrap(), "Sent 3 answers");
         assert_eq!(line(EventKind::AnswersSubmitted, json!({ "count": 1 })).unwrap(), "Sent 1 answer");
+    }
+
+    #[test]
+    fn feature_list_saved() {
+        let data = json!({ "version": 3 });
+        assert_eq!(line(EventKind::FeatureListSaved, data).unwrap(), "Saved the feature list (version 3)");
+        assert_eq!(line(EventKind::FeatureListSaved, json!({})), None);
     }
 
     #[test]
@@ -212,6 +222,8 @@ mod tests {
             StepAction::Rescore,
             StepAction::RetryRun("r1".into()),
             StepAction::StartHeld,
+            StepAction::MakeFeatureList,
+            StepAction::FillFeatures,
             StepAction::Lock(StageKind::Discuss),
             StepAction::Pass(StageKind::Discuss),
             StepAction::OpenStage(StageKind::FeatureLock),
@@ -219,6 +231,7 @@ mod tests {
             assert_eq!(needs(&[("x", None, action.clone())]).len(), 1, "{action:?}");
         }
         assert!(needs(&[("Research is running", None, StepAction::None)]).is_empty());
+        assert!(needs(&[("Wait for the feature list", None, StepAction::None)]).is_empty());
     }
 
     #[test]
@@ -231,6 +244,8 @@ mod tests {
         assert_eq!((items[0].project.as_str(), items[0].project_name.as_str()), ("acme-crm", "Acme CRM"));
         assert_eq!(items[1].text, "Ready to lock");
         assert_ne!(items[0].id(), items[1].id());
+        let list = needs(&[("make", None, StepAction::MakeFeatureList), ("fill", None, StepAction::FillFeatures)]);
+        assert_ne!(list[0].id(), list[1].id());
         let other_count = needs(&[("Answer 2 questions", None, StepAction::AnswerQuestions)]);
         assert_eq!(other_count[0].id(), items[0].id(), "a changed count is not a new item");
     }

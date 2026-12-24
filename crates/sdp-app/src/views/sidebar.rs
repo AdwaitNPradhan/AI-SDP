@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::{Memory, StageKind};
 
+use super::achievements::render_xp;
 use super::parts::stage_dots;
 use super::workspace::Workspace;
 use crate::shell::pages::{Page, SettingsSection, page_title};
@@ -113,6 +114,7 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
             t,
             cx,
         )))
+        .children(render_xp(ws, t, cx))
 }
 
 /// The things that need the person: the rows of "Needs you" on Home.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Days, Local, NaiveDate};
-use sdp_core::{Level, ModelChoice, RunPurpose, StageKind, ThreadEntry, is_gate_run};
+use sdp_core::{Level, ModelChoice, RunPurpose, StageKind, StageStatus, ThreadEntry, is_gate_run};
 
 use super::{Engine, EngineError, EngineUpdate, discuss, lock};
 use crate::{CommitOutcome, GitError, PushProblem, claude_model, push_checked, remote};
@@ -169,6 +169,12 @@ impl Engine {
     pub fn start_held(self: &Arc<Self>, project: &str) -> Result<(), EngineError> {
         let _io = lock(&self.io);
         for (stage, purpose) in self.paused(project) {
+            // A sync can lock the stage: its files are fixed.
+            if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
+                self.forget_paused(project, stage);
+                let text = format!("{} is locked. Reopen it to start runs.", stage.label());
+                return Err(EngineError::NotAllowed(text));
+            }
             match discuss::retry_research(self, project, stage, purpose.clone()) {
                 // For example, the person answered the question in the meantime.
                 Err(EngineError::NotAllowed(_)) => _ = self.pause_research(project, stage, &purpose, false),

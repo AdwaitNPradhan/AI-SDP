@@ -9,10 +9,10 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_agents::Engine;
+use sdp_agents::{Engine, EngineError};
 use sdp_core::{Answer, Question, RUBRIC, StageKind, WebAnswer, safe_link};
 
-use super::parts::chip;
+use super::parts::{chip, with_label};
 use crate::theme::{MONO, Tokens};
 
 /// What the person did with one card.
@@ -58,6 +58,15 @@ fn from_web(web: Option<&WebAnswer>, s: &CardState) -> bool {
     s.other.trim().is_empty() && (picked_web_option || (s.choice.is_none() && s.web_checked))
 }
 
+/// The badge of a web card. "Checked" means that the web answer itself is what goes out.
+fn web_badge(web: Option<&WebAnswer>, s: &CardState) -> &'static str {
+    match (from_web(web, s), s.choice.is_some() || !s.other.trim().is_empty()) {
+        (true, _) => "From web, checked",
+        (false, true) => "From web, not used",
+        (false, false) => "From web, check",
+    }
+}
+
 /// The points that the open questions are worth, about.
 pub fn total_gain(qs: &[Question], answered: &BTreeSet<String>) -> u32 {
     qs.iter().filter(|q| !answered.contains(&q.id)).map(|q| u32::from(q.gain)).sum()
@@ -65,9 +74,20 @@ pub fn total_gain(qs: &[Question], answered: &BTreeSet<String>) -> u32 {
 
 pub enum QuestionCardsEvent {
     Notice(String),
+    /// The answers are saved, and the critic has them.
+    Sent,
     /// The height of the block changed: the thread must measure its row again.
     Resized,
 }
+
+/// The cards of a stage that is not on screen, with what the person already did there.
+type Kept = (
+    Vec<Question>,
+    BTreeMap<String, WebAnswer>,
+    BTreeMap<String, CardState>,
+    HashMap<String, (Entity<InputState>, Subscription)>,
+    HashSet<String>,
+);
 
 pub struct QuestionCards {
     engine: Arc<Engine>,
@@ -82,6 +102,7 @@ pub struct QuestionCards {
     marked: HashSet<String>,
     /// False when the stage takes no messages (locked).
     enabled: bool,
+    kept: HashMap<(String, StageKind), Kept>,
 }
 
 impl EventEmitter<QuestionCardsEvent> for QuestionCards {}
@@ -97,6 +118,7 @@ impl QuestionCards {
             inputs: HashMap::new(),
             marked: HashSet::new(),
             enabled: true,
+            kept: HashMap::new(),
         }
     }
 
@@ -109,10 +131,19 @@ impl QuestionCards {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.place != place {
-            self.states.clear();
-            self.inputs.clear();
-            self.marked.clear();
+        let moved = self.place != place;
+        if moved {
+            let next = place.as_ref().and_then(|p| self.kept.remove(p)).unwrap_or_default();
+            let left = (
+                std::mem::replace(&mut self.questions, next.0),
+                std::mem::replace(&mut self.web, next.1),
+                std::mem::replace(&mut self.states, next.2),
+                std::mem::replace(&mut self.inputs, next.3),
+                std::mem::replace(&mut self.marked, next.4),
+            );
+            if let Some(p) = self.place.take() {
+                self.kept.insert(p, left);
+            }
         }
         let ids: BTreeSet<&str> = questions.iter().map(|q| q.id.as_str()).collect();
         self.states.retain(|id, _| ids.contains(id.as_str()));
@@ -128,7 +159,7 @@ impl QuestionCards {
                 self.marked.remove(&q.id);
             }
         }
-        if (&self.place, &self.questions, &self.web, self.enabled) == (&place, &questions, &web, enabled) {
+        if !moved && (&self.questions, &self.web, self.enabled) == (&questions, &web, enabled) {
             return;
         }
         (self.place, self.questions, self.web, self.enabled) = (place, questions, web, enabled);
@@ -176,8 +207,10 @@ impl QuestionCards {
     pub fn choose(&mut self, id: &str, i: usize, cx: &mut Context<Self>) {
         let s = self.states.entry(id.to_string()).or_default();
         s.choice = if s.choice == Some(i) { None } else { Some(i) };
-        s.skipped = false;
-        if s.choice.is_some() && self.web.get(id).is_some_and(|w| !w.options.is_empty()) {
+        (s.skipped, s.web_checked) = (false, false);
+        // Typed text wins over a pick, so it goes away: what is marked is what is sent.
+        self.inputs.remove(id);
+        if self.states[id].choice.is_some() && self.web.get(id).is_some_and(|w| !w.options.is_empty()) {
             self.mark_checked(id);
         }
         cx.notify();
@@ -187,9 +220,9 @@ impl QuestionCards {
     pub fn accept_web(&mut self, id: &str, cx: &mut Context<Self>) {
         let s = self.states.entry(id.to_string()).or_default();
         s.web_checked = !s.web_checked;
-        s.choice = None;
-        s.skipped = false;
-        if s.web_checked {
+        (s.choice, s.skipped) = (None, false);
+        self.inputs.remove(id);
+        if self.states[id].web_checked {
             self.mark_checked(id);
         }
         cx.notify();
@@ -240,20 +273,36 @@ impl QuestionCards {
         }
         let sent: BTreeSet<String> = answers.iter().map(|a| a.question_id.clone()).collect();
         match self.engine.submit_answers(&slug, stage, answers) {
-            Ok(()) => {
-                self.questions.retain(|q| !sent.contains(&q.id));
-                self.states.clear();
-                self.inputs.clear();
-                cx.emit(QuestionCardsEvent::Resized);
+            Ok(()) => cx.emit(QuestionCardsEvent::Sent),
+            // On disk: a second Send would write them again.
+            Err(e @ EngineError::AnswersSaved(_)) => cx.emit(QuestionCardsEvent::Notice(e.to_string())),
+            Err(e) => {
+                cx.emit(QuestionCardsEvent::Notice(format!("Answers not sent: {e}")));
+                return;
             }
-            Err(e) => cx.emit(QuestionCardsEvent::Notice(format!("Answers not sent: {e}"))),
         }
+        self.questions.retain(|q| !sent.contains(&q.id));
+        self.states.retain(|id, _| !sent.contains(id));
+        self.inputs.retain(|id, _| !sent.contains(id));
+        cx.emit(QuestionCardsEvent::Resized);
         cx.notify();
+    }
+
+    /// The person types in one of the cards.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.inputs.values().any(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    #[cfg(test)]
+    pub fn type_for_test(&mut self, id: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_other(id, window, cx);
+        self.inputs[id].0.clone().update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
     }
 
     fn option_chip(id: String, label: &str, on: bool, t: Tokens) -> Button {
         if on {
-            Button::new(SharedString::from(id)).small().primary().rounded(ButtonRounded::Large).label(label.to_string())
+            let button = Button::new(SharedString::from(id)).small().primary().rounded(ButtonRounded::Large);
+            with_label(button, label)
         } else {
             chip(SharedString::from(id), label, t)
         }
@@ -263,7 +312,6 @@ impl QuestionCards {
         let id = q.id.clone();
         let web = self.web.get(&q.id);
         let s = self.state(&q.id, cx);
-        let answered = card_answer(q, web, &s).is_some();
         let typed = !s.other.trim().is_empty();
         let criterion = RUBRIC.iter().find(|(rid, _, _)| *rid == q.criterion).map(|(_, label, _)| *label);
 
@@ -279,15 +327,16 @@ impl QuestionCards {
                     .when_some(criterion, |d, label| d.child(div().text_xs().text_color(t.mute).child(label))),
             )
             .when(web.is_some(), |h| {
-                let (label, bg, fg) = if answered {
-                    ("From web, checked", t.wash, t.accent)
-                } else {
-                    ("From web, check", t.warn_bg, t.warn)
+                let label = web_badge(web, &s);
+                let (bg, fg) = match label {
+                    "From web, checked" => (t.wash, t.accent),
+                    "From web, not used" => (t.soft, t.mute),
+                    _ => (t.warn_bg, t.warn),
                 };
                 h.child(div().px_2().rounded_md().bg(bg).text_color(fg).text_xs().whitespace_nowrap().child(label))
             })
             .when(q.gain > 0, |h| {
-                h.child(div().font_family(MONO).text_xs().text_color(t.accent).child(format!("+{}", q.gain)))
+                h.child(div().font_family(MONO).text_xs().text_color(t.accent).child(format!("about +{}", q.gain)))
             });
 
         let skip = |label: &'static str| {
@@ -388,7 +437,9 @@ impl Render for QuestionCards {
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().font_family(MONO).child(n.to_string()))
             .child(if n == 1 { "question" } else { "questions" })
-            .when(gain > 0, |h| h.child("· about").child(div().font_family(MONO).child(format!("+{gain}"))));
+            .when(gain > 0, |h| {
+                h.child("· about").child(div().font_family(MONO).child(format!("+{gain}"))).child("points")
+            });
         let mut block = v_flex()
             .w_full()
             .px_4()
@@ -435,7 +486,7 @@ mod tests {
     }
 
     fn web(answer: &str) -> WebAnswer {
-        WebAnswer { answer: answer.into(), options: vec![], sources: vec![] }
+        WebAnswer { answer: answer.into(), ..Default::default() }
     }
 
     fn three() -> (Vec<Question>, BTreeMap<String, WebAnswer>) {
@@ -517,6 +568,124 @@ mod tests {
         let webs2 = BTreeMap::from([("r1-q2".to_string(), web("Pay with something else"))]);
         view.update(cx, |v, cx| v.set_data(None, qs2, webs2, true, cx));
         view.read_with(cx, |v, cx| assert!(v.answers(cx).is_empty()));
+    }
+
+    type View = gpui_kit::Entity<QuestionCards>;
+
+    /// The cards of Acme CRM, with 3 questions: options, a web answer, free text.
+    fn acme(cx: &mut TestAppContext) -> (crate::test_util::TestEngine, View, &mut gpui_kit::VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let te = crate::test_util::test_engine();
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let engine = te.engine.clone();
+        let (view, cx) = cx.add_window_view(|_, _| QuestionCards::new(engine));
+        let (qs, webs) = three();
+        view.update(cx, |v, cx| v.set_data(acme_place(), qs, webs, true, cx));
+        cx.run_until_parked();
+        (te, view, cx)
+    }
+
+    fn acme_place() -> Option<(String, StageKind)> {
+        Some(("acme-crm".to_string(), StageKind::Discuss))
+    }
+
+    fn type_other(view: &View, cx: &mut gpui_kit::VisualTestContext, id: &str, text: &str) {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.type_for_test(id, text, window, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn sent(view: &View, cx: &mut gpui_kit::VisualTestContext) -> Vec<(String, String, bool)> {
+        view.read_with(cx, |v, cx| v.answers(cx).into_iter().map(|a| (a.question_id, a.text, a.from_web)).collect())
+    }
+
+    #[gpui_kit::test]
+    fn answers_wait_while_another_stage_is_open(cx: &mut TestAppContext) {
+        let (_te, view, cx) = acme(cx);
+        view.update(cx, |v, cx| {
+            v.choose("r1-q1", 1, cx);
+            v.skip("r1-q2", cx);
+        });
+        type_other(&view, cx, "r1-q3", "March");
+        let other = Some(("other".to_string(), StageKind::Discuss));
+        view.update(cx, |v, cx| {
+            v.set_data(other, vec![question("r1-q1", false, &["A", "B"])], BTreeMap::new(), true, cx)
+        });
+        assert_eq!(sent(&view, cx), [], "the picks belong to 1 project");
+        let (mut qs, webs) = three();
+        qs[0].options.reverse();
+        view.update(cx, |v, cx| v.set_data(acme_place(), qs, webs, true, cx));
+        assert_eq!(sent(&view, cx), [("r1-q3".into(), "March".into(), false)], "q1 changed, so its pick is gone");
+        view.read_with(cx, |v, cx| assert!(v.state("r1-q2", cx).skipped));
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_an_option_replaces_typed_text(cx: &mut TestAppContext) {
+        let (_te, view, cx) = acme(cx);
+        type_other(&view, cx, "r1-q2", "Paddle");
+        view.update(cx, |v, cx| v.accept_web("r1-q2", cx));
+        assert_eq!(sent(&view, cx), [("r1-q2".into(), "Stripe".into(), true)]);
+        view.update(cx, |v, cx| v.choose("r1-q2", 1, cx));
+        assert_eq!(sent(&view, cx), [("r1-q2".into(), "Adyen".into(), false)]);
+        view.update(cx, |v, cx| v.choose("r1-q2", 1, cx));
+        assert_eq!(sent(&view, cx), [], "a second click leaves no web answer behind");
+    }
+
+    #[gpui_kit::test]
+    fn send_removes_the_sent_cards_only(cx: &mut TestAppContext) {
+        let (_te, view, cx) = acme(cx);
+        type_other(&view, cx, "r1-q3", "March");
+        view.update(cx, |v, cx| {
+            v.skip("r1-q3", cx);
+            v.choose("r1-q1", 0, cx);
+            v.send(cx);
+            assert_eq!(v.open_ids(), ["r1-q2", "r1-q3"]);
+            assert!(v.state("r1-q3", cx).skipped);
+            v.skip("r1-q3", cx);
+        });
+        assert_eq!(sent(&view, cx), [("r1-q3".into(), "March".into(), false)]);
+    }
+
+    /// The answers are on disk, so a second Send must not write them again.
+    #[gpui_kit::test]
+    fn saved_answers_are_not_sent_twice(cx: &mut TestAppContext) {
+        let (te, view, cx) = acme(cx);
+        let said = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let log = said.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, ev: &super::QuestionCardsEvent, _| {
+                if let super::QuestionCardsEvent::Notice(n) = ev {
+                    log.borrow_mut().push(n.clone());
+                }
+            })
+        });
+        // The thread file cannot be written, so the critic does not start.
+        let stage = te.engine.stage_dir("acme-crm", StageKind::Discuss);
+        let _ = std::fs::remove_file(stage.join("thread.jsonl"));
+        std::fs::create_dir(stage.join("thread.jsonl")).unwrap();
+        view.update(cx, |v, cx| {
+            v.choose("r1-q1", 0, cx);
+            v.send(cx);
+            assert_eq!(v.open_ids(), ["r1-q2", "r1-q3"]);
+            v.send(cx);
+        });
+        let md = std::fs::read_to_string(stage.join("inputs/answers.md")).unwrap();
+        assert_eq!(md.matches("## Round").count(), 1, "{md}");
+        let said = said.borrow();
+        assert!(said.len() == 1 && said[0].starts_with("Answers saved. The new score did not start: "), "{said:?}");
+    }
+
+    #[test]
+    fn the_badge_speaks_of_the_web_answer_only() {
+        let w = web("Stripe");
+        let checked = CardState { web_checked: true, ..Default::default() };
+        assert_eq!(super::web_badge(Some(&w), &CardState::default()), "From web, check");
+        assert_eq!(super::web_badge(Some(&w), &checked), "From web, checked");
+        let typed = CardState { other: "Paddle".into(), ..checked };
+        assert_eq!(super::web_badge(Some(&w), &typed), "From web, not used");
     }
 
     #[gpui_kit::test]

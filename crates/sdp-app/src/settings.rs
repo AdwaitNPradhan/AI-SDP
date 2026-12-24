@@ -1,6 +1,6 @@
 //! App settings, kept outside the studio repo: `<data dir>/AI-SDP/settings.toml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sdp_agents::RunLimits;
@@ -22,6 +22,9 @@ pub struct Settings {
     pub max_parallel: usize,
     /// What a run gets when nothing else chooses its model: "auto", a level, or one model name.
     pub default_model: ModelChoice,
+    /// The ids of the badges whose toast was shown.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub seen_badges: BTreeSet<String>,
     /// A level for one purpose, for example `chat = "deep"`. Gate runs do not use it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub purpose_levels: BTreeMap<String, Level>,
@@ -41,6 +44,7 @@ impl Settings {
             agents_dir: None,
             max_parallel: 4,
             default_model: ModelChoice::Auto,
+            seen_badges: BTreeSet::new(),
             purpose_levels: BTreeMap::new(),
             prefs: ShellPrefs::default(),
         }
@@ -72,6 +76,7 @@ impl Settings {
         if s.default_model == ModelChoice::Exact("opus".to_string()) {
             s.default_model = ModelChoice::Auto;
         }
+        take(file, "seen_badges", &mut s.seen_badges, &mut problems);
         match file.get("purpose_levels") {
             Some(Value::Table(levels)) => {
                 for (purpose, level) in levels {

@@ -1,4 +1,6 @@
+pub mod achievements;
 pub mod composer;
+pub mod feature_table;
 pub mod header;
 pub mod new_project;
 pub mod parts;
@@ -10,4 +12,5 @@ pub mod setup;
 pub mod sidebar;
 pub mod summary;
 pub mod thread;
+pub mod viewer;
 pub mod workspace;

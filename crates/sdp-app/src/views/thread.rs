@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use sdp_core::{
     Chapter, PlanReview, Question, RowKey, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem,
 };
 
+use super::feature_table::{FeatureTable, FeatureTableEvent};
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 use super::rail::{Rail, render_rail};
 
@@ -44,10 +46,15 @@ pub struct ThreadView {
     cards: Entity<QuestionCards>,
     /// The run id of the latest score card that holds a valid review.
     latest_score: Option<String>,
+    /// The feature list; drawn under the latest run that writes it.
+    table: Entity<FeatureTable>,
+    latest_list: Option<String>,
     /// False when the stage is locked.
     open: bool,
     /// The row whose text was copied last.
     copied: Option<usize>,
+    /// The score cards that show their criteria.
+    open_criteria: HashSet<String>,
     chapters: Vec<Chapter>,
     chapters_open: bool,
     _subs: Vec<Subscription>,
@@ -79,7 +86,13 @@ impl ThreadView {
         let cards = cx.new(|_| QuestionCards::new(engine.clone()));
         let sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
             if let QuestionCardsEvent::Resized = ev {
-                this.remeasure_latest_score(cx);
+                this.remeasure_run(this.latest_score.clone(), cx);
+            }
+        });
+        let table = cx.new(|_| FeatureTable::new(engine.clone()));
+        let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
+            if let FeatureTableEvent::Resized = ev {
+                this.remeasure_run(this.latest_list.clone(), cx);
             }
         });
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
@@ -99,16 +112,23 @@ impl ThreadView {
             hint: None,
             cards,
             latest_score: None,
+            table,
+            latest_list: None,
             open: true,
             copied: None,
+            open_criteria: HashSet::new(),
             chapters: vec![],
             chapters_open: false,
-            _subs: vec![sub, scrolled],
+            _subs: vec![sub, table_sub, scrolled],
         }
     }
 
     pub fn cards(&self) -> Entity<QuestionCards> {
         self.cards.clone()
+    }
+
+    pub fn table(&self) -> Entity<FeatureTable> {
+        self.table.clone()
     }
 
     /// The open questions and web answers of the shown stage, for the cards.
@@ -133,20 +153,23 @@ impl ThreadView {
         self.items.iter().rev().find_map(scored)
     }
 
-    /// The cards move to the newest score card: both rows change height.
-    fn update_latest_score(&mut self, cx: &mut Context<Self>) {
-        let latest = self.find_latest_score();
-        if latest != self.latest_score {
-            let before = std::mem::replace(&mut self.latest_score, latest);
-            if let Some(i) = before.and_then(|id| self.index_of(&id)) {
-                self.remeasure(i, cx);
-            }
-            self.remeasure_latest_score(cx);
+    fn find_latest_list(&self) -> Option<String> {
+        self.runs().rev().find(|r| r.purpose == RunPurpose::FeatureList).map(|r| r.run_id.clone())
+    }
+
+    /// The cards move to the newest score card, and the table to the newest list run: both rows
+    /// change height.
+    fn update_latest(&mut self, cx: &mut Context<Self>) {
+        let (score, list) = (self.find_latest_score(), self.find_latest_list());
+        if (&score, &list) != (&self.latest_score, &self.latest_list) {
+            let rows = [self.latest_score.take(), self.latest_list.take(), score.clone(), list.clone()];
+            (self.latest_score, self.latest_list) = (score, list);
+            rows.into_iter().for_each(|id| self.remeasure_run(id, cx));
         }
     }
 
-    fn remeasure_latest_score(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.latest_score.clone().and_then(|id| self.index_of(&id)) {
+    fn remeasure_run(&mut self, run_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(i) = run_id.and_then(|id| self.index_of(&id)) {
             self.remeasure(i, cx);
         }
     }
@@ -171,7 +194,7 @@ impl ThreadView {
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
-        self.latest_score = self.find_latest_score();
+        (self.latest_score, self.latest_list) = (self.find_latest_score(), self.find_latest_list());
         self.copied = None;
         self.chapters = sdp_core::chapters(&self.items);
         self.chapters_open = false;
@@ -215,7 +238,8 @@ impl ThreadView {
                     model,
                     usage: None,
                 };
-                self.push(ThreadItem::Run(run), cx)
+                self.push(ThreadItem::Run(run), cx);
+                self.update_latest(cx);
             }
             ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 self.forget_live(&run_id, status, &text);
@@ -229,7 +253,7 @@ impl ThreadView {
                         r.model = model.or(r.model.take());
                     }
                     self.remeasure(i, cx);
-                    self.update_latest_score(cx);
+                    self.update_latest(cx);
                 }
             }
         }
@@ -449,6 +473,11 @@ impl ThreadView {
         self.latest_score.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
     }
 
+    /// Brings the feature table into view; it is part of the latest list run.
+    pub fn scroll_to_features(&mut self, cx: &mut Context<Self>) -> bool {
+        self.latest_list.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
+    }
+
     fn index_of(&self, run_id: &str) -> Option<usize> {
         self.items.iter().rposition(|i| matches!(i, ThreadItem::Run(r) if r.run_id == run_id))
     }
@@ -523,10 +552,13 @@ impl ThreadView {
             ThreadItem::Run(run) => {
                 let latest = self.latest_score.as_deref() == Some(run.run_id.as_str());
                 let cards = (latest && !self.cards.read(cx).is_empty()).then(|| self.cards.clone());
+                let listed = self.latest_list.as_deref() == Some(run.run_id.as_str());
+                let table = (listed && !self.table.read(cx).is_empty()).then(|| self.table.clone());
                 let over = run.state != RunState::Running;
                 v_flex()
                     .gap_1()
                     .child(self.render_card(run, cards, me, t))
+                    .children(table)
                     .children(over.then(|| self.render_actions(i, run.started, me, t)))
             }
         };
@@ -587,11 +619,15 @@ impl ThreadView {
             CardStatus::Running => div().text_sm().child(live.text.clone()).into_any_element(),
             CardStatus::Failed(reason) => div().text_sm().text_color(t.danger).child(reason.clone()).into_any_element(),
             CardStatus::Done if run.purpose == RunPurpose::Score => match run.review() {
-                // The cards show the open questions, so the plain list stays only on earlier cards.
-                Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
-                None => markdown(run).into_any_element(),
+                Some(review) => self.render_score(&run.run_id, &review, me, t).into_any_element(),
+                None => run_text(run).into_any_element(),
             },
-            _ => markdown(run).into_any_element(),
+            CardStatus::Done if run.purpose == RunPurpose::FeatureList => {
+                let n = run.structured.as_ref().and_then(|s| s["features"].as_array()).map_or(0, Vec::len);
+                let text = if n == 1 { "1 feature".to_string() } else { format!("{n} features") };
+                div().text_sm().text_color(t.mute).child(text).into_any_element()
+            }
+            _ => run_text(run).into_any_element(),
         };
 
         let tools = (live.tool_calls > 0).then(|| {
@@ -622,7 +658,20 @@ impl ThreadView {
         v_flex().w_full().gap_2().child(header).children(readout).children(tools).child(body).children(cards)
     }
 
-    fn render_score(&self, review: &PlanReview, list_questions: bool, t: Tokens) -> Div {
+    pub fn toggle_criteria(&mut self, run_id: &str, cx: &mut Context<Self>) {
+        if !self.open_criteria.remove(run_id) {
+            self.open_criteria.insert(run_id.to_string());
+        }
+        self.remeasure_run(Some(run_id.to_string()), cx);
+        cx.notify();
+    }
+
+    /// The question cards own the questions of the latest score, also when all of them are sent.
+    fn lists_questions(&self, run_id: &str) -> bool {
+        self.latest_score.as_deref() != Some(run_id)
+    }
+
+    fn render_score(&self, run_id: &str, review: &PlanReview, me: &WeakEntity<ThreadView>, t: Tokens) -> Div {
         let total = review.total();
         let total_color = if total >= self.score_bar { t.accent } else { t.warn };
         let mut rows = v_flex().gap_1();
@@ -644,30 +693,38 @@ impl ThreadView {
                                     .bg(t.line)
                                     .child(div().h_full().rounded_full().bg(t.accent).w(px(f32::from(score)))),
                             )
-                            .child(div().w(px(28.)).font_family(MONO).child(score.to_string())),
+                            .child(div().w(px(36.)).font_family(MONO).child(format!("{score}%"))),
                     )
                     .child(div().w_full().text_color(t.mute).child(reason)),
             );
         }
         let (done, n) = self.research;
+        let open = self.open_criteria.contains(run_id);
+        let asked = review.questions.len();
+        let number = |n: String| div().font_family(MONO).child(n);
+        let title = h_flex()
+            .gap_1()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Score")
+            .child(number(total.to_string()).text_color(total_color))
+            .when(asked > 0, |h| {
+                h.child("·").child(number(asked.to_string())).child(if asked == 1 { "question" } else { "questions" })
+            });
+        let (me, id) = (me.clone(), run_id.to_string());
+        let link = Button::new(SharedString::from(format!("criteria-{run_id}")))
+            .xsmall()
+            .link()
+            .label(format!("{} {} criteria", if open { "Hide" } else { "Show" }, review.criteria.len()))
+            .on_click(move |_, _, cx| {
+                let _ = me.update(cx, |v, cx| v.toggle_criteria(&id, cx));
+            });
         v_flex()
             .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_family(MONO)
-                            .text_2xl()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(total_color)
-                            .child(total.to_string()),
-                    )
-                    .child(div().text_sm().text_color(t.mute).child(format!("of 100 · bar {}", self.score_bar))),
-            )
+            .child(title)
             .child(div().text_sm().child(review.summary.clone()))
-            .child(rows)
-            .when(list_questions && !review.questions.is_empty(), |d| {
+            .child(h_flex().child(link))
+            .when(open, |d| d.child(rows))
+            .when(self.lists_questions(run_id) && asked > 0, |d| {
                 d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Questions that would raise the score"))
                     .children(review.questions.iter().map(|q| div().text_sm().child(format!("• {}", q.text))))
             })
@@ -710,10 +767,21 @@ impl Render for ThreadView {
     }
 }
 
-/// Run text as Markdown; links that are not http(s) are drawn as plain text.
-fn markdown(run: &RunView) -> TextView {
-    TextView::markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
-        .link(|l, _| crate::state::web_link(&l.url).then(|| l.clone()))
+fn run_text(run: &RunView) -> TextView {
+    markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
+}
+
+/// The address that a link of an agent opens. None: it is drawn as plain text.
+fn real_link(url: &str) -> Option<String> {
+    sdp_core::safe_link(url).map(|l| l.href)
+}
+
+/// Text of an agent as Markdown. The label of a link is free text, so the tooltip names the host.
+pub fn markdown(id: SharedString, text: String) -> TextView {
+    TextView::markdown(id, text).link(|l, _| Some(l.clone().url(real_link(&l.url)?))).link_tooltip(|url, window, cx| {
+        let host = sdp_core::safe_link(url).map_or_else(|| url.to_string(), |l| l.host);
+        Tooltip::new(format!("Opens {host}")).build(window, cx)
+    })
 }
 
 #[cfg(test)]
@@ -723,6 +791,46 @@ mod tests {
     use gpui_kit::TestAppContext;
     use sdp_agents::AgentEvent;
     use sdp_core::{CriterionScore, FeatureBrief, PlanReview, RUBRIC, RunPurpose, RunStatus, ThreadEntry, ThreadItem};
+
+    #[test]
+    fn a_link_opens_the_parsed_address() {
+        use super::real_link;
+        assert_eq!(real_link("HTTPS://www.Stripe.com/a").as_deref(), Some("https://www.stripe.com/a"));
+        for bad in ["https://stripe.com@evil.test/", "javascript:alert(1)", "file:///etc/passwd", "stripe.com"] {
+            assert_eq!(real_link(bad), None, "{bad}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn only_earlier_scores_list_their_questions(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let te = crate::test_util::test_engine();
+        let engine = te.engine.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| ThreadView::new(engine, cx));
+        let ts = chrono::Utc::now();
+        let score = |s: u8| CriterionScore { id: String::new(), score: s, reason: "ok".into() };
+        let review = PlanReview {
+            summary: "A CRM.".into(),
+            criteria: RUBRIC.iter().map(|(id, _, _)| CriterionScore { id: id.to_string(), ..score(70) }).collect(),
+            questions: vec![],
+            features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
+        };
+        view.update(cx, |v, cx| {
+            for id in ["r1", "r2"] {
+                v.on_entry(ThreadEntry::run_started(ts, id, "critic", RunPurpose::Score), cx);
+                let json = serde_json::to_value(&review).unwrap();
+                v.on_entry(ThreadEntry::run_ended(ts, id, RunStatus::Done, "", Some(json)), cx);
+            }
+            // Also when every question is sent and no card is left.
+            assert!(v.cards().read(cx).is_empty());
+            assert_eq!((v.lists_questions("r1"), v.lists_questions("r2")), (true, false));
+            assert!(v.open_criteria.is_empty(), "the criteria are closed at first");
+            v.toggle_criteria("r2", cx);
+            assert!(v.open_criteria.contains("r2"));
+            v.toggle_criteria("r2", cx);
+            assert!(v.open_criteria.is_empty());
+        });
+    }
 
     #[gpui_kit::test]
     fn a_score_run_streams_then_ends(cx: &mut TestAppContext) {

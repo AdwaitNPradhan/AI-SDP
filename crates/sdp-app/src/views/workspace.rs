@@ -1,15 +1,23 @@
 //! The main window: sidebar on the left, the selected stage on the right.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
-use sdp_core::{ChatMeta, Memory, NeedItem, RowKey, StageKind, Step, StepAction, Summary, ThreadEntry};
+use sdp_core::game::Progress;
+use sdp_core::{
+    ChatMeta, Memory, NeedItem, RowKey, RunPurpose, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry,
+};
 
+use super::achievements::{new_badges, render_toast, toast_text};
 use super::composer::{Composer, ComposerEvent};
+use super::feature_table::FeatureTableEvent;
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
 use super::popups::Command;
@@ -18,13 +26,15 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
+use super::viewer::{MAX_BYTES, Viewer, ask_text, render_viewer};
 use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
 use crate::shell::home_model::HomeModel;
 use crate::shell::pages::{Page, page_title, render_page};
-use crate::state::{Place, header_actions};
+use crate::shell::store::SettingsStore;
+use crate::state::{Place, header_actions, open_args};
 use crate::theme::Tokens;
 
 pub use crate::shell::actions::{CloseSheet, NextStage, PrevStage, SendMessage, ToggleRightPanel, bind_keys};
@@ -79,6 +89,17 @@ pub struct Workspace {
     pub shown_in_full: Option<String>,
     /// The next render takes the focus back to the window, or to the open sheet.
     pub refocus: bool,
+    /// XP, streak and badges; read again after each event that can change them.
+    pub progress: Option<Progress>,
+    /// The page that comes back when the achievements page closes.
+    back: Page,
+    pub toast: Option<String>,
+    /// The file in the wide pane, in place of the right panel.
+    pub viewer: Option<Viewer>,
+    /// The badges whose toast was shown. None: no toasts.
+    seen_badges: Option<BTreeSet<String>>,
+    reading: Option<Task<()>>,
+    toast_timer: Option<Task<()>>,
     pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -91,6 +112,7 @@ impl Workspace {
         let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
             match (ev, this.selected.clone()) {
                 (ComposerEvent::Notice(text), _) => this.notice = Some(text.clone()),
+                (ComposerEvent::Sent, _) => this.notice = None,
                 (ComposerEvent::Command(command), Some((slug, stage))) => this.run_command(command, &slug, stage, cx),
                 (ComposerEvent::Opened(chat), Some((slug, stage))) => {
                     this.open_chat(slug, stage, Some(chat.clone()), cx)
@@ -101,7 +123,16 @@ impl Workspace {
         });
         let cards = thread.read(cx).cards();
         let cards_sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
-            if let QuestionCardsEvent::Notice(text) = ev {
+            match ev {
+                QuestionCardsEvent::Notice(text) => this.notice = Some(text.clone()),
+                QuestionCardsEvent::Sent => this.notice = None,
+                QuestionCardsEvent::Resized => return,
+            }
+            cx.notify();
+        });
+        let table = thread.read(cx).table();
+        let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
+            if let FeatureTableEvent::Notice(text) = ev {
                 this.notice = Some(text.clone());
                 cx.notify();
             }
@@ -150,9 +181,16 @@ impl Workspace {
             sheet_focus: cx.focus_handle(),
             shown_in_full: None,
             refocus: false,
+            progress: None,
+            back: Page::Home,
+            toast: None,
+            viewer: None,
+            seen_badges: None,
+            reading: None,
+            toast_timer: None,
             focus,
             me: cx.weak_entity(),
-            _subs: vec![sub, cards_sub, thread_sub, home_sub],
+            _subs: vec![sub, cards_sub, table_sub, thread_sub, home_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -162,6 +200,64 @@ impl Workspace {
         ws.open_page(Page::Home, cx);
         ws.home.update(cx, |home, cx| home.refresh(cx));
         ws
+    }
+
+    /// Shows a toast for each badge that is new for this person.
+    pub fn watch_badges(&mut self, cx: &mut Context<Self>) {
+        self.seen_badges = Some(SettingsStore::settings(cx).seen_badges.clone());
+        self.read_progress(cx);
+    }
+
+    /// Reads the events of all projects away from the UI thread. The short wait puts many changes
+    /// into 1 read.
+    fn read_progress(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let progress = cx.background_spawn(async move { engine.progress() }).await;
+            let _ = this.update(cx, |this, cx| match progress {
+                Ok(progress) => this.set_progress(progress, cx),
+                Err(e) => {
+                    this.notice = Some(format!("Could not read the achievements: {e}"));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn set_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
+        let new = self.seen_badges.as_ref().map(|seen| new_badges(&progress.badges, seen)).unwrap_or_default();
+        if let Some(seen) = self.seen_badges.as_mut().filter(|_| !new.is_empty()) {
+            self.toast = Some(toast_text(&new));
+            seen.extend(new.iter().map(|b| b.id.to_string()));
+            if let Err(text) = SettingsStore::change(cx, |s| s.seen_badges.extend(seen.iter().cloned())) {
+                self.notice = Some(text);
+            }
+            self.toast_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toast = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.progress = Some(progress);
+        cx.notify();
+    }
+
+    pub fn show_achievements(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            if self.page != Page::Achievements {
+                self.back = self.page.clone();
+            }
+            self.read_progress(cx);
+        }
+        self.open_page(if open { Page::Achievements } else { self.back.clone() }, cx);
+    }
+
+    /// The form for a new project can cover the page.
+    pub fn achievements_open(&self) -> bool {
+        self.page == Page::Achievements && self.new_project.is_none()
     }
 
     /// Reads the selected stage again. `with_thread` also rebuilds the thread rows from disk.
@@ -201,7 +297,7 @@ impl Workspace {
                 let brief = meta.and_then(|c| c.brief.clone());
                 let bar = self.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
-                let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
+                let researched = view.researched;
                 let items = with_thread.then(|| view.thread.clone());
                 let open = view.review.iter().flat_map(|r| &r.questions).filter(|q| !view.answered.contains(&q.id));
                 let (questions, web) = (open.cloned().collect(), view.web_answers.clone());
@@ -210,8 +306,14 @@ impl Workspace {
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
-                    th.set_context(bar, (researched.min(features), features), cx);
+                    th.set_context(bar, (researched, features), cx);
                     th.set_questions(questions, web, enabled, cx);
+                    if stage == StageKind::FeatureLock {
+                        let list = view.estimate.clone().unwrap_or_default();
+                        // A stale list waits for the new plan.
+                        let open = matches!(view.state.status, StageStatus::Active | StageStatus::GatePassed);
+                        th.table().update(cx, |table, cx| table.set_data(&slug, list, open, cx));
+                    }
                 });
                 self.composer.update(cx, |c, cx| {
                     c.set_target(Some(place.clone()), closed, cx);
@@ -220,6 +322,7 @@ impl Workspace {
                     }
                 });
                 self.view = Some(view);
+                self.refresh_viewer(&slug, stage);
                 if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
                     self.today_cost = self.engine.cost_today(&slug).unwrap_or(0.0);
                 }
@@ -331,6 +434,11 @@ impl Workspace {
                     self.notice = Some(format!("The new score did not start: {e}"));
                 }
             }
+            StepAction::FillFeatures => self.show_features(&slug, cx),
+            StepAction::MakeFeatureList => {
+                self.go_to(&slug, StageKind::FeatureLock, None, cx);
+                self.make_feature_list(&slug, "", cx);
+            }
             StepAction::RetryRun(run_id) => {
                 // The Summary speaks of the active stage; the chips speak of the shown one.
                 let shown = self.selected.as_ref().map_or(StageKind::Discuss, |(_, k)| *k);
@@ -365,6 +473,107 @@ impl Workspace {
         self.run_step(need.action, cx);
     }
 
+    /// The table is in Main, under the run that wrote the list.
+    pub fn show_features(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.go_to(slug, StageKind::FeatureLock, None, cx);
+        self.thread.update(cx, |th, cx| th.scroll_to_features(cx));
+    }
+
+    /// Opens a file of the shown stage in the viewer. A file that it cannot draw opens in another app.
+    pub fn open_file(&mut self, sub: &'static str, file: &str, title: &str, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = &self.selected else { return };
+        self.viewer = None;
+        match self.read_short_file(slug, *stage, sub, file) {
+            Ok(bytes) => match bytes.and_then(|b| Viewer::new(sub, file, title, &b)) {
+                Some(viewer) => self.viewer = Some(viewer),
+                None => {
+                    let path = self.engine.stage_dir(slug, *stage).join(sub).join(file);
+                    let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
+                }
+            },
+            Err(text) => self.notice = Some(text),
+        }
+        cx.notify();
+    }
+
+    /// None: the file is too long for the viewer, so it is not read.
+    fn read_short_file(&self, slug: &str, stage: StageKind, sub: &str, file: &str) -> Result<Option<Vec<u8>>, String> {
+        let failed = |e| format!("Could not read {file}: {e}");
+        let gone = || format!("{file} is gone.");
+        if self.engine.file_size(slug, stage, sub, file).map_err(failed)?.ok_or_else(gone)? > MAX_BYTES {
+            return Ok(None);
+        }
+        self.engine.read_file(slug, stage, sub, file).map_err(failed)?.ok_or_else(gone).map(Some)
+    }
+
+    /// A run can write the open file again.
+    fn refresh_viewer(&mut self, slug: &str, stage: StageKind) {
+        let Some(v) = &self.viewer else { return };
+        match self.read_short_file(slug, stage, v.sub, &v.file) {
+            Ok(Some(bytes)) => {
+                if let Some(new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
+                    && (&new.text, &new.body) != (&v.text, &v.body)
+                {
+                    self.viewer = Some(new);
+                }
+            }
+            Ok(None) => {
+                self.notice = Some(format!("{} is too long to show here.", v.file));
+                self.viewer = None;
+            }
+            Err(text) => (self.notice, self.viewer) = (Some(text), None),
+        }
+    }
+
+    pub fn show_in_finder(&self) {
+        if let (Some(v), Some((slug, stage))) = (&self.viewer, &self.selected) {
+            let path = self.engine.stage_dir(slug, *stage).join(v.sub).join(&v.file);
+            let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+        }
+    }
+
+    /// Starts a question about the open file in the box; the person writes the rest.
+    pub fn ask_about_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = &self.viewer else { return };
+        self.composer.update(cx, |c, cx| {
+            let text = ask_text(&v.title, &c.text(cx));
+            c.set_text(&text, window, cx);
+            c.focus(window, cx);
+        });
+    }
+
+    /// ⌘↩ sends what the person types in: the box, or the answers of a question card.
+    fn send_from_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cards = self.thread.read(cx).cards();
+        if self.composer.read(cx).has_focus(window, cx) {
+            self.composer.update(cx, |c, cx| c.send(window, cx));
+        } else if cards.read(cx).has_focus(window, cx) {
+            cards.update(cx, |c, cx| c.send(cx));
+        }
+    }
+
+    /// Changes to the feature list that are not saved. A lock and an agent take the saved list, so
+    /// the changes would silently stay out. True: the person sees the table and the reason.
+    fn unsaved_features(&mut self, slug: &str, cx: &mut Context<Self>) -> bool {
+        let dirty = self.thread.read(cx).table().read(cx).is_dirty();
+        if dirty {
+            // This opens Main, which takes an earlier notice away.
+            self.show_features(slug, cx);
+            self.notice = Some("Save or discard your changes to the feature list first.".to_string());
+        }
+        dirty
+    }
+
+    /// Feature Lock is open.
+    fn make_feature_list(&mut self, slug: &str, note: &str, cx: &mut Context<Self>) {
+        if self.unsaved_features(slug, cx) {
+            return;
+        }
+        if let Err(e) = self.engine.rerun_feature_list(slug, note) {
+            self.notice = Some(format!("The feature list did not start: {e}"));
+        }
+    }
+
     /// The person typed a command. Lock and Pass ask first, as their buttons do.
     fn run_command(&mut self, command: &Command, slug: &str, stage: StageKind, cx: &mut Context<Self>) {
         let refused = |e: sdp_agents::EngineError| Some(format!("Not done: {e}"));
@@ -395,6 +604,10 @@ impl Workspace {
                     (false, true) => format!("Lock {} first.", stage.label()),
                 });
             }
+            Command::Features(note) if stage == StageKind::FeatureLock => {
+                self.go_to(slug, stage, None, cx);
+                self.make_feature_list(slug, note, cx);
+            }
             Command::Features(_) => self.notice = Some("/features works in Feature Lock only.".to_string()),
             // The box does these itself.
             Command::Model(_) | Command::Help => {}
@@ -403,9 +616,22 @@ impl Workspace {
     }
 
     fn retry_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = &self.selected else { return };
-        if let Err(e) = self.engine.retry_run(slug, *stage, run_id) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        let list = |r: &sdp_core::RunView| r.run_id == run_id && r.purpose == RunPurpose::FeatureList;
+        if self.thread.read(cx).runs().any(list) && self.unsaved_features(&slug, cx) {
+            return;
+        }
+        if let Err(e) = self.engine.retry_run(&slug, stage, run_id) {
             self.notice = Some(format!("The run did not start again: {e}"));
+        }
+        cx.notify();
+    }
+
+    /// The runs of this stage that wait for the usage limit do not start.
+    pub fn cancel_held(&mut self, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = &self.selected else { return };
+        if let Err(e) = self.engine.cancel_held(slug, *stage) {
+            self.notice = Some(format!("Could not cancel the waiting runs: {e}"));
         }
         cx.notify();
     }
@@ -523,6 +749,15 @@ impl Workspace {
 
     pub fn apply_updates(&mut self, updates: Vec<EngineUpdate>, cx: &mut Context<Self>) {
         let (mut reload, mut refresh, mut steps) = (false, false, false);
+        // Only these can come with an event that gives XP.
+        let earns = |u: &EngineUpdate| match u {
+            EngineUpdate::Stage { .. } | EngineUpdate::ProjectsChanged => true,
+            EngineUpdate::Thread { entry, .. } => !matches!(entry, ThreadEntry::System { .. }),
+            _ => false,
+        };
+        if updates.iter().any(earns) {
+            self.read_progress(cx);
+        }
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         // Text of a reply changes nothing on Home.
         let only_text = |u: &EngineUpdate| matches!(u, EngineUpdate::Run { event: AgentEvent::Text(_), .. });
@@ -542,7 +777,8 @@ impl Workspace {
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
                     let here = self.is_selected(&project, stage);
-                    refresh |= here && matches!(entry, ThreadEntry::RunEnded { .. });
+                    // A note or a start can change how many runs wait for the usage limit.
+                    refresh |= here && !matches!(entry, ThreadEntry::Person { .. });
                     if here && chat == self.chat {
                         self.thread.update(cx, |th, cx| th.on_entry(entry, cx));
                     } else if let ThreadEntry::RunEnded { run_id, status, text, .. } = entry {
@@ -589,6 +825,7 @@ impl Workspace {
         self.confirm = None;
         let Some((slug, stage)) = self.selected.clone() else { return };
         match what {
+            Confirm::Lock if stage == StageKind::FeatureLock && self.unsaved_features(&slug, cx) => {}
             Confirm::Lock => match self.engine.lock(&slug, stage) {
                 Ok(_) => self.refresh_view(false, cx),
                 Err(e) => self.notice = Some(format!("Could not lock: {e}")),
@@ -663,6 +900,11 @@ impl Workspace {
         self.confirm = None;
         self.summary = None;
         self.picked = None;
+        // The file belongs to the stage; another chat of the same stage keeps it open.
+        if !self.is_selected(&slug, stage) {
+            self.viewer = None;
+        }
+        self.notice = None;
         self.page = Page::Stage;
         (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
@@ -716,6 +958,13 @@ impl Workspace {
             .children(chips)
             .child(self.composer.clone())
             .children(sheet);
+        if let Some(v) = &self.viewer {
+            let pane = render_viewer(v, t, cx);
+            return h_resizable("viewer")
+                .child(resizable_panel().size_range(px(420.)..Pixels::MAX).child(center))
+                .child(resizable_panel().size(px(520.)).size_range(px(360.)..Pixels::MAX).child(pane))
+                .into_any_element();
+        }
         div()
             .flex()
             .size_full()
@@ -759,7 +1008,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
                 // A box that is not on the screen must not send.
                 if this.stage_on_screen() {
-                    this.composer.update(cx, |c, cx| c.send(window, cx));
+                    this.send_from_focus(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
@@ -772,6 +1021,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 _ if this.sheet_open => this.set_sheet_open(false, cx),
                 Some(_) => this.set_summary_open(false, cx),
+                None if this.achievements_open() => this.show_achievements(false, cx),
+                None if this.viewer.is_some() && this.stage_on_screen() => {
+                    this.viewer = None;
+                    cx.notify();
+                }
                 None if this.picked.is_some() => this.close_picker(cx),
                 None if this.page == Page::Stage && this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
                 None => cx.propagate(),
@@ -780,12 +1034,14 @@ impl Render for Workspace {
             .text_color(t.ink)
             .children(alert)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(render_sidebar(self, t, cx))
-                    .child(div().flex_1().min_w_0().child(main)),
+                div().flex().flex_1().min_h_0().child(render_sidebar(self, t, cx)).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(main)
+                        .children(self.toast.clone().map(|text| render_toast(text, t))),
+                ),
             )
             .children(notice)
             .children(sheet);
@@ -795,7 +1051,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Confirm, NewProjectEvent, ThreadEvent, Workspace};
+    use super::{Confirm, NewProjectEvent, Page, ThreadEvent, Workspace};
     use crate::views::thread::MessageAction;
     use gpui_kit::TestAppContext;
     use sdp_agents::{EngineUpdate, PersonMessage};
@@ -1323,6 +1579,371 @@ mod tests {
         ws.read_with(cx, |ws, _| assert!(ws.chat.is_some() && ws.chat != Some(id.clone())));
     }
 
+    /// Feature Lock is open and has a list of 2 features; the second one has no size.
+    fn with_features(cx: &mut TestAppContext) -> Shown<'_> {
+        use sdp_core::{Estimate, FeatureEstimate, Size};
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::FeatureLock);
+        let state = |status| sdp_core::StageState { status, ..Default::default() };
+        studio.write_stage(slug, StageKind::Discuss, &state(StageStatus::Locked)).unwrap();
+        studio.write_stage(slug, stage, &state(StageStatus::Active)).unwrap();
+        let ts = chrono::Utc::now();
+        let done = sdp_core::RunStatus::Done;
+        studio.append_thread(slug, stage, &ThreadEntry::run_started(ts, "fl", "pm", RunPurpose::FeatureList)).unwrap();
+        studio.append_thread(slug, stage, &ThreadEntry::run_ended(ts, "fl", done, "", None)).unwrap();
+        let f = |n: u32, size| FeatureEstimate {
+            id: format!("f{n}"),
+            name: format!("Feature {n}"),
+            size,
+            effort_hours: Some(8),
+            approach: "Plain.".into(),
+            order: Some(n),
+            risk: Some(sdp_core::Risk::Low),
+            start_day: Some(n),
+            end_day: Some(n),
+            ..Default::default()
+        };
+        let features = vec![f(1, Some(Size::S)), f(2, None)];
+        te.engine.save_estimate(slug, Estimate { features, ..Default::default() }).unwrap();
+        ws.update(cx, |ws, cx| ws.select(slug.into(), stage, cx));
+        cx.run_until_parked();
+        (te, ws, cx)
+    }
+
+    /// Lets the timers of the app run out.
+    fn wait(cx: &mut gpui_kit::VisualTestContext, ms: u64) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn toast_marks_seen(cx: &mut TestAppContext) {
+        use crate::shell::store::SettingsStore;
+        let (mut te, ws, cx) = with_features(cx);
+        let path = te.dir.path().join("settings.toml");
+        std::fs::write(&path, "studio_repo = \"/s\"\nfuture = 1\n").unwrap();
+        let read = || SettingsStore::open(path.clone()).0;
+        cx.update(|_, cx| cx.set_global(read()));
+        ws.update(cx, |ws, cx| ws.watch_badges(cx));
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.toast, None);
+            assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 0)]);
+        });
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, crate::views::feature_table::Column::Size, "M", cx));
+        table.update(cx, |t, cx| t.save(cx));
+        pump(&mut te, &ws, cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        pump(&mut te, &ws, cx);
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.toast.as_deref(), Some("Badge unlocked: First Lock"));
+            // The gate and the lock of 1 stage.
+            assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 150)]);
+        });
+        assert!(read().settings.seen_badges.contains("first-lock"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("future = 1"), "the other keys stay");
+        wait(cx, 4000);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.toast, None, "it goes away by itself"));
+        // The next start does not show it again.
+        let engine = te.engine.clone();
+        cx.update(|_, cx| cx.set_global(read()));
+        let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        again.update(cx, |ws, cx| ws.watch_badges(cx));
+        wait(cx, 1000);
+        again.read_with(cx, |ws, _| assert!(ws.toast.is_none() && ws.progress.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_achievements_page_opens_and_closes(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!((&ws.page, ws.title().as_deref()), (&Page::Achievements, Some("Achievements")));
+        });
+        cx.dispatch_action(super::CloseSheet);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Stage));
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Achievements, "the keys of a stage work on a stage"));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Stage, "a stage closes the page"));
+        // It closes to the page where the person was.
+        ws.update(cx, |ws, cx| {
+            ws.open_page(Page::Home, cx);
+            ws.show_achievements(true, cx);
+            ws.show_achievements(false, cx);
+        });
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, Page::Home));
+    }
+
+    type Table = gpui_kit::Entity<crate::views::feature_table::FeatureTable>;
+
+    fn table(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Table {
+        ws.read_with(cx, |ws, cx| ws.thread.read(cx).table())
+    }
+
+    /// What the engine told, as the app gets it.
+    fn pump(
+        te: &mut crate::test_util::TestEngine,
+        ws: &gpui_kit::Entity<Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        let news: Vec<_> = std::iter::from_fn(|| te.rx.try_recv().ok()).collect();
+        ws.update(cx, |ws, cx| ws.apply_updates(news, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn save_calls_engine(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (mut te, ws, cx) = with_features(cx);
+        let versions = |te: &crate::test_util::TestEngine| te.engine.estimate_versions("acme-crm").unwrap();
+        assert_eq!(versions(&te), [1]);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(labels(ws), ["Complete the feature list: size for 1 of 2 features"]);
+        });
+        let table = table(&ws, cx);
+        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Name, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Sign-in");
+        cx.simulate_keystrokes("enter");
+        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.draft_for_test().features[0].name == "Sign-in"));
+        // A lock with changes on screen would leave them out.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        ws.read_with(cx, |ws, _| assert!(ws.notice.as_ref().unwrap().contains("Save or discard")));
+        cx.run_until_parked();
+        let save = cx.debug_bounds("save-features").expect("a Save button");
+        cx.simulate_click(save.center(), gpui_kit::Modifiers::default());
+        assert_eq!(versions(&te), [1, 2]);
+        pump(&mut te, &ws, cx);
+        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        ws.read_with(cx, |ws, _| assert_eq!(labels(ws), ["Lock Feature Lock"]));
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "S", cx));
+        table.read_with(cx, |t, _| assert!(!t.is_dirty(), "a locked list does not change"));
+    }
+
+    /// The run starts from the saved list, so changes on screen would get lost.
+    #[gpui_kit::test]
+    fn no_agent_revises_the_list_while_there_are_unsaved_changes(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        table(&ws, cx).update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        let refused = |cx: &mut gpui_kit::VisualTestContext| {
+            let runs = te.engine.runs("acme-crm").unwrap();
+            assert_eq!(runs.len(), 1, "only the run that wrote the list: {runs:?}");
+            let text = ws.update(cx, |ws, _| ws.notice.take());
+            assert_eq!(text.as_deref(), Some("Save or discard your changes to the feature list first."));
+        };
+        type_in(&ws, cx, "/features split the import");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        refused(cx);
+        ws.update(cx, |ws, cx| ws.run_step(StepAction::MakeFeatureList, cx));
+        refused(cx);
+        ws.update(cx, |ws, cx| ws.retry_run("fl", cx));
+        refused(cx);
+        // The table is in Main. From another chat the person sees the table and the reason.
+        let chat = te.engine.new_chat("acme-crm", StageKind::FeatureLock, Memory::Shared, None).unwrap();
+        ws.update(cx, |ws, cx| ws.open_chat("acme-crm".into(), StageKind::FeatureLock, Some(chat.id), cx));
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.chat, None));
+        refused(cx);
+    }
+
+    /// The size comes from the disk entry: a very large file is never read.
+    #[gpui_kit::test]
+    fn an_open_file_that_grows_too_long_says_so(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let dir = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.md"), "# A\nOne").unwrap();
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", "research/x.md", "X", cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_some()));
+        std::fs::File::create(dir.join("x.md")).unwrap().set_len(600_000).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.viewer.is_none());
+            assert_eq!(ws.notice.as_deref(), Some("research/x.md is too long to show here."));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_does_not_take_unsaved_changes(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (mut te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        let other = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+        te.engine.save_estimate("acme-crm", other).unwrap();
+        pump(&mut te, &ws, cx);
+        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.is_behind()));
+        // Another stage and back: the changes are still there.
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
+        table.read_with(cx, |t, _| assert_eq!(t.draft_for_test().features[1].size, Some(sdp_core::Size::M)));
+        table.update(cx, |t, cx| t.restore(1, cx));
+        assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2], "first save or discard");
+        table.update(cx, |t, cx| t.discard(cx));
+        table.read_with(cx, |t, _| assert!(!t.is_dirty() && !t.is_behind()));
+        table.update(cx, |t, cx| t.restore(1, cx));
+        assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2, 3]);
+        table.read_with(cx, |t, _| assert_eq!((t.is_dirty(), t.draft_for_test().version), (false, 3)));
+    }
+
+    #[gpui_kit::test]
+    fn the_features_command_starts_the_run(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_features(cx);
+        type_in(&ws, cx, "/features split the import");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None));
+        let said = te.engine.chat_items("acme-crm", StageKind::FeatureLock, None).unwrap();
+        assert!(said.iter().any(|i| matches!(i, ThreadItem::Person { text, .. } if text == "split the import")));
+        let runs = te.engine.runs("acme-crm").unwrap();
+        assert_eq!(runs.iter().filter(|r| r.purpose == RunPurpose::FeatureList).count(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_research_file_opens_in_the_viewer(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let dir = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("billing.md"), "# Billing\nUse [Stripe](https://stripe.com).\n## Fees\nLow.").unwrap();
+        let file = "research/billing.md";
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", file, "Billing", cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            let v = ws.viewer.as_ref().unwrap();
+            assert_eq!((v.title.as_str(), v.sources.len()), ("Billing", 1));
+        });
+        // The draft stays behind the question.
+        type_in(&ws, cx, "is this right?");
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.ask_about_file(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(box_text(&ws, cx), "@product-trend-researcher about \"Billing\": is this right?");
+        // A new result shows at once.
+        std::fs::write(dir.join("billing.md"), "# Billing v2").unwrap();
+        let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
+        let update = EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.as_ref().unwrap().text.ends_with("v2")));
+        // Escape closes it, and so does another stage.
+        cx.dispatch_action(super::CloseSheet);
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none()));
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", file, "Billing", cx));
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none()));
+        // The file belongs to the stage page, so another page closes it.
+        ws.update(cx, |ws, cx| {
+            ws.select("acme-crm".into(), StageKind::Discuss, cx);
+            ws.open_file("artifacts", file, "Billing", cx);
+            assert!(ws.viewer.is_some());
+            ws.open_page(Page::Home, cx);
+            assert!(ws.viewer.is_none());
+            ws.select("acme-crm".into(), StageKind::FeatureLock, cx);
+        });
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", "../../../project.toml", "x", cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none() && ws.notice.is_some()));
+    }
+
+    /// ⌘↩ belongs to the field that has the focus.
+    #[gpui_kit::test]
+    fn send_key_works_in_the_focused_field_only(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let thread_len = |ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |_, _| te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().thread.len())
+        };
+        type_in(&ws, cx, "a draft");
+        ws.update(cx, |ws, cx| ws.set_confirm(Some(Confirm::Unlock), cx));
+        cx.update(|window, cx| {
+            let reason = ws.read(cx).unlock_reason.clone();
+            reason.update(cx, |s, cx| s.focus(window, cx));
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!((box_text(&ws, cx).as_str(), thread_len(&ws, cx)), ("a draft", 0), "the reason field sends nothing");
+        // A question card sends its answers, not the draft.
+        let q = sdp_core::Question {
+            id: "r1-q1".into(),
+            text: "When?".into(),
+            criterion: "constraints".into(),
+            gain: 3,
+            options: vec![],
+            web: false,
+        };
+        let cards = ws.read_with(cx, |ws, cx| ws.thread.read(cx).cards());
+        cx.update(|window, cx| {
+            cards.update(cx, |c, cx| {
+                c.set_data(Some(("acme-crm".into(), StageKind::Discuss)), vec![q], Default::default(), true, cx);
+                c.type_for_test("r1-q1", "March", window, cx);
+            })
+        });
+        // The cards are drawn by the workspace only under a score, so the key goes there by hand.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.send_from_focus(window, cx)));
+        assert_eq!(box_text(&ws, cx), "a draft");
+        let answers = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("inputs/answers.md");
+        assert!(std::fs::read_to_string(answers).unwrap().contains("A: March"));
+        // In the box, the draft goes out.
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.focus(window, cx)));
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(box_text(&ws, cx), "");
+    }
+
+    /// A sync can bring a review whose stage file is older.
+    #[gpui_kit::test]
+    fn the_ring_and_the_gate_line_show_1_score(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let review = sdp_core::PlanReview {
+            summary: "A CRM.".into(),
+            criteria: sdp_core::RUBRIC
+                .iter()
+                .map(|(id, _, _)| sdp_core::CriterionScore { id: id.to_string(), score: 72, reason: "ok".into() })
+                .collect(),
+            questions: vec![],
+            features: vec![sdp_core::FeatureBrief { name: "Login".into(), summary: "Email".into() }],
+        };
+        let file = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/plan-review.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_vec(&review).unwrap()).unwrap();
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        ws.read_with(cx, |ws, _| {
+            let view = ws.view.as_ref().unwrap();
+            assert_eq!((view.state.score, view.score()), (None, Some(72)));
+            assert!(view.gate.checks.iter().any(|c| c.needs.contains("now 72")), "{:?}", view.gate);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_old_notice_goes_away(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        let old = |cx: &mut gpui_kit::VisualTestContext| {
+            ws.update(cx, |ws, _| ws.notice = Some("Answers not sent".into()));
+        };
+        old(cx);
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "another stage"));
+        old(cx);
+        let cards = ws.read_with(cx, |ws, cx| ws.thread.read(cx).cards());
+        cards.update(cx, |_, cx| cx.emit(super::QuestionCardsEvent::Sent));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "a good send"));
+        old(cx);
+        type_in(&ws, cx, "hello");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "a sent message"));
+    }
+
     /// Types into the box like a person, key by key.
     fn keys(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, text: &str) {
         let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
@@ -1606,6 +2227,40 @@ mod tests {
             assert_eq!(on, [MessageAction::Copy, MessageAction::Edit]);
         });
         te.engine.cancel_all();
+    }
+
+    #[gpui_kit::test]
+    fn runs_that_wait_for_the_limit_can_be_cancelled(cx: &mut TestAppContext) {
+        let (mut te, ws, cx) = with_engine(crate::test_util::limit_engine(), cx);
+        open(&ws, cx, None);
+        // Gives the window what the engine says, until the view shows this many waiting runs.
+        let mut until = |cx: &mut gpui_kit::VisualTestContext, held: usize| {
+            for _ in 0..200 {
+                while let Ok(update) = te.rx.try_recv() {
+                    ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+                }
+                if ws.read_with(cx, |ws, _| ws.view.as_ref().is_some_and(|v| v.held == held)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("the view never showed {held} waiting runs");
+        };
+        let say = |text: &str| {
+            let msg = PersonMessage { text: text.into(), ..Default::default() };
+            te.engine.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        };
+        say("@product-manager one");
+        for _ in 0..200 {
+            if te.engine.limit().is_some() && te.engine.live_run_ids().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        say("@product-manager two");
+        until(cx, 1);
+        ws.update(cx, |ws, cx| ws.cancel_held(cx));
+        until(cx, 0);
     }
 
     #[gpui_kit::test]

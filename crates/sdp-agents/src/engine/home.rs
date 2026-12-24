@@ -165,7 +165,8 @@ impl Engine {
             if cfg.archived {
                 continue;
             }
-            for mut event in read_events(&self.studio.project_dir(&slug)) {
+            // Events that cannot be read must not hide the other projects.
+            for mut event in read_events(&self.studio.project_dir(&slug)).unwrap_or_default() {
                 if let Some(agent) = event.data["agent"].as_str() {
                     event.data["agent"] = json!(self.agent_name(agent));
                 }

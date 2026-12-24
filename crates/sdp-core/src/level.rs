@@ -1,6 +1,8 @@
 //! Model levels and the usage limit.
 
-use chrono::{DateTime, Utc};
+use std::fmt::Display;
+
+use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// How strong a model a run gets. Each backend maps a level to one of its models.
@@ -103,9 +105,28 @@ pub struct LimitStatus {
     pub used_pct: Option<u8>,
 }
 
+/// "at 14:05", or "on 25 Dec at 14:05" when the reset is not today.
+pub fn reset_text<Tz: TimeZone>(at: DateTime<Utc>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: Display,
+{
+    let at = at.with_timezone(&now.timezone());
+    let same_day = at.date_naive() == now.date_naive();
+    at.format(if same_day { "at %H:%M" } else { "on %-d %b at %H:%M" }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reset_on_another_day_names_the_day() {
+        let zone = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let now = zone.with_ymd_and_hms(2026, 12, 24, 23, 0, 0).unwrap();
+        let at = |h, m| Utc.with_ymd_and_hms(2026, 12, 24, h, m, 0).unwrap();
+        assert_eq!(reset_text(at(18, 29), &now), "at 23:59");
+        assert_eq!(reset_text(at(18, 35), &now), "on 25 Dec at 00:05", "the day of the person, not of UTC");
+    }
 
     #[test]
     fn lower_stops_at_fast() {

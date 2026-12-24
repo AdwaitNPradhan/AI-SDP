@@ -15,7 +15,8 @@ fn limits() -> RunLimits {
 
 /// The value after a flag, for each CLI call. None: the call has no such flag.
 fn values(h: &Harness, flag: &str) -> Vec<Option<String>> {
-    let value = |call: Vec<String>| call.iter().position(|a| a == flag).map(|i| call[i + 1].clone());
+    let start = format!("{flag}=");
+    let value = |call: Vec<String>| call.iter().find_map(|a| a.strip_prefix(&start)).map(str::to_string);
     h.calls().into_iter().map(value).collect()
 }
 
@@ -237,6 +238,61 @@ async fn a_new_score_and_a_run_by_hand_change_what_the_budget_holds() {
     h.until_runs_end(1).await;
     eventually(|| h.run_commits() == 4).await;
     assert_eq!(held(&h), None);
+}
+
+/// The budget holds the research on 2 features.
+async fn with_held_research() -> Harness {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.engine.set_limits(RunLimits { day_pause_usd: Some(0.01), ..limits() });
+    h.send("the plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| holds(&h) && h.run_commits() == 1).await;
+    h
+}
+
+fn holds(h: &Harness) -> bool {
+    h.engine.next_steps(SLUG, StageKind::Discuss).unwrap().iter().any(|s| s.action == StepAction::StartHeld)
+}
+
+fn write_status(h: &Harness, status: StageStatus) {
+    let studio = sdp_core::Studio::open(&h.root()).unwrap();
+    studio.write_stage(SLUG, StageKind::Discuss, &sdp_core::StageState { status, ..h.state() }).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_drops_what_the_budget_holds() {
+    let h = with_held_research().await;
+    h.engine.cancel_held(SLUG, StageKind::Discuss).unwrap();
+    assert!(!holds(&h));
+    h.engine.start_held(SLUG).unwrap();
+    assert_eq!((h.engine.live_runs(SLUG, StageKind::Discuss), started(&h.thread()).len()), (0, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_drops_what_the_budget_holds() {
+    let h = with_held_research().await;
+    // A teammate did the research, and a sync brought it.
+    for feature in ["Login", "Billing"] {
+        let file = h.stage_dir().join("artifacts").join(sdp_core::research_file(feature));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "Found.").unwrap();
+    }
+    write_status(&h, StageStatus::GatePassed);
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    h.engine.reopen(SLUG, StageKind::Discuss, "The client wants a map").unwrap();
+    assert!(!holds(&h), "an old list must not come back with the stage");
+}
+
+/// The lock of a teammate comes in with a sync, so no lock of this app dropped the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_stage_starts_nothing_that_the_budget_holds() {
+    let h = with_held_research().await;
+    write_status(&h, StageStatus::Locked);
+    let error = h.engine.start_held(SLUG).unwrap_err().to_string();
+    assert!(error.contains("Discuss is locked."), "{error}");
+    assert_eq!((h.engine.live_runs(SLUG, StageKind::Discuss), started(&h.thread()).len()), (0, 1));
+    write_status(&h, StageStatus::Active);
+    assert!(!holds(&h));
 }
 
 #[tokio::test(flavor = "multi_thread")]
