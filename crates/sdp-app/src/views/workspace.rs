@@ -101,6 +101,7 @@ impl Workspace {
         let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
             match (ev, this.selected.clone()) {
                 (ComposerEvent::Notice(text), _) => this.notice = Some(text.clone()),
+                (ComposerEvent::Sent, _) => this.notice = None,
                 (ComposerEvent::Command(command), Some((slug, stage))) => this.run_command(command, &slug, stage, cx),
                 (ComposerEvent::Opened(chat), Some((slug, stage))) => {
                     this.open_chat(slug, stage, Some(chat.clone()), cx)
@@ -111,10 +112,12 @@ impl Workspace {
         });
         let cards = thread.read(cx).cards();
         let cards_sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
-            if let QuestionCardsEvent::Notice(text) = ev {
-                this.notice = Some(text.clone());
-                cx.notify();
+            match ev {
+                QuestionCardsEvent::Notice(text) => this.notice = Some(text.clone()),
+                QuestionCardsEvent::Sent => this.notice = None,
+                QuestionCardsEvent::Resized => return,
             }
+            cx.notify();
         });
         let table = thread.read(cx).table();
         let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
@@ -482,6 +485,16 @@ impl Workspace {
         });
     }
 
+    /// ⌘↩ sends what the person types in: the box, or the answers of a question card.
+    fn send_from_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cards = self.thread.read(cx).cards();
+        if self.composer.read(cx).has_focus(window, cx) {
+            self.composer.update(cx, |c, cx| c.send(window, cx));
+        } else if cards.read(cx).has_focus(window, cx) {
+            cards.update(cx, |c, cx| c.send(cx));
+        }
+    }
+
     fn make_feature_list(&mut self, slug: &str, note: &str) {
         if let Err(e) = self.engine.rerun_feature_list(slug, note) {
             self.notice = Some(format!("The feature list did not start: {e}"));
@@ -774,6 +787,7 @@ impl Workspace {
         if !self.is_selected(&slug, stage) {
             self.viewer = None;
         }
+        self.notice = None;
         (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
         cx.notify();
@@ -854,7 +868,7 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
-                this.composer.update(cx, |c, cx| c.send(window, cx));
+                this.send_from_focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
@@ -1543,6 +1557,94 @@ mod tests {
         ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none()));
         ws.update(cx, |ws, cx| ws.open_file("artifacts", "../../../project.toml", "x", cx));
         ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none() && ws.notice.is_some()));
+    }
+
+    /// ⌘↩ belongs to the field that has the focus.
+    #[gpui_kit::test]
+    fn send_key_works_in_the_focused_field_only(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let thread_len = |ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |_, _| te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().thread.len())
+        };
+        type_in(&ws, cx, "a draft");
+        ws.update(cx, |ws, cx| ws.set_confirm(Some(Confirm::Unlock), cx));
+        cx.update(|window, cx| {
+            let reason = ws.read(cx).unlock_reason.clone();
+            reason.update(cx, |s, cx| s.focus(window, cx));
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!((box_text(&ws, cx).as_str(), thread_len(&ws, cx)), ("a draft", 0), "the reason field sends nothing");
+        // A question card sends its answers, not the draft.
+        let q = sdp_core::Question {
+            id: "r1-q1".into(),
+            text: "When?".into(),
+            criterion: "constraints".into(),
+            gain: 3,
+            options: vec![],
+            web: false,
+        };
+        let cards = ws.read_with(cx, |ws, cx| ws.thread.read(cx).cards());
+        cx.update(|window, cx| {
+            cards.update(cx, |c, cx| {
+                c.set_data(Some(("acme-crm".into(), StageKind::Discuss)), vec![q], Default::default(), true, cx);
+                c.type_for_test("r1-q1", "March", window, cx);
+            })
+        });
+        // The cards are drawn by the workspace only under a score, so the key goes there by hand.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.send_from_focus(window, cx)));
+        assert_eq!(box_text(&ws, cx), "a draft");
+        let answers = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("inputs/answers.md");
+        assert!(std::fs::read_to_string(answers).unwrap().contains("A: March"));
+        // In the box, the draft goes out.
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.focus(window, cx)));
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(box_text(&ws, cx), "");
+    }
+
+    /// A sync can bring a review whose stage file is older.
+    #[gpui_kit::test]
+    fn the_ring_and_the_gate_line_show_1_score(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let review = sdp_core::PlanReview {
+            summary: "A CRM.".into(),
+            criteria: sdp_core::RUBRIC
+                .iter()
+                .map(|(id, _, _)| sdp_core::CriterionScore { id: id.to_string(), score: 72, reason: "ok".into() })
+                .collect(),
+            questions: vec![],
+            features: vec![sdp_core::FeatureBrief { name: "Login".into(), summary: "Email".into() }],
+        };
+        let file = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/plan-review.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_vec(&review).unwrap()).unwrap();
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        ws.read_with(cx, |ws, _| {
+            let view = ws.view.as_ref().unwrap();
+            assert_eq!((view.state.score, view.score()), (None, Some(72)));
+            assert!(view.gate.checks.iter().any(|c| c.needs.contains("now 72")), "{:?}", view.gate);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_old_notice_goes_away(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        let old = |cx: &mut gpui_kit::VisualTestContext| {
+            ws.update(cx, |ws, _| ws.notice = Some("Answers not sent".into()));
+        };
+        old(cx);
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "another stage"));
+        old(cx);
+        let cards = ws.read_with(cx, |ws, cx| ws.thread.read(cx).cards());
+        cards.update(cx, |_, cx| cx.emit(super::QuestionCardsEvent::Sent));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "a good send"));
+        old(cx);
+        type_in(&ws, cx, "hello");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None, "a sent message"));
     }
 
     /// Types into the box like a person, key by key.

@@ -316,7 +316,10 @@ pub(super) fn save_answers(
     stage: StageKind,
     answers: &[sdp_core::Answer],
 ) -> Result<String, EngineError> {
+    // Everything that can fail comes before the write: an error must mean "not saved".
     let round = score_round(engine, project, stage)?;
+    let web = web_answers(engine, project, stage)?;
+    let review = read_review(engine, project, stage)?;
     let mut md = engine.studio.read_input(project, stage, ANSWERS_MD)?.unwrap_or_default();
     if !md.is_empty() {
         md.push(b'\n');
@@ -327,13 +330,11 @@ pub(super) fn save_answers(
     let data = json!({ "round": round, "count": answers.len(), "web_checked": web_checked });
     engine.event(project, stage, None, EventKind::AnswersSubmitted, data);
     // An answer on a web card is a check, also when the person wrote another text.
-    let web = web_answers(engine, project, stage)?;
     for id in answers.iter().map(|a| &a.question_id).filter(|id| web.contains_key(*id)) {
         engine.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": id }));
     }
 
     let done = sdp_core::answered_ids(&String::from_utf8_lossy(&md));
-    let review = read_review(engine, project, stage)?;
     let open: Vec<String> = review
         .iter()
         .flat_map(|r| &r.questions)

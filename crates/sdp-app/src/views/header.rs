@@ -27,7 +27,7 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
     let Some(view) = &ws.view else { return row };
     if stage == StageKind::Discuss {
         let bar = ws.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
-        row = row.child(score_ring(view.state.score, bar, t));
+        row = row.child(score_ring(view.score(), bar, t));
     }
     if !view.gate.checks.is_empty() {
         row = row.child(gate_line(&view.gate, t).flex_1().min_w_0().truncate());

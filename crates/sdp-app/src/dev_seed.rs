@@ -219,7 +219,11 @@ fn seed_review(stage: &std::path::Path) -> String {
         summary: "A CRM for a small B2B sales team. The scope is clear; sign-off and dates are open.".into(),
         criteria: RUBRIC
             .iter()
-            .map(|(id, _, _)| CriterionScore { id: id.to_string(), score: 72, reason: "Mostly covered.".into() })
+            .zip([90, 80, 75, 70, 35, 60, 85, 95])
+            .map(|((id, _, _), score)| {
+                let reason = if score < 50 { "Most features have no acceptance test." } else { "Mostly covered." };
+                CriterionScore { id: id.to_string(), score, reason: reason.into() }
+            })
             .collect(),
         questions: vec![
             q(1, "Who signs off each release?", "acceptance", 5, &["Client PM", "You", "Both"], false),

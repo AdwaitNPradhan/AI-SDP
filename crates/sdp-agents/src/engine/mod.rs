@@ -95,6 +95,9 @@ pub enum EngineError {
     UnknownAgent(String),
     #[error("{0}")]
     NotAllowed(String),
+    /// `submit_answers` wrote the answers, but the critic did not start.
+    #[error("Answers saved. The new score did not start: {0}")]
+    AnswersSaved(String),
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +123,13 @@ pub struct StageView {
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
+}
+
+impl StageView {
+    /// The ring, the gate line and the Summary show this number: the total of the latest valid review.
+    pub fn score(&self) -> Option<u8> {
+        self.review.as_ref().map(PlanReview::total).or(self.state.score)
+    }
 }
 
 /// Owned copies of what `sdp_core::FlowInput` borrows.
@@ -409,6 +419,7 @@ impl Engine {
             discuss::save_answers(self, project, stage, &answers)?
         };
         self.send(project, stage, PersonMessage { text: message, ..Default::default() }, false)
+            .map_err(|e| EngineError::AnswersSaved(e.to_string()))
     }
 
     /// Asks the critic to score the plan again with the files as they are now.

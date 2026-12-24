@@ -8,7 +8,7 @@ pub mod score_ring;
 pub mod stage_dots;
 
 pub use badge::badge;
-pub use chip::chip;
+pub use chip::{chip, with_label};
 pub use gate_line::gate_line;
 #[cfg(test)]
 pub use gate_line::gate_text;

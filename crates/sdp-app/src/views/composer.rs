@@ -32,6 +32,8 @@ fn pasted_dir() -> PathBuf {
 
 pub enum ComposerEvent {
     Notice(String),
+    /// A message went out.
+    Sent,
     /// The sent text is in a new chat, with this id.
     Opened(String),
     /// A `/` command that the workspace runs.
@@ -238,6 +240,10 @@ impl Composer {
         window.focus(&handle, cx);
     }
 
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     /// The brief of a new chat goes below what the person typed there, once.
     pub fn offer_brief(&mut self, place: Place, brief: &str, cx: &mut Context<Self>) {
         if !self.briefed.insert(place.clone()) {
@@ -322,6 +328,7 @@ impl Composer {
         };
         match done {
             Ok(fork) => {
+                cx.emit(ComposerEvent::Sent);
                 let before = self.edit.take().map(|e| e.before).unwrap_or_default();
                 let sent = self.swap(before, cx);
                 self.settle(window, cx);

@@ -50,8 +50,6 @@ pub fn save_pasted_image(
     }
 }
 
-pub use sdp_core::web_link;
-
 pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     let regular = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
