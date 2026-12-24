@@ -51,28 +51,59 @@ pub struct FileDiff {
     pub from: Option<String>,
     pub change: Change,
     pub binary: bool,
+    /// The rights before and after, when they changed: "100644" and "100755".
+    pub mode: Option<(String, String)>,
     pub added: usize,
     pub removed: usize,
     pub lines: Vec<DiffLine>,
 }
 
+impl FileDiff {
+    /// What changed in the file besides its lines.
+    fn facts(&self) -> String {
+        let from = self.from.as_ref().map(|from| format!(" (before: {from})")).unwrap_or_default();
+        let binary = if self.binary { " · binary file" } else { "" };
+        let mode = self.mode.as_ref().map(|(old, new)| format!(" · mode {old} → {new}")).unwrap_or_default();
+        format!("{from}{binary}{mode}")
+    }
+}
+
 /// Text of a diff for the screen and for a message: 1 line, with no sign that can hide or turn the text around it.
 fn clean(text: &str) -> String {
+    // The list of `is_hidden` in the reports of `sdp_core::work`, with the joiners and the line breaks of Unicode.
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
     };
     text.replace('\t', "    ").chars().map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect()
 }
 
-/// A path of git without its "a/" or "b/". Git writes a name with special signs as "\303\244.txt" in quotes.
+/// A line for the screen: a long one is cut, and "␍" shows the line end of Windows.
+fn shown(line: &str) -> String {
+    let (body, end) = line.strip_suffix('\r').map_or((line, ""), |body| (body, "␍"));
+    match body.char_indices().nth(MAX_CHARS) {
+        Some((at, _)) => format!("{}…{end}", clean(&body[..at])),
+        None => format!("{}{end}", clean(body)),
+    }
+}
+
+/// A path behind the "a/" or "b/" of git.
 fn path_of(raw: &str) -> String {
+    let name = name_of(raw);
+    name.strip_prefix("a/").or_else(|| name.strip_prefix("b/")).unwrap_or(&name).to_string()
+}
+
+/// Git writes a name with special signs as "\303\244.txt" in quotes.
+fn name_of(raw: &str) -> String {
     let raw = raw.trim_end_matches('\t');
-    let name = match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
-        Some(quoted) => unquote(quoted),
-        None => raw.to_string(),
-    };
-    clean(name.strip_prefix("a/").or_else(|| name.strip_prefix("b/")).unwrap_or(&name))
+    match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        Some(quoted) => clean(&unquote(quoted)),
+        None => clean(raw),
+    }
 }
 
 fn unquote(text: &str) -> String {
@@ -107,6 +138,10 @@ fn header_path(both: &str) -> String {
     path_of(half.trim_start())
 }
 
+fn too_long(text: &str) -> bool {
+    text.split_terminator('\n').nth(MAX_LINES).is_some()
+}
+
 /// "@@ -3,2 +4 @@": the first line and the count of the old and of the new part.
 fn hunk(line: &str) -> Option<[(u32, u32); 2]> {
     let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
@@ -118,13 +153,16 @@ fn hunk(line: &str) -> Option<[(u32, u32); 2]> {
     Some([part(old)?, part(new)?])
 }
 
-/// The files of the output of `git diff`.
+/// The files of the output of `git diff`. The caller must run git with
+/// `--src-prefix=a/ --dst-prefix=b/ --no-color --no-ext-diff`: a config of the repo can change these forms.
+/// A text of more than `MAX_LINES` lines gives its files and their counts, with no lines.
 pub fn parse_diff(text: &str) -> Vec<FileDiff> {
+    let keep = !too_long(text);
     let mut files: Vec<FileDiff> = vec![];
     // The next line numbers, and how many lines of the open part come. Only the counts tell "+++" in a file
     // from the "+++" of git.
     let [mut old, mut new] = [(0u32, 0u32); 2];
-    for line in text.lines() {
+    for line in text.split_terminator('\n') {
         // A diff that was cut ends inside a part: each line of a part starts with 1 of these signs.
         if !line.is_empty() && !line.starts_with([' ', '+', '-', '\\']) {
             (old.1, new.1) = (0, 0);
@@ -150,21 +188,29 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
             }
             file.added += usize::from(kind == LineKind::Added);
             file.removed += usize::from(kind == LineKind::Removed);
-            let text = if kind == LineKind::Info { line } else { line.get(1..).unwrap_or_default() };
-            file.lines.push(DiffLine { kind, number, text: clean(text) });
-        } else if let Some(parts) = hunk(line) {
-            [old, new] = parts;
-            file.lines.push(DiffLine { kind: LineKind::Info, number: 0, text: clean(line) });
-        } else if line.starts_with('\\') {
-            file.lines.push(DiffLine { kind: LineKind::Info, number: 0, text: clean(line) });
+            if keep {
+                let text = if kind == LineKind::Info { line } else { line.get(1..).unwrap_or_default() };
+                file.lines.push(DiffLine { kind, number, text: shown(text) });
+            }
+        } else if line.starts_with("@@ ") || line.starts_with('\\') {
+            if let Some(parts) = hunk(line) {
+                [old, new] = parts;
+            }
+            if keep {
+                file.lines.push(DiffLine { kind: LineKind::Info, number: 0, text: shown(line) });
+            }
+        } else if let Some(mode) = line.strip_prefix("old mode ") {
+            file.mode = Some((clean(mode), String::new()));
+        } else if let Some(mode) = line.strip_prefix("new mode ") {
+            file.mode = file.mode.take().map(|(old, _)| (old, clean(mode)));
         } else if line.starts_with("new file mode ") {
             file.change = Change::New;
         } else if line.starts_with("deleted file mode ") {
             file.change = Change::Removed;
         } else if let Some(from) = line.strip_prefix("rename from ") {
-            (file.change, file.from) = (Change::Renamed, Some(path_of(from)));
+            (file.change, file.from) = (Change::Renamed, Some(name_of(from)));
         } else if let Some(to) = line.strip_prefix("rename to ") {
-            file.path = path_of(to);
+            file.path = name_of(to);
         } else if let Some(path) = line.strip_prefix("--- ").or_else(|| line.strip_prefix("+++ ")) {
             if path != "/dev/null" {
                 file.path = path_of(path);
@@ -182,24 +228,40 @@ pub struct NotePlace {
     pub file: String,
     pub line: u32,
     pub removed: bool,
+    /// The number of the diff that the person saw: in a newer one, the same number is another line.
+    pub round: u32,
 }
 
 impl NotePlace {
-    fn label(&self) -> String {
+    /// `now`: the number of the diff on the screen.
+    fn label(&self, now: u32) -> String {
         let removed = if self.removed { " (removed)" } else { "" };
-        format!("{}, line {}{removed}", self.file, self.line)
+        let earlier = if self.round == now { "" } else { ", earlier version" };
+        format!("{}, line {}{removed}{earlier}", self.file, self.line)
     }
 }
 
-/// All notes as 1 message to the coder.
-pub fn notes_message(notes: &BTreeMap<NotePlace, String>) -> String {
-    let lines = notes.iter().map(|(place, text)| format!("- {}: {text}", place.label()));
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// The line that the person saw.
+    pub code: String,
+}
+
+pub type Notes = BTreeMap<NotePlace, Note>;
+
+/// All notes as 1 message to the coder. `now`: the number of the diff on the screen.
+pub fn notes_message(notes: &Notes, now: u32) -> String {
+    let lines = notes.iter().map(|(at, note)| format!("- {}: {}\n  Line: {}", at.label(now), note.text, note.code));
     std::iter::once("Notes on your changes:".to_string()).chain(lines).collect::<Vec<_>>().join("\n")
 }
 
 pub enum DiffEvent {
-    /// 1 message with all notes. The notes stay until `sent`, so a send that fails loses nothing.
-    Retry(String),
+    /// 1 message with all notes. They stay until the caller gives them to `sent`, so a send that fails loses nothing.
+    Retry {
+        message: String,
+        notes: Notes,
+    },
     OpenFolder,
 }
 
@@ -212,6 +274,7 @@ enum Row {
 
 struct Editor {
     place: NotePlace,
+    code: String,
     input: Entity<InputState>,
     _sub: Subscription,
 }
@@ -221,9 +284,11 @@ pub struct DiffView {
     rows: Vec<Row>,
     /// The row with the longest text: the list is as wide as this one.
     widest: usize,
-    /// The number of lines of a diff that is too long to show.
-    too_long: Option<usize>,
-    notes: BTreeMap<NotePlace, String>,
+    /// The diff is too long to show.
+    too_long: bool,
+    /// Goes up with each new diff.
+    round: u32,
+    notes: Notes,
     editor: Option<Editor>,
     scroll: UniformListScrollHandle,
 }
@@ -236,7 +301,8 @@ impl DiffView {
             files: vec![],
             rows: vec![],
             widest: 0,
-            too_long: None,
+            too_long: false,
+            round: 0,
             notes: BTreeMap::new(),
             editor: None,
             scroll: UniformListScrollHandle::new(),
@@ -245,49 +311,51 @@ impl DiffView {
         view
     }
 
-    /// A newer diff of the same task. The notes and the open text stay.
+    /// A newer diff of the same task. The notes and the open text stay, with the line that they are about.
     pub fn set_diff(&mut self, diff: &str, cx: &mut Context<Self>) {
         self.take(diff);
         cx.notify();
     }
 
     fn take(&mut self, diff: &str) {
-        self.files = parse_diff(diff);
-        self.too_long = Some(diff.lines().count()).filter(|n| *n > MAX_LINES);
+        let files = parse_diff(diff);
+        // The same diff again: the notes are still about these lines.
+        self.round += u32::from(files != self.files);
+        (self.files, self.too_long) = (files, too_long(diff));
         self.rows.clear();
-        for (i, file) in self.files.iter_mut().enumerate() {
+        for (i, file) in self.files.iter().enumerate() {
             self.rows.push(Row::File(i));
-            if self.too_long.is_some() {
-                file.lines = vec![];
-            }
             self.rows.extend((0..file.lines.len()).map(|line| Row::Line(i, line)));
         }
         let width = |row: &Row| match *row {
             Row::File(i) => self.files[i].path.chars().count(),
-            Row::Line(i, line) => self.files[i].lines[line].text.chars().count().min(MAX_CHARS),
+            Row::Line(i, line) => self.files[i].lines[line].text.chars().count(),
         };
         self.widest = (0..self.rows.len()).max_by_key(|i| width(&self.rows[*i])).unwrap_or(0);
     }
 
-    pub fn notes(&self) -> &BTreeMap<NotePlace, String> {
+    pub fn notes(&self) -> &Notes {
         &self.notes
     }
 
-    /// The message is on its way.
-    pub fn sent(&mut self, cx: &mut Context<Self>) {
-        self.notes.clear();
+    /// The message with these notes is on its way. A note that is new or changed since then stays.
+    pub fn sent(&mut self, sent: &Notes, cx: &mut Context<Self>) {
+        self.notes.retain(|place, note| sent.get(place) != Some(note));
         cx.notify();
     }
 
-    fn place(&self, file: usize, line: usize) -> Option<NotePlace> {
+    /// Where a note on this line goes, and the line. None: it takes no note.
+    fn place(&self, file: usize, line: usize) -> Option<(NotePlace, String)> {
         let file = self.files.get(file)?;
         let line = file.lines.get(line).filter(|l| l.kind != LineKind::Info)?;
-        Some(NotePlace { file: file.path.clone(), line: line.number, removed: line.kind == LineKind::Removed })
+        let removed = line.kind == LineKind::Removed;
+        let place = NotePlace { file: file.path.clone(), line: line.number, removed, round: self.round };
+        Some((place, line.text.clone()))
     }
 
-    fn open_note(&mut self, place: NotePlace, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_note(&mut self, place: NotePlace, code: String, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_note(cx); // the text of the line before
-        let text = self.notes.get(&place).cloned().unwrap_or_default();
+        let text = self.notes.get(&place).map(|note| note.text.clone()).unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text).placeholder("Your note"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
@@ -295,16 +363,16 @@ impl DiffView {
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        self.editor = Some(Editor { place, input, _sub: sub });
+        self.editor = Some(Editor { place, code, input, _sub: sub });
         cx.notify();
     }
 
     /// Takes the open text as the note of its line. No text: the line has no note.
     fn keep_note(&mut self, cx: &mut Context<Self>) {
-        let Some(Editor { place, input, .. }) = self.editor.take() else { return };
+        let Some(Editor { place, code, input, .. }) = self.editor.take() else { return };
         match input.read(cx).value().trim() {
             "" => _ = self.notes.remove(&place),
-            text => _ = self.notes.insert(place, text.to_string()),
+            text => _ = self.notes.insert(place, Note { text: text.to_string(), code }),
         }
         cx.notify();
     }
@@ -312,7 +380,8 @@ impl DiffView {
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.keep_note(cx);
         if !self.notes.is_empty() {
-            cx.emit(DiffEvent::Retry(notes_message(&self.notes)));
+            let message = notes_message(&self.notes, self.round);
+            cx.emit(DiffEvent::Retry { message, notes: self.notes.clone() });
         }
     }
 
@@ -352,7 +421,7 @@ impl DiffView {
             .focus_visible(move |s| s.bg(t.wash))
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(i, cx)))
             .child(div().flex_none().text_color(t.mute).child(sign))
-            .child(div().flex_1().min_w_0().truncate().child(file.path.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(format!("{}{}", file.path, file.facts())))
             .child(div().flex_none().text_color(t.accent).child(format!("+{}", file.added)))
             .child(div().flex_none().text_color(t.warn).child(format!("−{}", file.removed)))
     }
@@ -362,9 +431,7 @@ impl DiffView {
         let (i, at) = match row {
             Row::File(i) => {
                 let file = &self.files[i];
-                let from = file.from.as_ref().map(|from| format!(" (before: {from})")).unwrap_or_default();
-                let binary = if file.binary { " · binary file" } else { "" };
-                let name = format!("{}{from}{binary}", file.path);
+                let name = format!("{}{}", file.path, file.facts());
                 return base.bg(t.soft).font_weight(FontWeight::MEDIUM).child(name).into_any_element();
             }
             Row::Line(i, at) => (i, at),
@@ -376,22 +443,19 @@ impl DiffView {
             LineKind::Same => (" ", t.ink, None),
             LineKind::Info => (" ", t.mute, None),
         };
-        let mut text: String = line.text.chars().take(MAX_CHARS).collect();
-        if text.len() < line.text.len() {
-            text.push('…');
-        }
+        let text = line.text.clone();
         let base = base.when_some(bg, |d, bg| d.bg(bg)).text_color(color);
-        let Some(place) = self.place(i, at) else { return base.child(text).into_any_element() };
+        let Some((place, code)) = self.place(i, at) else { return base.child(text).into_any_element() };
         let mark = if self.notes.contains_key(&place) { "●" } else { " " };
         base.id(("diff-line", (i << 32) | at))
             .debug_selector(move || format!("diff-line-{i}-{at}"))
             .role(Role::Button)
-            .aria_label(format!("{}: {text}. Add a note", place.label()))
+            .aria_label(format!("{}: {text}. Add a note", place.label(self.round)))
             .tab_index(0)
             .cursor_pointer()
             .hover(move |s| s.bg(t.soft))
             .focus_visible(move |s| s.bg(t.line))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_note(place.clone(), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_note(place.clone(), code.clone(), window, cx)))
             .child(div().w(px(10.)).flex_none().text_color(t.accent).child(mark))
             .child(div().w(px(44.)).flex_none().text_color(t.mute).child(line.number.to_string()))
             .child(div().w(px(10.)).flex_none().child(sign))
@@ -401,8 +465,9 @@ impl DiffView {
 
     /// The open note, the other notes and the button that sends them all.
     fn notes_pane(&self, t: Tokens, cx: &mut Context<Self>) -> Div {
-        let list = self.notes.iter().enumerate().map(|(i, (place, text))| {
-            let (label, open, gone) = (place.label(), place.clone(), place.clone());
+        let list = self.notes.iter().enumerate().map(|(i, (place, note))| {
+            let (label, open, gone) = (place.label(self.round), place.clone(), place.clone());
+            let code = note.code.clone();
             let button = |id: &'static str, name: &'static str| {
                 let aria = format!("{name} the note on {label}");
                 Button::new((id, i)).xsmall().ghost().label(name).accessibility_label(aria)
@@ -411,11 +476,10 @@ impl DiffView {
                 .gap_2()
                 .items_start()
                 .child(div().flex_none().max_w(px(280.)).truncate().font_family(MONO).text_xs().child(label.clone()))
-                .child(div().flex_1().min_w_0().child(text.clone()))
-                .child(
-                    button("edit-note", "Edit")
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_note(open.clone(), window, cx))),
-                )
+                .child(div().flex_1().min_w_0().child(note.text.clone()))
+                .child(button("edit-note", "Edit").on_click(
+                    cx.listener(move |this, _, window, cx| this.open_note(open.clone(), code.clone(), window, cx)),
+                ))
                 .child(button("remove-note", "Remove").on_click(cx.listener(move |this, _, _, cx| {
                     this.notes.remove(&gone);
                     cx.notify();
@@ -423,16 +487,19 @@ impl DiffView {
         });
         let list = v_flex().id("diff-notes").max_h(px(160.)).overflow_y_scroll().gap_1().children(list);
         let editor = self.editor.as_ref().map(|e| {
-            v_flex().gap_1().child(div().font_family(MONO).text_xs().text_color(t.mute).child(e.place.label())).child(
-                h_flex().gap_2().child(div().flex_1().child(Input::new(&e.input).small())).child(
-                    Button::new("keep-note")
-                        .debug_selector(|| "keep-note".to_string())
-                        .small()
-                        .outline()
-                        .label("Add note")
-                        .on_click(cx.listener(|this, _, _, cx| this.keep_note(cx))),
-                ),
-            )
+            v_flex()
+                .gap_1()
+                .child(div().font_family(MONO).text_xs().text_color(t.mute).child(e.place.label(self.round)))
+                .child(
+                    h_flex().gap_2().child(div().flex_1().child(Input::new(&e.input).small())).child(
+                        Button::new("keep-note")
+                            .debug_selector(|| "keep-note".to_string())
+                            .small()
+                            .outline()
+                            .label("Add note")
+                            .on_click(cx.listener(|this, _, _, cx| this.keep_note(cx))),
+                    ),
+                )
         });
         v_flex()
             .flex_none()
@@ -480,8 +547,8 @@ impl Render for DiffView {
             .children(self.files.is_empty().then(|| div().p_3().text_sm().text_color(t.mute).child("No changes.")));
         let body = h_flex().flex_1().min_h_0().items_start().font_family(MONO).text_xs();
         let body = match self.too_long {
-            Some(lines) => {
-                let text = format!("This diff has {lines} lines. The app shows at most {MAX_LINES}.");
+            true => {
+                let text = format!("This diff has more than {MAX_LINES} lines, so the app shows only its files.");
                 let folder = Button::new("open-folder")
                     .debug_selector(|| "open-folder".to_string())
                     .small()
@@ -491,7 +558,7 @@ impl Render for DiffView {
                 let line = h_flex().flex_none().p_3().gap_3().text_sm().child(text).child(folder);
                 return root.child(line).child(body.child(files.size_full())).into_any_element();
             }
-            None => {
+            false => {
                 let rows = uniform_list(
                     "diff-rows",
                     self.rows.len(),
@@ -521,7 +588,7 @@ mod tests {
 
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-    use super::{Change, DiffEvent, DiffView, LineKind, MAX_LINES, clean, notes_message, parse_diff};
+    use super::{Change, DiffEvent, DiffView, LineKind, MAX_CHARS, MAX_LINES, clean, notes_message, parse_diff};
 
     const DIFF: &str = r#"diff --git a/src/app.rs b/src/app.rs
 index 1111111..2222222 100644
@@ -592,6 +659,21 @@ index 0000000..e69de29
     }
 
     #[test]
+    fn a_change_that_shows_no_text_is_seen() {
+        let files = parse_diff(
+            "diff --git a/a/x.rs b/b/x.rs\nsimilarity index 100%\nrename from a/x.rs\nrename to b/x.rs\n\
+             diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n\
+             diff --git a/w.txt b/w.txt\n--- a/w.txt\n+++ b/w.txt\n@@ -1 +1 @@\n-one\r\n+one\n",
+        );
+        assert_eq!((files[0].path.as_str(), files[0].from.as_deref()), ("b/x.rs", Some("a/x.rs")));
+        assert_eq!(files[2].lines[1].text, "one␍");
+        assert_eq!(files[2].lines[2].text, "one");
+        assert_eq!(files[1].facts(), " · mode 100644 → 100755");
+        let long = parse_diff(&format!("diff --git a/x b/x\n@@ -0,0 +1 @@\n+{}\n", "y".repeat(MAX_CHARS + 9)));
+        assert_eq!(long[0].lines[1].text, format!("{}…", "y".repeat(MAX_CHARS)));
+    }
+
+    #[test]
     fn text_that_is_not_a_good_diff_does_no_harm() {
         assert!(parse_diff("").is_empty() && parse_diff("+++ b/x\n@@ -1 +1 @@\n+a").is_empty());
         // Cut inside a part: the next file is still a file.
@@ -604,6 +686,9 @@ index 0000000..e69de29
         }
         // Signs that hide a text, or turn its direction, are seen.
         assert_eq!(clean("a\u{202e}b\u{200b}\tc\u{1b}[0m"), "a\u{fffd}b\u{fffd}    c\u{fffd}[0m");
+        let hidden = "\u{61c}\u{3164}\u{115f}\u{1160}\u{ffa0}\u{fe00}\u{fe0f}\u{e0000}\u{e0fff}\u{ad}\u{34f}\u{180b}\u{180f}\
+                      \u{2028}\u{2029}\u{fff9}\u{fffb}\u{200c}\u{200d}\u{2060}\u{feff}";
+        assert!(clean(hidden).chars().all(|c| c == '\u{fffd}'), "{:?}", clean(hidden).escape_unicode().to_string());
     }
 
     type Shown<'a> = (Entity<DiffView>, Rc<RefCell<Vec<String>>>, &'a mut VisualTestContext);
@@ -616,7 +701,7 @@ index 0000000..e69de29
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, ev: &DiffEvent, _| {
                 seen.borrow_mut().push(match ev {
-                    DiffEvent::Retry(text) => text.clone(),
+                    DiffEvent::Retry { message, .. } => message.clone(),
                     DiffEvent::OpenFolder => "folder".to_string(),
                 })
             })
@@ -647,14 +732,40 @@ index 0000000..e69de29
         cx.simulate_keystrokes("escape");
         click("diff-line-2-1", cx);
         cx.simulate_input("Why?");
-        let message = "Notes on your changes:\n- gone.txt, line 1 (removed): Why?\n- src/app.rs, line 2: Name it\n- \
-                       src/app.rs, line 2 (removed): Keep this";
+        let message = "Notes on your changes:\n- gone.txt, line 1 (removed): Why?\n  Line: one\n\
+                       - src/app.rs, line 2: Name it\n  Line: ++ counter;\n\
+                       - src/app.rs, line 2 (removed): Keep this\n  Line: -- a comment of SQL";
         click("retry-with-notes", cx);
         assert_eq!(*events.borrow(), [message]);
-        // The send can fail, and a newer diff can come: the notes keep their file and line.
-        view.update(cx, |v, cx| v.set_diff("", cx));
-        view.read_with(cx, |v, _| assert_eq!(notes_message(v.notes()), message));
-        view.update(cx, |v, cx| v.sent(cx));
+        // The same diff again changes nothing. A newer one can have other code at the same number.
+        view.update(cx, |v, cx| v.set_diff(DIFF, cx));
+        view.read_with(cx, |v, _| assert_eq!(notes_message(v.notes(), v.round), message));
+        let sent = view.read_with(cx, |v, _| v.notes().clone());
+        view.update(cx, |v, cx| v.set_diff(&DIFF.replace("counter", "total"), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let text = notes_message(v.notes(), v.round);
+            assert!(text.contains("- src/app.rs, line 2, earlier version: Name it\n  Line: ++ counter;"), "{text}");
+        });
+        // A note on the same number of the new diff is another note. The message before did not have it.
+        click("diff-line-0-3", cx);
+        cx.simulate_input("New");
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |v, cx| v.sent(&sent, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let text = "Notes on your changes:\n- src/app.rs, line 2: New\n  Line: ++ total;";
+            assert_eq!(notes_message(v.notes(), v.round), text);
+        });
+        // A note that changed after the message stays too.
+        let sent = view.read_with(cx, |v, _| v.notes().clone());
+        click("diff-line-0-3", cx);
+        cx.simulate_input(" text");
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |v, cx| v.sent(&sent, cx));
+        view.read_with(cx, |v, _| assert_eq!(v.notes().len(), 1));
+        let sent = view.read_with(cx, |v, _| v.notes().clone());
+        view.update(cx, |v, cx| v.sent(&sent, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("retry-with-notes").is_none());
     }
@@ -697,7 +808,7 @@ index 0000000..e69de29
         view.update(cx, |v, cx| v.set_diff(&long(MAX_LINES + 1), cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("diff-line-0-1").is_none() && cx.debug_bounds("diff-file-0").is_some());
-        view.read_with(cx, |v, _| assert_eq!(v.files[0].added, MAX_LINES - 3));
+        view.read_with(cx, |v, _| assert_eq!((v.files[0].added, v.files[0].lines.len()), (MAX_LINES - 3, 0)));
         click("open-folder", cx);
         assert_eq!(*events.borrow(), ["folder"]);
     }
