@@ -18,6 +18,8 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
         let mut list = v_flex().gap_px();
         for f in files {
             let path = dir.join(sub).join(f);
+            let (me, project) = (ws.me.clone(), slug.to_string());
+            let is_table = stage == StageKind::FeatureLock && sub == "artifacts" && f == "estimate.json";
             list = list.child(
                 div()
                     .id(SharedString::from(format!("{sub}-{f}")))
@@ -28,7 +30,12 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .hover(|d| d.bg(t.soft))
                     .truncate()
                     .child(if sub == "artifacts" { artifact_title(f, review) } else { f.clone() })
-                    .on_click(move |_, _, _| {
+                    .on_click(move |_, _, cx| {
+                        // The list opens as the table that the person can change.
+                        if is_table {
+                            let _ = me.update(cx, |ws, cx| ws.show_features(&project, cx));
+                            return;
+                        }
                         let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
                     }),
             );

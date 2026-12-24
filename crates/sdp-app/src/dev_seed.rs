@@ -68,7 +68,67 @@ pub fn seed(engine: &Engine) {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("thread file");
     std::io::Write::write_all(&mut f, lines.as_bytes()).expect("write seed");
     seed_chats(&stage, &slug);
+    if std::env::var_os("SDP_SEED_FEATURES").is_some() {
+        seed_features(engine, &stage, &slug);
+    }
     eprintln!("dev-seed: {slug} has {n} thread entries");
+}
+
+/// Feature Lock is open, and its list has 1 feature without a size.
+fn seed_features(engine: &Engine, stage: &std::path::Path, slug: &str) {
+    use sdp_core::{BuiltIn, Estimate, FeatureEstimate, Risk, Size, StageState, StageStatus};
+    let studio = sdp_core::Studio::open(stage.ancestors().nth(4).expect("studio root")).expect("studio");
+    let state = |status| StageState { status, ..Default::default() };
+    studio.write_stage(slug, StageKind::Discuss, &state(StageStatus::Locked)).expect("stage");
+    studio.write_stage(slug, StageKind::FeatureLock, &state(StageStatus::Active)).expect("stage");
+    let rows = [
+        ("Sign-in and roles", Some(Size::M), 16, "", Risk::Low, 1, 2),
+        ("Contacts and companies", Some(Size::L), 32, "f1", Risk::Low, 3, 6),
+        ("Deal pipeline", Some(Size::L), 30, "f2", Risk::Medium, 7, 10),
+        ("Billing", None, 20, "f1", Risk::High, 11, 13),
+    ];
+    let features = rows.into_iter().zip(1..).map(|((name, size, hours, dep, risk, start, end), n)| FeatureEstimate {
+        id: format!("f{n}"),
+        name: name.into(),
+        summary: "The team can use it from day 1.".into(),
+        scope_in: "Web only.".into(),
+        scope_out: "Mobile apps.".into(),
+        size,
+        effort_hours: Some(hours),
+        approach: "Use the module of the framework, and 1 table for each entity.".into(),
+        order: Some(n),
+        depends_on: if dep.is_empty() { vec![] } else { vec![dep.into()] },
+        risk: Some(risk),
+        risk_note: "The client did not decide the rules yet.".into(),
+        built_in: Some(BuiltIn::Prototype),
+        start_day: Some(start),
+        end_day: Some(end),
+    });
+    let list = Estimate { version: 0, notes: "4 features for the first release.".into(), features: features.collect() };
+    let answer = serde_json::to_value(&list).ok();
+    let (ts, agent) = (Utc::now(), "product-manager");
+    let mut end = ThreadEntry::run_ended(ts, "seed-list", RunStatus::Done, "", None);
+    if let ThreadEntry::RunEnded { structured, .. } = &mut end {
+        *structured = answer;
+    }
+    for e in [ThreadEntry::run_started(ts, "seed-list", agent, RunPurpose::FeatureList), end] {
+        studio.append_thread(slug, StageKind::FeatureLock, &e).expect("thread line");
+    }
+    engine.save_estimate(slug, list).expect("list");
+}
+
+/// SDP_SEED_FEATURES=1 opens Feature Lock; SDP_SEED_FEATURES=open also opens the first feature.
+pub fn show_features(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    let Ok(how) = std::env::var("SDP_SEED_FEATURES") else { return };
+    let Some((slug, _)) = ws.selected.clone() else { return };
+    ws.show_features(&slug, cx);
+    if how == "open" {
+        let table = ws.thread.read(cx).table();
+        table.update(cx, |t, cx| t.toggle("f1", cx));
+    }
 }
 
 /// 2 more chats in Discuss: 1 with a message and a reply, 1 with nothing in it.

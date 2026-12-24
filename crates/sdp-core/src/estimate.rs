@@ -65,6 +65,11 @@ pub enum BuiltIn {
 }
 
 impl FeatureEstimate {
+    /// The days are there, start at day 1 or later, and run forward.
+    pub fn days_ok(&self) -> bool {
+        matches!((self.start_day, self.end_day), (Some(start), Some(end)) if 1 <= start && start <= end)
+    }
+
     /// The first field that the gate needs and that has no usable value.
     pub fn first_missing(&self) -> Option<&'static str> {
         let fields = [
@@ -73,7 +78,7 @@ impl FeatureEstimate {
             ("approach", !self.approach.trim().is_empty()),
             ("order", self.order.is_some()),
             ("risk", self.risk.is_some()),
-            ("days", matches!((self.start_day, self.end_day), (Some(start), Some(end)) if 1 <= start && start <= end)),
+            ("days", self.days_ok()),
         ];
         fields.into_iter().find(|(_, ok)| !ok).map(|(name, _)| name)
     }

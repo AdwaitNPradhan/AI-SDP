@@ -16,6 +16,7 @@ use sdp_core::{
     Chapter, PlanReview, Question, RowKey, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem,
 };
 
+use super::feature_table::{FeatureTable, FeatureTableEvent};
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 use super::rail::{Rail, render_rail};
 
@@ -44,6 +45,9 @@ pub struct ThreadView {
     cards: Entity<QuestionCards>,
     /// The run id of the latest score card that holds a valid review.
     latest_score: Option<String>,
+    /// The feature list; drawn under the latest run that writes it.
+    table: Entity<FeatureTable>,
+    latest_list: Option<String>,
     /// False when the stage is locked.
     open: bool,
     /// The row whose text was copied last.
@@ -79,7 +83,13 @@ impl ThreadView {
         let cards = cx.new(|_| QuestionCards::new(engine.clone()));
         let sub = cx.subscribe(&cards, |this, _, ev: &QuestionCardsEvent, cx| {
             if let QuestionCardsEvent::Resized = ev {
-                this.remeasure_latest_score(cx);
+                this.remeasure_run(this.latest_score.clone(), cx);
+            }
+        });
+        let table = cx.new(|_| FeatureTable::new(engine.clone()));
+        let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
+            if let FeatureTableEvent::Resized = ev {
+                this.remeasure_run(this.latest_list.clone(), cx);
             }
         });
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
@@ -99,16 +109,22 @@ impl ThreadView {
             hint: None,
             cards,
             latest_score: None,
+            table,
+            latest_list: None,
             open: true,
             copied: None,
             chapters: vec![],
             chapters_open: false,
-            _subs: vec![sub, scrolled],
+            _subs: vec![sub, table_sub, scrolled],
         }
     }
 
     pub fn cards(&self) -> Entity<QuestionCards> {
         self.cards.clone()
+    }
+
+    pub fn table(&self) -> Entity<FeatureTable> {
+        self.table.clone()
     }
 
     /// The open questions and web answers of the shown stage, for the cards.
@@ -133,20 +149,23 @@ impl ThreadView {
         self.items.iter().rev().find_map(scored)
     }
 
-    /// The cards move to the newest score card: both rows change height.
-    fn update_latest_score(&mut self, cx: &mut Context<Self>) {
-        let latest = self.find_latest_score();
-        if latest != self.latest_score {
-            let before = std::mem::replace(&mut self.latest_score, latest);
-            if let Some(i) = before.and_then(|id| self.index_of(&id)) {
-                self.remeasure(i, cx);
-            }
-            self.remeasure_latest_score(cx);
+    fn find_latest_list(&self) -> Option<String> {
+        self.runs().rev().find(|r| r.purpose == RunPurpose::FeatureList).map(|r| r.run_id.clone())
+    }
+
+    /// The cards move to the newest score card, and the table to the newest list run: both rows
+    /// change height.
+    fn update_latest(&mut self, cx: &mut Context<Self>) {
+        let (score, list) = (self.find_latest_score(), self.find_latest_list());
+        if (&score, &list) != (&self.latest_score, &self.latest_list) {
+            let rows = [self.latest_score.take(), self.latest_list.take(), score.clone(), list.clone()];
+            (self.latest_score, self.latest_list) = (score, list);
+            rows.into_iter().for_each(|id| self.remeasure_run(id, cx));
         }
     }
 
-    fn remeasure_latest_score(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.latest_score.clone().and_then(|id| self.index_of(&id)) {
+    fn remeasure_run(&mut self, run_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(i) = run_id.and_then(|id| self.index_of(&id)) {
             self.remeasure(i, cx);
         }
     }
@@ -171,7 +190,7 @@ impl ThreadView {
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
         self.items = items;
-        self.latest_score = self.find_latest_score();
+        (self.latest_score, self.latest_list) = (self.find_latest_score(), self.find_latest_list());
         self.copied = None;
         self.chapters = sdp_core::chapters(&self.items);
         self.chapters_open = false;
@@ -215,7 +234,8 @@ impl ThreadView {
                     model,
                     usage: None,
                 };
-                self.push(ThreadItem::Run(run), cx)
+                self.push(ThreadItem::Run(run), cx);
+                self.update_latest(cx);
             }
             ThreadEntry::RunEnded { ts, run_id, status, text, structured, model, usage } => {
                 self.forget_live(&run_id, status, &text);
@@ -229,7 +249,7 @@ impl ThreadView {
                         r.model = model.or(r.model.take());
                     }
                     self.remeasure(i, cx);
-                    self.update_latest_score(cx);
+                    self.update_latest(cx);
                 }
             }
         }
@@ -449,6 +469,11 @@ impl ThreadView {
         self.latest_score.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
     }
 
+    /// Brings the feature table into view; it is part of the latest list run.
+    pub fn scroll_to_features(&mut self, cx: &mut Context<Self>) -> bool {
+        self.latest_list.clone().is_some_and(|id| self.scroll_to_run(&id, cx))
+    }
+
     fn index_of(&self, run_id: &str) -> Option<usize> {
         self.items.iter().rposition(|i| matches!(i, ThreadItem::Run(r) if r.run_id == run_id))
     }
@@ -523,10 +548,13 @@ impl ThreadView {
             ThreadItem::Run(run) => {
                 let latest = self.latest_score.as_deref() == Some(run.run_id.as_str());
                 let cards = (latest && !self.cards.read(cx).is_empty()).then(|| self.cards.clone());
+                let listed = self.latest_list.as_deref() == Some(run.run_id.as_str());
+                let table = (listed && !self.table.read(cx).is_empty()).then(|| self.table.clone());
                 let over = run.state != RunState::Running;
                 v_flex()
                     .gap_1()
                     .child(self.render_card(run, cards, me, t))
+                    .children(table)
                     .children(over.then(|| self.render_actions(i, run.started, me, t)))
             }
         };
@@ -591,6 +619,11 @@ impl ThreadView {
                 Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
                 None => markdown(run).into_any_element(),
             },
+            CardStatus::Done if run.purpose == RunPurpose::FeatureList => {
+                let n = run.structured.as_ref().and_then(|s| s["features"].as_array()).map_or(0, Vec::len);
+                let text = if n == 1 { "1 feature".to_string() } else { format!("{n} features") };
+                div().text_sm().text_color(t.mute).child(text).into_any_element()
+            }
             _ => markdown(run).into_any_element(),
         };
 

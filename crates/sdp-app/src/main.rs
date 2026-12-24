@@ -98,6 +98,8 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_chat);
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_features);
                 // Look checks: SDP_SEED_TYPE=@pro puts this text in the box as if the person typed it.
                 #[cfg(feature = "dev-seed")]
                 if let Ok(text) = std::env::var("SDP_SEED_TYPE") {

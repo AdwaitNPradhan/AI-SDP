@@ -7,9 +7,10 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
-use sdp_core::{ChatMeta, Memory, RowKey, StageKind, Step, StepAction, Summary, ThreadEntry};
+use sdp_core::{ChatMeta, Memory, RowKey, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry};
 
 use super::composer::{Composer, ComposerEvent};
+use super::feature_table::FeatureTableEvent;
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
 use super::popups::Command;
@@ -95,6 +96,13 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let table = thread.read(cx).table();
+        let table_sub = cx.subscribe(&table, |this, _, ev: &FeatureTableEvent, cx| {
+            if let FeatureTableEvent::Notice(text) = ev {
+                this.notice = Some(text.clone());
+                cx.notify();
+            }
+        });
         let thread_sub = cx.subscribe_in(&thread, window, |this, _, ev: &ThreadEvent, window, cx| match ev {
             ThreadEvent::Retry(run_id) => this.retry_run(run_id, cx),
             ThreadEvent::Resend(text) => this.resend(text, cx),
@@ -130,7 +138,7 @@ impl Workspace {
             summary: None,
             focus,
             me: cx.weak_entity(),
-            _subs: vec![sub, cards_sub, thread_sub],
+            _subs: vec![sub, cards_sub, table_sub, thread_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -187,6 +195,12 @@ impl Workspace {
                     }
                     th.set_context(bar, (researched.min(features), features), cx);
                     th.set_questions(questions, web, enabled, cx);
+                    if stage == StageKind::FeatureLock {
+                        let list = view.estimate.clone().unwrap_or_default();
+                        // A stale list waits for the new plan.
+                        let open = matches!(view.state.status, StageStatus::Active | StageStatus::GatePassed);
+                        th.table().update(cx, |table, cx| table.set_data(&slug, list, open, cx));
+                    }
                 });
                 self.composer.update(cx, |c, cx| {
                     c.set_target(Some(place.clone()), closed, cx);
@@ -303,6 +317,11 @@ impl Workspace {
                     self.notice = Some(format!("The new score did not start: {e}"));
                 }
             }
+            StepAction::FillFeatures => self.show_features(&slug, cx),
+            StepAction::MakeFeatureList => {
+                self.go_to(&slug, StageKind::FeatureLock, None, cx);
+                self.make_feature_list(&slug, "");
+            }
             StepAction::RetryRun(run_id) => {
                 // The Summary speaks of the active stage; the chips speak of the shown one.
                 let shown = self.selected.as_ref().map_or(StageKind::Discuss, |(_, k)| *k);
@@ -323,6 +342,18 @@ impl Workspace {
             _ => self.summary = summary,
         }
         cx.notify();
+    }
+
+    /// The table is in Main, under the run that wrote the list.
+    pub fn show_features(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.go_to(slug, StageKind::FeatureLock, None, cx);
+        self.thread.update(cx, |th, cx| th.scroll_to_features(cx));
+    }
+
+    fn make_feature_list(&mut self, slug: &str, note: &str) {
+        if let Err(e) = self.engine.rerun_feature_list(slug, note) {
+            self.notice = Some(format!("The feature list did not start: {e}"));
+        }
     }
 
     /// The person typed a command. Lock and Pass ask first, as their buttons do.
@@ -354,6 +385,10 @@ impl Workspace {
                     (false, false) => format!("Lock {} first. It needs: {needs}.", stage.label()),
                     (false, true) => format!("Lock {} first.", stage.label()),
                 });
+            }
+            Command::Features(note) if stage == StageKind::FeatureLock => {
+                self.go_to(slug, stage, None, cx);
+                self.make_feature_list(slug, note);
             }
             Command::Features(_) => self.notice = Some("/features works in Feature Lock only.".to_string()),
             // The box does these itself.
@@ -519,6 +554,11 @@ impl Workspace {
         self.confirm = None;
         let Some((slug, stage)) = self.selected.clone() else { return };
         match what {
+            // The lock takes the saved list. Changes on screen would silently stay out.
+            Confirm::Lock if stage == StageKind::FeatureLock && self.thread.read(cx).table().read(cx).is_dirty() => {
+                self.notice = Some("Save or discard your changes to the feature list first.".to_string());
+                self.show_features(&slug, cx);
+            }
             Confirm::Lock => match self.engine.lock(&slug, stage) {
                 Ok(_) => self.refresh_view(false, cx),
                 Err(e) => self.notice = Some(format!("Could not lock: {e}")),
@@ -1132,6 +1172,125 @@ mod tests {
         cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
         assert_eq!(box_text(&ws, cx), "@product-manager 2nd");
         ws.read_with(cx, |ws, _| assert!(ws.chat.is_some() && ws.chat != Some(id.clone())));
+    }
+
+    /// Feature Lock is open and has a list of 2 features; the second one has no size.
+    fn with_features(cx: &mut TestAppContext) -> Shown<'_> {
+        use sdp_core::{Estimate, FeatureEstimate, Size};
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::FeatureLock);
+        let state = |status| sdp_core::StageState { status, ..Default::default() };
+        studio.write_stage(slug, StageKind::Discuss, &state(StageStatus::Locked)).unwrap();
+        studio.write_stage(slug, stage, &state(StageStatus::Active)).unwrap();
+        let ts = chrono::Utc::now();
+        let done = sdp_core::RunStatus::Done;
+        studio.append_thread(slug, stage, &ThreadEntry::run_started(ts, "fl", "pm", RunPurpose::FeatureList)).unwrap();
+        studio.append_thread(slug, stage, &ThreadEntry::run_ended(ts, "fl", done, "", None)).unwrap();
+        let f = |n: u32, size| FeatureEstimate {
+            id: format!("f{n}"),
+            name: format!("Feature {n}"),
+            size,
+            effort_hours: Some(8),
+            approach: "Plain.".into(),
+            order: Some(n),
+            risk: Some(sdp_core::Risk::Low),
+            start_day: Some(n),
+            end_day: Some(n),
+            ..Default::default()
+        };
+        let features = vec![f(1, Some(Size::S)), f(2, None)];
+        te.engine.save_estimate(slug, Estimate { features, ..Default::default() }).unwrap();
+        ws.update(cx, |ws, cx| ws.select(slug.into(), stage, cx));
+        cx.run_until_parked();
+        (te, ws, cx)
+    }
+
+    type Table = gpui_kit::Entity<crate::views::feature_table::FeatureTable>;
+
+    fn table(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Table {
+        ws.read_with(cx, |ws, cx| ws.thread.read(cx).table())
+    }
+
+    /// What the engine told, as the app gets it.
+    fn pump(
+        te: &mut crate::test_util::TestEngine,
+        ws: &gpui_kit::Entity<Workspace>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) {
+        let news: Vec<_> = std::iter::from_fn(|| te.rx.try_recv().ok()).collect();
+        ws.update(cx, |ws, cx| ws.apply_updates(news, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn save_calls_engine(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (mut te, ws, cx) = with_features(cx);
+        let versions = |te: &crate::test_util::TestEngine| te.engine.estimate_versions("acme-crm").unwrap();
+        assert_eq!(versions(&te), [1]);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(labels(ws), ["Complete the feature list: size for 1 of 2 features"]);
+        });
+        let table = table(&ws, cx);
+        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Name, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Sign-in");
+        cx.simulate_keystrokes("enter");
+        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.draft_for_test().features[0].name == "Sign-in"));
+        // A lock with changes on screen would leave them out.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        ws.read_with(cx, |ws, _| assert!(ws.notice.as_ref().unwrap().contains("Save or discard")));
+        cx.run_until_parked();
+        let save = cx.debug_bounds("save-features").expect("a Save button");
+        cx.simulate_click(save.center(), gpui_kit::Modifiers::default());
+        assert_eq!(versions(&te), [1, 2]);
+        pump(&mut te, &ws, cx);
+        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        ws.read_with(cx, |ws, _| assert_eq!(labels(ws), ["Lock Feature Lock"]));
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "S", cx));
+        table.read_with(cx, |t, _| assert!(!t.is_dirty(), "a locked list does not change"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_does_not_take_unsaved_changes(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (mut te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        let other = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+        te.engine.save_estimate("acme-crm", other).unwrap();
+        pump(&mut te, &ws, cx);
+        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.is_behind()));
+        // Another stage and back: the changes are still there.
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
+        table.read_with(cx, |t, _| assert_eq!(t.draft_for_test().features[1].size, Some(sdp_core::Size::M)));
+        table.update(cx, |t, cx| t.restore(1, cx));
+        assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2], "first save or discard");
+        table.update(cx, |t, cx| t.discard(cx));
+        table.read_with(cx, |t, _| assert!(!t.is_dirty() && !t.is_behind()));
+        table.update(cx, |t, cx| t.restore(1, cx));
+        assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2, 3]);
+        table.read_with(cx, |t, _| assert_eq!((t.is_dirty(), t.draft_for_test().version), (false, 3)));
+    }
+
+    #[gpui_kit::test]
+    fn the_features_command_starts_the_run(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_features(cx);
+        type_in(&ws, cx, "/features split the import");
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(ws.notice, None));
+        let said = te.engine.chat_items("acme-crm", StageKind::FeatureLock, None).unwrap();
+        assert!(said.iter().any(|i| matches!(i, ThreadItem::Person { text, .. } if text == "split the import")));
+        let runs = te.engine.runs("acme-crm").unwrap();
+        assert_eq!(runs.iter().filter(|r| r.purpose == RunPurpose::FeatureList).count(), 2);
     }
 
     /// Types into the box like a person, key by key.

@@ -1,4 +1,5 @@
 pub mod composer;
+pub mod feature_table;
 pub mod header;
 pub mod new_project;
 pub mod parts;
