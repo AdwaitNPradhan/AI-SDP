@@ -84,6 +84,7 @@ pub(super) fn after_score(
                 person: None,
                 ..info.clone()
             };
+            engine.tell_again(info, RunStatus::Done);
             let dir = engine.studio.stage_dir(project, stage);
             let started = engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(dir));
             if started.is_err() {
@@ -347,6 +348,7 @@ pub(super) fn after_question_research(
             };
             // The CLI keeps a conversation under the folder it ran in, so the retry runs there.
             let first_dir = engine.studio.project_dir(project).join("runs").join(&info.run_id);
+            engine.tell_again(info, RunStatus::Done);
             // The agent only writes its answer again: no web tools.
             return engine.start_run(retry, schema_retry_message(&e), ToolPolicy::ReadOnly, Some(first_dir));
         }

@@ -73,6 +73,13 @@ pub enum EngineUpdate {
         stage: StageKind,
         state: StageState,
     },
+    /// The app runs the run that just ended again by itself, so that result does not count.
+    RunAgain {
+        project: String,
+        stage: StageKind,
+        /// How the run ended.
+        status: RunStatus,
+    },
     ProjectsChanged,
     Notice(String),
     /// The person must fix it outside the app.
@@ -1511,6 +1518,7 @@ impl Engine {
         {
             self.forget_session(info, id)?;
             let next = if info.person.is_some() {
+                self.tell_again(info, status);
                 "Sending the message again in a new conversation."
             } else {
                 "The next message starts a new conversation."
@@ -1655,6 +1663,11 @@ impl Engine {
     fn tell(&self, project: &str, stage: StageKind, chat: Option<&str>, entry: ThreadEntry) {
         let chat = chat.map(str::to_string);
         let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, chat, entry });
+    }
+
+    /// Say it before the new run starts: the first result does not count from now on.
+    fn tell_again(&self, info: &RunInfo, status: RunStatus) {
+        let _ = self.updates.send(EngineUpdate::RunAgain { project: info.project.clone(), stage: info.stage, status });
     }
 
     fn set_stage(&self, project: &str, stage: StageKind, state: &StageState) -> Result<(), EngineError> {

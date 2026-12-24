@@ -278,6 +278,21 @@ impl StageRuns {
         self.live += 1;
     }
 
+    /// The report is not sent, and the burst goes on.
+    pub fn resume(&mut self, report: RunsReport) {
+        self.done += report.done;
+        self.failed += report.failed;
+    }
+
+    /// The app runs this ended run again, so its result does not count.
+    pub fn again(&mut self, end: RunEnd) {
+        match end {
+            RunEnd::Done => self.done = self.done.saturating_sub(1),
+            RunEnd::Failed => self.failed = self.failed.saturating_sub(1),
+            RunEnd::Cancelled => {}
+        }
+    }
+
     /// The report when no run is live after this end; the counts then start again. `None` when only cancelled
     /// runs ended.
     pub fn ended(&mut self, end: RunEnd) -> Option<RunsReport> {
