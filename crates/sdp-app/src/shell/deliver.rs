@@ -37,6 +37,11 @@ pub trait Deliver {
 
 pub struct MacOs;
 
+/// What the app asks macOS for. macOS shows its dialog 1 time, so all of it must be in the first question.
+#[cfg(target_os = "macos")]
+const ASKED: objc2_user_notifications::UNAuthorizationOptions = objc2_user_notifications::UNAuthorizationOptions::Alert
+    .union(objc2_user_notifications::UNAuthorizationOptions::Badge);
+
 /// The type of our notifications for the library. With the tag of a note it is the id of the notification.
 struct NoteId;
 
@@ -87,9 +92,7 @@ async fn ask_macos(ask: bool) -> Permission {
 /// macOS answers on a thread of its own.
 #[cfg(target_os = "macos")]
 fn request(ask: bool, tx: tokio::sync::oneshot::Sender<Permission>) {
-    use objc2_user_notifications::{
-        UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter,
-    };
+    use objc2_user_notifications::{UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
     let tx = std::sync::Mutex::new(Some(tx));
     let answer = move |permission| {
         if let Some(tx) = tx.lock().ok().and_then(|mut tx| tx.take()) {
@@ -101,7 +104,7 @@ fn request(ask: bool, tx: tokio::sync::oneshot::Sender<Permission>) {
         let done = block2::RcBlock::new(move |granted: objc2::runtime::Bool, _: *mut objc2_foundation::NSError| {
             answer(if granted.as_bool() { Permission::Allowed } else { Permission::Refused })
         });
-        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+        center.requestAuthorizationWithOptions_completionHandler(ASKED, &done);
     } else {
         let done = block2::RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
             // SAFETY: macOS keeps the settings alive during the call.
@@ -123,6 +126,17 @@ fn has_bundle() -> bool {
 #[cfg(not(target_os = "macos"))]
 async fn ask_macos(_: bool) -> Permission {
     Permission::Unknown
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use objc2_user_notifications::UNAuthorizationOptions;
+
+    /// Without the badge, the number on the Dock icon can stay hidden.
+    #[test]
+    fn the_app_asks_for_notes_and_for_the_badge() {
+        assert!(super::ASKED.contains(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Badge));
+    }
 }
 
 /// Keeps what would go to macOS.

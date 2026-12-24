@@ -20,14 +20,22 @@ pub struct SetupView {
     error: Option<String>,
     deliver: Rc<dyn Deliver>,
     permission: Permission,
-    _sub: Subscription,
+    /// The person used the row of the notifications, so the app shows no hint about them later.
+    asked: bool,
+    _subs: [Subscription; 2],
 }
 
 impl EventEmitter<SetupDone> for SetupView {}
 
 impl SetupView {
     /// `studio`: the saved folder, when there is one.
-    pub fn new(error: Option<String>, studio: Option<PathBuf>, runner: Runner, cx: &mut Context<Self>) -> SetupView {
+    pub fn new(
+        error: Option<String>,
+        studio: Option<PathBuf>,
+        runner: Runner,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SetupView {
         let checks = cx.new(|cx| Checks::new(studio, true, runner, cx));
         let mut seen = checks.read(cx).studio.clone();
         let sub = cx.observe(&checks, move |this, checks, cx| {
@@ -39,14 +47,22 @@ impl SetupView {
             }
             cx.notify();
         });
+        // The person can come back from System Settings.
+        let back = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.read_permission(false, cx);
+            }
+        });
         let deliver = Rc::new(MacOs);
-        let mut view = SetupView { checks, error, deliver, permission: Permission::Unknown, _sub: sub };
+        let mut view =
+            SetupView { checks, error, deliver, permission: Permission::Unknown, asked: false, _subs: [sub, back] };
         view.read_permission(false, cx);
         view
     }
 
     /// `ask`: the person clicked "Allow notifications". Only then macOS can open its dialog.
     fn read_permission(&mut self, ask: bool, cx: &mut Context<Self>) {
+        self.asked |= ask;
         let answer = self.deliver.permission(ask, cx);
         cx.spawn(async move |this, cx| {
             let permission = answer.await;
@@ -80,11 +96,13 @@ impl SetupView {
         let checks = self.checks.read(cx);
         let studio = checks.studio.clone();
         let ready = studio.is_some();
+        let asked = self.asked;
         let claude = checks.claude.as_ref().map(|p| p.to_string_lossy().into_owned());
         let saved = SettingsStore::change(cx, |s| {
             if let Some(studio) = studio {
                 s.studio_repo = studio;
             }
+            s.prefs.notes_hint_done |= asked;
             if bundled {
                 s.agents_dir = None;
             }
@@ -258,7 +276,7 @@ mod tests {
 
     fn view<'a>(fake: &Arc<Fake>, studio: &Path, cx: &'a mut TestAppContext) -> Shown<'a> {
         let (fake, studio) = (fake.clone(), studio.to_path_buf());
-        cx.add_window_view(|_, cx| SetupView::new(None, Some(studio), fake, cx))
+        cx.add_window_view(|window, cx| SetupView::new(None, Some(studio), fake, window, cx))
     }
 
     fn ready(view: &Entity<SetupView>, cx: &mut VisualTestContext) -> bool {
@@ -275,8 +293,8 @@ mod tests {
     fn start_is_off_until_the_checks_pass(cx: &mut TestAppContext) {
         let (d, _) = settings(cx);
         let fake = Fake::good();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let view = SetupView::new(None, Some(d.path().to_path_buf()), fake, cx);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let view = SetupView::new(None, Some(d.path().to_path_buf()), fake, window, cx);
             assert!(view.checks.read(cx).results.is_none() && !view.checks.read(cx).can_start());
             view
         });
@@ -306,7 +324,16 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(macos.asked.get(), 1);
             view.read_with(cx, |v, _| assert!(v.notes_text().unwrap().contains(text)));
+            // The person changes it in System Settings and comes back.
+            macos.permission.set(Permission::Allowed);
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| assert_eq!(v.notes_text(), Some("Notifications are on.")));
         }
+        // The hint in the app is for a person who did not use this row.
+        view.update(cx, |v, cx| v.open(false, cx));
+        cx.update(|_, cx| assert!(SettingsStore::settings(cx).prefs.notes_hint_done));
     }
 
     #[gpui_kit::test]

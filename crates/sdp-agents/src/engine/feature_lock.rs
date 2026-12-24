@@ -110,6 +110,7 @@ pub(super) fn after_feature_list(
                 person: None,
                 ..info.clone()
             };
+            engine.tell_again(info, RunStatus::Done);
             start(engine, retry, discuss::schema_retry_message(&e))
         }
         Err(e) => engine.note(&info.project, STAGE, None, format!("The feature list failed: {e}")),

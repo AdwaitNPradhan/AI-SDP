@@ -129,7 +129,7 @@ impl AppRoot {
     ) {
         shell::dock_badge::set_badge(0); // the count of the engine before
         let runner = self.runner.clone();
-        let setup = cx.new(|cx| SetupView::new(error, studio, runner, cx));
+        let setup = cx.new(|cx| SetupView::new(error, studio, runner, window, cx));
         let sub = cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
             this.start(SettingsStore::settings(cx).clone(), window, cx);
             cx.notify();

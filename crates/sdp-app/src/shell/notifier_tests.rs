@@ -2,17 +2,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Local, Utc};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use sdp_agents::{EngineUpdate, HomeProject, PushProblem};
 use sdp_core::{
-    LimitState, Mute, NeedItem, ProjectConfig, RunPurpose, RunStatus, RunUsage, StageKind, StageState, StageStatus,
-    StepAction, ThreadEntry, Track,
+    LimitState, Mute, NeedItem, ProjectConfig, RunDot, RunPurpose, RunStatus, RunUsage, StageKind, StageState,
+    StageStatus, StepAction, ThreadEntry, Track,
 };
 
 use super::{MuteChoice, Permission, line, prefs, push_note};
 use crate::shell::alerts::{Alert, AlertAction, AlertId, push_alert};
 use crate::shell::deliver::fake::Fake;
-use crate::shell::pages::Page;
+use crate::shell::pages::{Page, SettingsSection};
 use crate::shell::store::SettingsStore;
 use crate::test_util::{TestEngine, test_engine};
 use crate::views::workspace::{Workspace, bind_keys};
@@ -104,6 +104,21 @@ fn show_needs(ws: &Entity<Workspace>, needs: Vec<NeedItem>, cx: &mut VisualTestC
     cx.run_until_parked();
 }
 
+fn ready_to_lock() -> NeedItem {
+    let stage = StageKind::Discuss;
+    need("beta-shop", "Beta Shop", stage, StepAction::Lock(stage), "Ready to lock")
+}
+
+/// Home shows a live run in Beta Shop, or no run.
+fn show_run(ws: &Entity<Workspace>, live: bool, cx: &mut VisualTestContext) {
+    let home = ws.read_with(cx, |ws, _| ws.home.clone());
+    home.update(cx, |home, _| {
+        for project in &mut home.data.as_mut().unwrap().projects {
+            project.runs = if live && project.slug == "beta-shop" { vec![RunDot::Running] } else { vec![] };
+        }
+    });
+}
+
 fn questions(n: usize) -> NeedItem {
     let text = format!("Answer {n} questions · about +9");
     need("acme-crm", "Acme CRM", StageKind::Discuss, StepAction::AnswerQuestions, &text)
@@ -120,11 +135,41 @@ fn the_first_list_sends_nothing(cx: &mut TestAppContext) {
     show_needs(&ws, vec![questions(2)], cx);
     wait(cx, 2000);
     assert!(toasts(&ws, cx).is_empty(), "a new count is not a new item");
-    let lock =
-        need("beta-shop", "Beta Shop", StageKind::Discuss, StepAction::Lock(StageKind::Discuss), "Ready to lock");
+    let lock = ready_to_lock();
     let retry = StepAction::RetryRun("r1".into());
     let retry = need("beta-shop", "Beta Shop", StageKind::FeatureLock, retry, "Retry research: Secret feature");
     show_needs(&ws, vec![lock, questions(2), retry], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Beta Shop · Discuss — ready to lock"]);
+}
+
+/// A live run hides "Ready to lock" and the new score. Their return after the run is not news.
+#[gpui_kit::test]
+fn a_need_that_a_run_hid_is_not_new_after_it(cx: &mut TestAppContext) {
+    let (_te, ws, _fake, cx) = start(cx);
+    let discuss = StageKind::Discuss;
+    let score = || need("beta-shop", "Beta Shop", discuss, StepAction::Rescore, "Re-score");
+    let ask = || need("beta-shop", "Beta Shop", discuss, StepAction::AnswerQuestions, "Answer 2 questions");
+    show_needs(&ws, vec![ready_to_lock(), score(), ask()], cx);
+    wait(cx, 2000);
+    wait(cx, 4000);
+    assert!(toasts(&ws, cx).is_empty());
+    show_run(&ws, true, cx);
+    show_needs(&ws, vec![], cx);
+    show_run(&ws, false, cx);
+    show_needs(&ws, vec![ready_to_lock(), score()], cx);
+    wait(cx, 2000);
+    assert!(toasts(&ws, cx).is_empty(), "{:?}", toasts(&ws, cx));
+    // A run does not hide questions: these are new ones.
+    show_run(&ws, true, cx);
+    show_needs(&ws, vec![ask()], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Beta Shop · Discuss — 2 questions wait for you"]);
+    wait(cx, 4000);
+    // The gate closed: the stage is still not ready after the run.
+    show_run(&ws, false, cx);
+    show_needs(&ws, vec![], cx);
+    show_needs(&ws, vec![ready_to_lock()], cx);
     wait(cx, 2000);
     assert_eq!(toasts(&ws, cx), ["Beta Shop · Discuss — ready to lock"]);
 }
@@ -177,6 +222,32 @@ fn research_after_a_score_is_the_same_burst(cx: &mut TestAppContext) {
     tell(&ws, vec![ended("acme-crm", stage, "b", RunStatus::Cancelled)], cx);
     wait(cx, 2000);
     assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 2 runs are done."]);
+}
+
+/// A lost session, or a reply that is not valid: only the last result counts.
+#[gpui_kit::test]
+fn a_run_that_the_app_starts_again_counts_once(cx: &mut TestAppContext) {
+    let (_te, ws, _fake, cx) = start(cx);
+    let stage = StageKind::Discuss;
+    let again = |status| EngineUpdate::RunAgain { project: "acme-crm".into(), stage, status };
+    for first in [RunStatus::Failed, RunStatus::Done] {
+        run(&ws, "acme-crm", stage, first, cx);
+        tell(&ws, vec![again(first)], cx);
+        wait(cx, 2000);
+        assert!(toasts(&ws, cx).is_empty(), "{:?}", toasts(&ws, cx));
+        run(&ws, "acme-crm", stage, RunStatus::Done, cx);
+        wait(cx, 2000);
+        assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 1 run is done."]);
+        wait(cx, 4000);
+    }
+    // Another run of the stage is live, and 1 is done.
+    tell(&ws, ["a", "b", "c"].map(|id| started("acme-crm", stage, id)).to_vec(), cx);
+    tell(&ws, vec![ended("acme-crm", stage, "a", RunStatus::Done)], cx);
+    tell(&ws, vec![ended("acme-crm", stage, "b", RunStatus::Failed), again(RunStatus::Failed)], cx);
+    tell(&ws, vec![started("acme-crm", stage, "d"), ended("acme-crm", stage, "d", RunStatus::Failed)], cx);
+    tell(&ws, vec![ended("acme-crm", stage, "c", RunStatus::Done)], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 2 runs are done. 1 run failed."]);
 }
 
 #[gpui_kit::test]
@@ -250,7 +321,17 @@ fn a_mute_takes_the_waiting_toasts_away_and_ends_at_its_time(cx: &mut TestAppCon
         assert!(mute.is_muted(Utc::now() + chrono::Duration::minutes(59)));
         assert!(!mute.is_muted(Utc::now() + chrono::Duration::minutes(61)));
     });
-    assert!(ws.read_with(cx, |ws, _| ws.notifier.mute_timer.is_some()));
+    run(&ws, "acme-crm", StageKind::Discuss, RunStatus::Done, cx);
+    wait(cx, 59 * 60_000);
+    assert!(toasts(&ws, cx).is_empty());
+    run(&ws, "acme-crm", StageKind::Discuss, RunStatus::Failed, cx);
+    wait(cx, 2000);
+    assert!(toasts(&ws, cx).is_empty(), "still muted");
+    wait(cx, 60_000);
+    cx.update(|_, cx| assert_eq!(super::muted_tip(cx), None));
+    run(&ws, "acme-crm", StageKind::Discuss, RunStatus::Done, cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 1 run is done."]);
     assert!(super::mute_text(MuteChoice::Tomorrow.mute()).unwrap().contains("08:00"));
     assert_eq!(super::mute_text(Mute::Until(Utc::now())), None);
 }
@@ -287,8 +368,14 @@ fn muted_in_the_top_bar_names_the_time(cx: &mut TestAppContext) {
     let (_te, ws, _fake, cx) = start(cx);
     let t = cx.update(|_, cx| crate::theme::Tokens::get(cx));
     assert!(cx.update(|_, cx| super::render_muted(&ws, t, cx).is_none()));
-    ws.update(cx, |ws, cx| ws.set_mute(MuteChoice::Hour.mute(), cx));
+    let at = Local::now() + chrono::Duration::minutes(5);
+    ws.update(cx, |ws, cx| ws.set_mute(Mute::Until(at.to_utc()), cx));
     assert!(cx.update(|_, cx| super::render_muted(&ws, t, cx).is_some()));
+    let tip = cx.update(|_, cx| super::muted_tip(cx)).unwrap();
+    assert!(tip.starts_with("Muted until ") && tip.contains(&at.format("%H:%M").to_string()), "{tip}");
+    ws.update(cx, |ws, cx| ws.set_mute(Mute::UntilTurnedOn, cx));
+    let tip = cx.update(|_, cx| super::muted_tip(cx)).unwrap();
+    assert_eq!(tip, "Muted until you turn it on. Click to turn the notifications on.");
 }
 
 #[gpui_kit::test]
@@ -444,7 +531,7 @@ fn the_limit_gives_an_alert_and_a_note_and_ends(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| ws.watch_limit(Utc::now() + chrono::Duration::days(3), cx));
     wait(cx, 2000);
     assert!(alerts(cx).is_empty());
-    assert_eq!(fake.lines()[1], "The subscription limit is over — Runs can start again.");
+    assert_eq!(fake.lines()[1], "Runs can start again");
 }
 
 #[gpui_kit::test]
@@ -493,6 +580,98 @@ fn the_cost_of_today_warns_once_a_day(cx: &mut TestAppContext) {
     change(cx, |s| s.prefs.day_warned_on = Local::now().date_naive().pred_opt());
     end(cx);
     assert_eq!(fake.lines(), [want, want], "the next day");
+}
+
+#[gpui_kit::test]
+fn the_cost_alert_of_yesterday_goes_away_when_the_person_comes_back(cx: &mut TestAppContext) {
+    let (_te, ws, fake, cx) = start(cx);
+    let day = Local::now().date_naive();
+    let come_back = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    show_needs(&ws, vec![], cx);
+    ws.update(cx, |ws, cx| {
+        let text = "Today's cost passed $5.00.".into();
+        ws.alerts.raise(Alert { id: AlertId::Budget, text, action: AlertAction::None, details: None });
+        ws.notifier.warned_on = Some(day);
+        cx.notify();
+    });
+    come_back(cx);
+    assert_eq!((ws.read_with(cx, |ws, _| ws.alerts.len()), fake.badge.get()), (1, Some(1)));
+    ws.update(cx, |ws, _| ws.notifier.warned_on = day.pred_opt());
+    come_back(cx);
+    assert_eq!((ws.read_with(cx, |ws, _| ws.alerts.len()), fake.badge.get()), (0, Some(0)));
+}
+
+/// A change of a folder in Settings makes a new engine and a new workspace in the same window.
+#[gpui_kit::test]
+fn an_old_note_opens_its_stage_after_a_restart_of_the_engine(cx: &mut TestAppContext) {
+    let (te, ws, fake, cx) = start(cx);
+    cx.deactivate_window();
+    run(&ws, "beta-shop", StageKind::Discuss, RunStatus::Done, cx);
+    wait(cx, 2000);
+    let open = fake.sent.borrow()[0].1.clone();
+    let engine = te.engine.clone();
+    let new = cx.update(|window, cx| cx.new(|cx| Workspace::new(engine, window, cx)));
+    cx.update(|window, cx| open(window, cx));
+    new.read_with(cx, |ws, _| assert_eq!(ws.title().as_deref(), Some("Beta Shop · Discuss")));
+}
+
+#[gpui_kit::test]
+fn a_note_of_a_project_that_is_gone_opens_home(cx: &mut TestAppContext) {
+    let (te, ws, fake, cx) = start(cx);
+    cx.deactivate_window();
+    run(&ws, "beta-shop", StageKind::Discuss, RunStatus::Done, cx);
+    wait(cx, 2000);
+    std::fs::remove_dir_all(te.engine.studio_root().join("projects/beta-shop")).unwrap();
+    ws.update(cx, |ws, cx| ws.open_page(Page::Agents, cx));
+    let open = fake.sent.borrow()[0].1.clone();
+    cx.update(|window, cx| open(window, cx));
+    ws.read_with(cx, |ws, _| {
+        assert_eq!(ws.page, Page::Home);
+        assert_eq!(ws.notice.as_deref(), Some("This project is not in the studio any more."));
+    });
+}
+
+/// A person with a studio from before never saw the first-run card.
+#[gpui_kit::test]
+fn a_hint_shows_until_the_person_uses_or_closes_it(cx: &mut TestAppContext) {
+    let not_asked = || Fake::new(true, Permission::NotAsked, Permission::Allowed);
+    let (te, ws, fake, cx) = start_with(test_engine(), not_asked(), cx);
+    let path = te.dir.path().join("settings.toml");
+    let shown = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("notes-hint").is_some()
+    };
+    let alerts = ws.read_with(cx, |ws, _| ws.alerts.len());
+    assert!(shown(cx) && alerts == 0, "it is no alert");
+    for (bundled, permission) in [(false, Permission::Unknown), (true, Permission::Refused)] {
+        ws.update(cx, |ws, cx| {
+            ws.notifier.deliver = Fake::new(bundled, permission, permission);
+            ws.read_permission(false, cx);
+        });
+        assert!(!shown(cx), "{permission:?}");
+    }
+    for button in ["notes-hint-open", "notes-hint-close"] {
+        cx.update(|_, cx| cx.set_global(SettingsStore::open(te.dir.path().join(format!("{button}.toml"))).0));
+        ws.update(cx, |ws, cx| {
+            ws.notifier.deliver = fake.clone();
+            ws.open_page(Page::Home, cx);
+            ws.read_permission(false, cx);
+        });
+        assert!(shown(cx));
+        let at = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        assert!(!shown(cx));
+        let settings = Page::Settings(SettingsSection::Notifications);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.page == settings), button == "notes-hint-open");
+        let file = std::fs::read_to_string(te.dir.path().join(format!("{button}.toml"))).unwrap();
+        assert!(file.contains("notes_hint_done = true"), "{file}");
+    }
+    assert_eq!(fake.asked.get(), 0, "the hint does not ask macOS");
+    assert!(!path.exists() || !std::fs::read_to_string(&path).unwrap().contains("notes_hint_done"));
 }
 
 #[gpui_kit::test]

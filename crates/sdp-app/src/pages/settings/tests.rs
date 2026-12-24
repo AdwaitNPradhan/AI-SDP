@@ -146,12 +146,15 @@ fn each_kind_has_its_switches(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("note-Limit-In app").is_none() && cx.debug_bounds("note-Limit-macOS").is_some());
         click("note-RunsDone-In app", cx);
         assert!(saved(&te).contains("in_app_off = [\"runs_done\"]"), "{}", saved(&te));
-        click("note-RunsDone-macOS", cx);
-        assert!(saved(&te).contains("system_off = [\"runs_done\"]"), "{}", saved(&te));
         click("note-RunsDone-In app", cx);
         assert_eq!(fake.asked.get(), 0, "only a macOS switch that goes on asks");
+        // Without the permission the switch is off, so the click turns it on.
         click("note-RunsDone-macOS", cx);
         assert_eq!(fake.asked.get(), 1);
+        assert!(!saved(&te).contains("runs_done"), "{}", saved(&te));
+        click("note-RunsDone-macOS", cx);
+        assert!(saved(&te).contains("system_off = [\"runs_done\"]"), "{}", saved(&te));
+        click("note-RunsDone-macOS", cx);
         assert!(!saved(&te).contains("runs_done"), "{}", saved(&te));
         click("switch-dock-badge", cx);
         assert!(saved(&te).contains("dock_badge = false"), "{}", saved(&te));
@@ -168,9 +171,11 @@ fn each_kind_has_its_switches(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_section_asks_macos_and_sends_a_test(cx: &mut TestAppContext) {
     let fake = Fake::new(true, Permission::NotAsked, Permission::Allowed);
-    with_macos(&fake, cx, |(_te, _ws, _page, cx)| {
+    with_macos(&fake, cx, |(_te, _ws, page, cx)| {
         assert_eq!(fake.asked.get(), 0);
         assert!(cx.debug_bounds("test-note").is_none());
+        let text = page.read_with(cx, |p, cx| p.macos_text("help", cx));
+        assert!(text.starts_with("Off. macOS shows nothing until you allow it."), "{text}");
         click("allow-notes", cx);
         assert_eq!(fake.asked.get(), 1);
         click("test-note", cx);
