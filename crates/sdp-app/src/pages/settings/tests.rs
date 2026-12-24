@@ -224,6 +224,34 @@ fn a_draft_stops_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_draft_on_a_locked_stage_can_be_discarded(cx: &mut TestAppContext) {
+    let (te, ws, page, cx) = start(SettingsSection::Models, cx);
+    let restarts = watch_restarts(&ws, cx);
+    ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+    cx.run_until_parked();
+    let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+    cx.update(|window, cx| composer.update(cx, |c, cx| c.set_text("my draft", window, cx)));
+    let locked = StageState { status: StageStatus::Locked, ..Default::default() };
+    sdp_core::Studio::open(&te.dir.path().join("studio"))
+        .unwrap()
+        .write_stage("acme-crm", StageKind::Discuss, &locked)
+        .unwrap();
+    ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |c, cx| c.unsent(cx).is_some()));
+    let button = cx.debug_bounds("discard-draft").expect("the locked box shows the draft with a way out");
+    cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |c, cx| c.unsent(cx).is_none()));
+    assert!(cx.debug_bounds("discard-draft").is_none());
+    ws.update(cx, |ws, cx| ws.open_page(Page::Settings(SettingsSection::Models), cx));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| p.use_folder(Folder::Agents, None, cx));
+    cx.run_until_parked();
+    assert_eq!(restarts.get(), 1);
+}
+
+#[gpui_kit::test]
 fn the_remote_row_shows_the_host_only(cx: &mut TestAppContext) {
     let te = crate::test_util::test_engine();
     let studio = te.dir.path().join("studio");

@@ -639,7 +639,7 @@ impl Render for FeatureTable {
         }
         let rows: Vec<Div> =
             self.draft.features.iter().enumerate().map(|(i, f)| self.render_feature(i, f, t, cx)).collect();
-        let behind = self.is_behind(cx).then(|| {
+        let behind = (self.enabled && self.is_behind(cx)).then(|| {
             let text = format!(
                 "Version {} came in while you changed version {}. Save keeps your list as the next version.",
                 self.saved.version, self.draft.version
