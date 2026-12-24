@@ -31,7 +31,7 @@ pub struct Frame {
     pub people: Vec<Walker>,
     /// The place and the frame of "You". None: there is no project.
     pub you: Option<((f32, f32), usize)>,
-    /// The id of the person with the ring: under the pointer, or with the keyboard focus.
+    /// The id of the person with the ring: under the pointer, with the keyboard focus, or next to "You".
     pub marked: Option<String>,
 }
 
