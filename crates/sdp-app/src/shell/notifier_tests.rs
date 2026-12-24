@@ -143,23 +143,35 @@ fn the_first_list_sends_nothing(cx: &mut TestAppContext) {
     assert_eq!(toasts(&ws, cx), ["Beta Shop · Discuss — ready to lock"]);
 }
 
-/// A live run hides "Ready to lock" and the new score. Their return after the run is not news.
+/// A live run hides "Ready to lock". Its return after the run is not news.
 #[gpui_kit::test]
 fn a_need_that_a_run_hid_is_not_new_after_it(cx: &mut TestAppContext) {
     let (_te, ws, _fake, cx) = start(cx);
     let discuss = StageKind::Discuss;
     let score = || need("beta-shop", "Beta Shop", discuss, StepAction::Rescore, "Re-score");
     let ask = || need("beta-shop", "Beta Shop", discuss, StepAction::AnswerQuestions, "Answer 2 questions");
-    show_needs(&ws, vec![ready_to_lock(), score(), ask()], cx);
+    show_needs(&ws, vec![ready_to_lock(), ask()], cx);
     wait(cx, 2000);
     wait(cx, 4000);
     assert!(toasts(&ws, cx).is_empty());
     show_run(&ws, true, cx);
     show_needs(&ws, vec![], cx);
     show_run(&ws, false, cx);
-    show_needs(&ws, vec![ready_to_lock(), score()], cx);
+    show_needs(&ws, vec![ready_to_lock()], cx);
     wait(cx, 2000);
     assert!(toasts(&ws, cx).is_empty(), "{:?}", toasts(&ws, cx));
+    // The person started a new score, and it brought nothing: this is news.
+    show_needs(&ws, vec![ready_to_lock(), score()], cx);
+    wait(cx, 2000);
+    wait(cx, 4000);
+    show_run(&ws, true, cx);
+    show_needs(&ws, vec![], cx);
+    show_run(&ws, false, cx);
+    show_needs(&ws, vec![ready_to_lock(), score()], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx).len(), 1, "{:?}", toasts(&ws, cx));
+    wait(cx, 4000);
+    show_needs(&ws, vec![ready_to_lock()], cx);
     // A run does not hide questions: these are new ones.
     show_run(&ws, true, cx);
     show_needs(&ws, vec![ask()], cx);
@@ -248,6 +260,19 @@ fn a_run_that_the_app_starts_again_counts_once(cx: &mut TestAppContext) {
     tell(&ws, vec![ended("acme-crm", stage, "c", RunStatus::Done)], cx);
     wait(cx, 2000);
     assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 2 runs are done. 1 run failed."]);
+    wait(cx, 4000);
+    // The other results of a burst do not wait for the new run, and a new run that is over at once still counts.
+    tell(&ws, ["a", "b"].map(|id| started("acme-crm", stage, id)).to_vec(), cx);
+    tell(&ws, ["a", "b"].map(|id| ended("acme-crm", stage, id, RunStatus::Done)).to_vec(), cx);
+    tell(&ws, vec![again(RunStatus::Done)], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 1 run is done."]);
+    wait(cx, 4000);
+    run(&ws, "acme-crm", stage, RunStatus::Failed, cx);
+    run(&ws, "acme-crm", stage, RunStatus::Failed, cx);
+    tell(&ws, vec![again(RunStatus::Failed)], cx);
+    wait(cx, 2000);
+    assert_eq!(toasts(&ws, cx), ["Acme CRM · Discuss — 1 run failed."]);
 }
 
 #[gpui_kit::test]

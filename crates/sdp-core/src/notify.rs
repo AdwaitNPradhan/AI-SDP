@@ -249,6 +249,20 @@ pub struct RunsReport {
 }
 
 impl RunsReport {
+    fn new(done: usize, failed: usize) -> Option<Self> {
+        let kind = if failed > 0 { NoteKind::RunFailed } else { NoteKind::RunsDone };
+        (done + failed > 0).then_some(Self { kind, done, failed })
+    }
+
+    /// The app runs 1 of these runs again, so its result does not count. `None`: no other run is in the report.
+    pub fn without(self, end: RunEnd) -> Option<Self> {
+        match end {
+            RunEnd::Done => Self::new(self.done.saturating_sub(1), self.failed),
+            RunEnd::Failed => Self::new(self.done, self.failed.saturating_sub(1)),
+            RunEnd::Cancelled => Some(self),
+        }
+    }
+
     /// The text of the note, for example "2 runs are done. 1 run failed."
     pub fn body(&self) -> String {
         let done = match self.done {
@@ -307,8 +321,7 @@ impl StageRuns {
             return None;
         }
         let StageRuns { done, failed, .. } = std::mem::take(self);
-        let kind = if failed > 0 { NoteKind::RunFailed } else { NoteKind::RunsDone };
-        (done + failed > 0).then_some(RunsReport { kind, done, failed })
+        RunsReport::new(done, failed)
     }
 }
 

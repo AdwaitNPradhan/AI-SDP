@@ -1464,10 +1464,11 @@ impl Engine {
         self.commit(&path, &format!("Run {} {word} ({})", info.agent, info.project));
         if lost_session(&info, status, &text)
             && let Some((text, model)) = info.person.clone()
-            && let Err(e) =
-                self.start_person_run(&info.project, info.stage, info.chat.as_deref(), &info.agent, text, model)
         {
-            self.notice(format!("Could not send the message to {} again: {e}", info.agent));
+            match self.start_person_run(&info.project, info.stage, info.chat.as_deref(), &info.agent, text, model) {
+                Ok(_) => self.tell_again(&info, status),
+                Err(e) => self.notice(format!("Could not send the message to {} again: {e}", info.agent)),
+            }
         }
         self.start_waiting(&info.key());
     }
@@ -1518,7 +1519,6 @@ impl Engine {
         {
             self.forget_session(info, id)?;
             let next = if info.person.is_some() {
-                self.tell_again(info, status);
                 "Sending the message again in a new conversation."
             } else {
                 "The next message starts a new conversation."
@@ -1665,7 +1665,7 @@ impl Engine {
         let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, chat, entry });
     }
 
-    /// Say it before the new run starts: the first result does not count from now on.
+    /// Say it when the new run has its start or its place in the queue. When that fails, the first result counts.
     fn tell_again(&self, info: &RunInfo, status: RunStatus) {
         let _ = self.updates.send(EngineUpdate::RunAgain { project: info.project.clone(), stage: info.stage, status });
     }

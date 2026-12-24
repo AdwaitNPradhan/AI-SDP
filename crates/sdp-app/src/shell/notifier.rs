@@ -30,9 +30,10 @@ const TOAST: Duration = Duration::from_secs(4);
 /// The toasts that wait behind the one on the screen.
 const QUEUE: usize = 3;
 
-/// The rows of "Needs you" that `flow` takes away while a run is live (`NeedId::action`). Questions are not here: a
-/// score can bring new ones.
-const HIDDEN_BY_A_RUN: [&str; 4] = ["lock", "rescore", "make_feature_list", "fill_features"];
+/// The rows of "Needs you" that `flow` takes away while any run is live (`NeedId::action`). Questions are not here: a
+/// score can bring new ones. "Re-score" and "Make the feature list" go away only for their own run, so their return
+/// says that this run brought nothing.
+const HIDDEN_BY_A_RUN: [&str; 2] = ["lock", "fill_features"];
 
 type StageKey = (String, StageKind);
 
@@ -113,12 +114,13 @@ impl Notifier {
                 }
                 EngineUpdate::RunAgain { project, stage, status } => {
                     let key = (project.clone(), *stage);
-                    let runs = self.runs.entry(key.clone()).or_default();
-                    // The burst goes on: the new run brings the result that counts.
+                    let end = run_end(*status);
+                    // The new run waits for its start, or it is over already.
                     if let Some(report) = self.reports.remove(&key) {
-                        runs.resume(report);
+                        self.reports.extend(report.without(end).map(|report| (key, report)));
+                    } else if let Some(runs) = self.runs.get_mut(&key) {
+                        runs.again(end);
                     }
-                    runs.again(run_end(*status));
                 }
                 EngineUpdate::Stage { project, stage, state } => {
                     let before = self.statuses.insert((project.clone(), *stage), state.status);
