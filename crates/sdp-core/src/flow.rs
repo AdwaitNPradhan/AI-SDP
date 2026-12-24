@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Estimate, GateCheck, GateReport, Level, LimitState, LimitStatus, PlanReview, ProjectConfig, RunPurpose, StageKind,
-    StageState, WebAnswer,
+    StageState, StageStatus, WebAnswer,
 };
 
 /// A gate run writes what a gate reads (the score, the feature list). Its model stays fixed, so
@@ -41,6 +41,7 @@ pub enum RunDot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunBrief {
     pub run_id: String,
+    pub stage: StageKind,
     pub agent: String,
     pub purpose: RunPurpose,
     pub state: RunDot,
@@ -102,10 +103,226 @@ pub fn gate(stage: StageKind, input: &FlowInput) -> GateReport {
     GateReport { passed, checks }
 }
 
+/// What a click on a step does. More kinds can come, so a `match` needs a fallback arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StepAction {
+    AnswerQuestions,
+    CheckWebAnswers,
+    Rescore,
+    RetryRun(String),
+    Lock(StageKind),
+    Pass(StageKind),
+    OpenStage(StageKind),
+    None,
+}
+
+impl StepAction {
+    /// Only the person can do it, and the project stands still until then.
+    pub fn waits_on_person(&self) -> bool {
+        matches!(
+            self,
+            StepAction::AnswerQuestions | StepAction::CheckWebAnswers | StepAction::Lock(_) | StepAction::Pass(_)
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub label: String,
+    /// About how many points it adds to the score.
+    pub gain: Option<u32>,
+    pub action: StepAction,
+}
+
+impl Step {
+    fn new(label: impl Into<String>, action: StepAction) -> Step {
+        Step { label: label.into(), gain: None, action }
+    }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The questions that wait for the person: the open ones, and the web answers to check.
+fn questions<'a>(input: &FlowInput<'a>) -> (Vec<&'a crate::Question>, Vec<&'a crate::Question>) {
+    let in_research = |id: &str| {
+        input.runs.iter().any(|r| {
+            matches!(r.state, RunDot::Waiting | RunDot::Running)
+                && matches!(&r.purpose, RunPurpose::QuestionResearch { question_id } if question_id == id)
+        })
+    };
+    input
+        .review
+        .iter()
+        .flat_map(|r| &r.questions)
+        .filter(|q| !input.answered.contains(&q.id) && !in_research(&q.id))
+        .partition(|q| !input.web_answers.contains_key(&q.id))
+}
+
+fn discuss_steps(input: &FlowInput) -> Vec<Step> {
+    // Only the last run of a job counts: a retry replaces the run before it.
+    let mut jobs: Vec<&RunBrief> = vec![];
+    for r in input.runs.iter().filter(|r| r.stage == StageKind::Discuss) {
+        jobs.retain(|j| j.purpose != r.purpose);
+        jobs.push(r);
+    }
+    let live = |r: &RunBrief| matches!(r.state, RunDot::Waiting | RunDot::Running);
+    let gain = |qs: &[&crate::Question]| Some(qs.iter().map(|q| u32::from(q.gain)).sum()).filter(|g| *g > 0);
+    let mut steps = vec![];
+
+    let (open, web) = questions(input);
+    if !open.is_empty() {
+        let label = format!("Answer {}", count(open.len(), "question", "questions"));
+        steps.push(Step { label, gain: gain(&open), action: StepAction::AnswerQuestions });
+    }
+    if !web.is_empty() {
+        let label = format!("Check {}", count(web.len(), "web answer", "web answers"));
+        steps.push(Step { label, gain: gain(&web), action: StepAction::CheckWebAnswers });
+    }
+
+    let score_run = jobs.iter().find(|r| r.purpose == RunPurpose::Score);
+    let score_comes = score_run.is_some_and(|r| live(r) || r.state == RunDot::Interrupted);
+    let new_answers = input.review.iter().flat_map(|r| &r.questions).any(|q| input.answered.contains(&q.id));
+    let failed = input.stages.get(&StageKind::Discuss).is_some_and(|s| s.score_failed);
+    if (new_answers || failed) && !score_comes {
+        steps.push(Step::new("Re-score", StepAction::Rescore));
+    }
+
+    let running = |f: fn(&RunPurpose) -> bool| jobs.iter().filter(|r| live(r) && f(&r.purpose)).count();
+    if running(|p| matches!(p, RunPurpose::Research { .. })) > 0 {
+        let total = input.review.map_or(0, |r| r.features.len());
+        let label = format!("Research is running ({} of {total} done)", input.researched.min(total));
+        steps.push(Step::new(label, StepAction::None));
+    }
+    let web_runs = running(|p| matches!(p, RunPurpose::QuestionResearch { .. }));
+    if web_runs > 0 {
+        let label = format!("Web research is running ({})", count(web_runs, "question", "questions"));
+        steps.push(Step::new(label, StepAction::None));
+    }
+
+    for r in &jobs {
+        let label = match &r.purpose {
+            RunPurpose::Research { feature } => format!("Retry research: {feature}"),
+            RunPurpose::QuestionResearch { .. } => "Retry the web research".to_string(),
+            RunPurpose::Score if r.state == RunDot::Interrupted => "Retry the score".to_string(),
+            _ => continue,
+        };
+        if matches!(r.state, RunDot::Failed | RunDot::Interrupted) {
+            steps.push(Step::new(label, StepAction::RetryRun(r.run_id.clone())));
+        }
+    }
+    steps
+}
+
+/// What to do next in a stage, the most useful step first.
+pub fn next_steps(stage: StageKind, input: &FlowInput) -> Vec<Step> {
+    let status = |k: StageKind| input.stages.get(&k).map_or(StageStatus::NotStarted, |s| s.status);
+    let mut steps = match stage {
+        _ if status(stage) == StageStatus::Locked => vec![],
+        StageKind::Discuss => discuss_steps(input),
+        // Feature Lock gets its steps with the estimate; the later stages have none yet.
+        _ => return vec![],
+    };
+    let live = input.runs.iter().any(|r| r.stage == stage && matches!(r.state, RunDot::Waiting | RunDot::Running));
+    match (status(stage), stage.next()) {
+        (StageStatus::GatePassed, _) if !live && gate(stage, input).passed => {
+            steps.push(Step::new(format!("Lock {}", stage.label()), StepAction::Lock(stage)));
+        }
+        (StageStatus::Locked, Some(next)) => steps.push(match status(next) {
+            StageStatus::NotStarted | StageStatus::Stale => {
+                Step::new(format!("Pass to {}", next.label()), StepAction::Pass(stage))
+            }
+            _ => Step::new(format!("Open {}", next.label()), StepAction::OpenStage(next)),
+        }),
+        _ => {}
+    }
+    steps
+}
+
+/// One stage in the Summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageLine {
+    pub stage: StageKind,
+    pub status: StageStatus,
+    pub score: Option<u8>,
+    pub first_missing: Option<String>,
+}
+
+/// Where the project stands. It comes from the studio files only, so it costs no tokens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub stages: Vec<StageLine>,
+    /// The running and waiting runs of every stage.
+    pub runs: Vec<RunBrief>,
+    /// 1 line for each step in `next` that waits on the person, in the same order.
+    pub waiting_on_you: Vec<String>,
+    /// The next steps of the active stage.
+    pub next: Vec<Step>,
+    pub cost_today: f64,
+    pub limit: Option<LimitStatus>,
+}
+
+impl Summary {
+    /// The runs of each agent, the agent with the oldest run first.
+    pub fn runs_by_agent(&self) -> Vec<(String, Vec<RunDot>)> {
+        let mut out: Vec<(String, Vec<RunDot>)> = vec![];
+        for r in &self.runs {
+            match out.iter_mut().find(|(agent, _)| *agent == r.agent) {
+                Some((_, dots)) => dots.push(r.state),
+                None => out.push((r.agent.clone(), vec![r.state])),
+            }
+        }
+        out
+    }
+}
+
+pub fn summary(input: &FlowInput, active: StageKind, cost_today: f64) -> Summary {
+    let stages = input
+        .stages
+        .iter()
+        .map(|(stage, state)| {
+            let review = input.review.filter(|_| *stage == StageKind::Discuss);
+            let missing = gate(*stage, input).checks.into_iter().find(|c| !c.ok && !c.needs.is_empty());
+            StageLine {
+                stage: *stage,
+                status: state.status,
+                score: review.map(PlanReview::total).or(state.score),
+                first_missing: missing.filter(|_| state.status != StageStatus::Locked).map(|c| c.needs),
+            }
+        })
+        .collect();
+    let next = next_steps(active, input);
+    let (open, web) = questions(input);
+    let waiting_on_you = next
+        .iter()
+        .filter(|s| s.action.waits_on_person())
+        .map(|s| match &s.action {
+            StepAction::AnswerQuestions => count(open.len(), "question", "questions"),
+            StepAction::CheckWebAnswers => {
+                format!("{} to check", count(web.len(), "web answer", "web answers"))
+            }
+            StepAction::Lock(stage) => format!("{} is ready to lock", stage.label()),
+            StepAction::Pass(stage) => format!("{} is ready to pass", stage.label()),
+            _ => s.label.clone(),
+        })
+        .collect();
+    let live = |r: &&RunBrief| matches!(r.state, RunDot::Waiting | RunDot::Running);
+    Summary {
+        stages,
+        runs: input.runs.iter().filter(live).cloned().collect(),
+        waiting_on_you,
+        next,
+        cost_today,
+        limit: input.limit.cloned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CriterionScore, FeatureBrief, RUBRIC, Track};
+    use crate::{CriterionScore, FeatureBrief, Question, RUBRIC, Track};
 
     pub(crate) fn review(score: u8, features: usize) -> PlanReview {
         PlanReview {
@@ -227,6 +444,196 @@ mod tests {
             assert!(!r.passed);
             assert_eq!(r.checks[0].label, "No gate in this version");
         }
+    }
+
+    fn question(id: &str, gain: u8, web: bool) -> Question {
+        Question { id: id.into(), text: format!("{id}?"), criterion: "goal".into(), gain, options: vec![], web }
+    }
+
+    fn run(id: &str, purpose: RunPurpose, state: RunDot) -> RunBrief {
+        RunBrief {
+            run_id: id.into(),
+            stage: StageKind::Discuss,
+            agent: "product-trend-researcher".into(),
+            purpose,
+            state,
+        }
+    }
+
+    fn research(feature: &str) -> RunPurpose {
+        RunPurpose::Research { feature: feature.into() }
+    }
+
+    /// 1 person question (+5), 1 web question with an answer to check (+3), 1 more person question (+4).
+    fn asking() -> Fx {
+        let mut r = review(72, 0);
+        r.questions = vec![question("r1-q1", 5, false), question("r1-q2", 3, true), question("r1-q3", 4, false)];
+        let mut fx = Fx::new(Some(r), 0, false);
+        fx.web_answers.insert("r1-q2".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        fx
+    }
+
+    /// The gate of Discuss passes and the stage has the given state.
+    fn passing(status: StageStatus) -> Fx {
+        let mut fx = Fx::new(Some(review(90, 2)), 2, false);
+        fx.stages.get_mut(&StageKind::Discuss).unwrap().status = status;
+        fx
+    }
+
+    fn labels(fx: &Fx) -> Vec<String> {
+        next_steps(StageKind::Discuss, &fx.input()).into_iter().map(|s| s.label).collect()
+    }
+
+    #[test]
+    fn discuss_steps_in_order() {
+        let fx = asking();
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!((s[0].label.as_str(), s[0].gain), ("Answer 2 questions", Some(9)));
+        assert_eq!(s[0].action, StepAction::AnswerQuestions);
+        assert_eq!((s[1].label.as_str(), s[1].gain), ("Check 1 web answer", Some(3)));
+        assert_eq!(s[1].action, StepAction::CheckWebAnswers);
+        assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn a_web_question_in_research_is_not_a_person_question() {
+        let mut fx = asking();
+        fx.web_answers.clear();
+        let web = RunPurpose::QuestionResearch { question_id: "r1-q2".into() };
+        fx.runs = vec![run("a", web.clone(), RunDot::Running)];
+        assert_eq!(labels(&fx), ["Answer 2 questions", "Web research is running (1 question)"]);
+        fx.runs = vec![run("a", web, RunDot::Failed)];
+        assert_eq!(labels(&fx), ["Answer 3 questions", "Retry the web research"], "the person can answer it too");
+    }
+
+    #[test]
+    fn rescore_after_answers_that_no_score_run_reads() {
+        let mut fx = asking();
+        fx.answered.insert("r1-q1".into());
+        assert_eq!(labels(&fx), ["Answer 1 question", "Check 1 web answer", "Re-score"]);
+        fx.runs = vec![run("s", RunPurpose::Score, RunDot::Running)];
+        assert_eq!(labels(&fx), ["Answer 1 question", "Check 1 web answer"], "the score run reads the answers");
+        fx.runs = vec![run("s", RunPurpose::Score, RunDot::Interrupted)];
+        assert_eq!(labels(&fx), ["Answer 1 question", "Check 1 web answer", "Retry the score"], "not Re-score too");
+    }
+
+    #[test]
+    fn a_failed_score_round_asks_for_a_rescore() {
+        assert_eq!(labels(&Fx::new(Some(review(90, 0)), 0, true)), ["Re-score"]);
+    }
+
+    #[test]
+    fn running_research_shows_a_count_and_no_action() {
+        let mut fx = Fx::new(Some(review(90, 5)), 2, false);
+        fx.runs = vec![run("a", research("F2"), RunDot::Running), run("b", research("F3"), RunDot::Waiting)];
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!((s[0].label.as_str(), &s[0].action), ("Research is running (2 of 5 done)", &StepAction::None));
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn interrupted_run_is_a_retry_step() {
+        let mut fx = Fx::new(Some(review(90, 2)), 1, false);
+        fx.runs = vec![run("a", research("F0"), RunDot::Done), run("b", research("F1"), RunDot::Interrupted)];
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].label.as_str(), &s[0].action), ("Retry research: F1", &StepAction::RetryRun("b".into())));
+    }
+
+    #[test]
+    fn only_the_last_run_of_a_job_counts() {
+        let mut fx = Fx::new(Some(review(90, 2)), 2, false);
+        fx.runs = vec![run("a", research("F1"), RunDot::Failed), run("b", research("F1"), RunDot::Done)];
+        assert_eq!(labels(&fx), Vec::<String>::new());
+        fx.runs = vec![run("c", RunPurpose::Chat, RunDot::Interrupted)];
+        assert_eq!(labels(&fx), Vec::<String>::new(), "a chat run is not automatic");
+        fx.runs = vec![RunBrief { stage: StageKind::FeatureLock, ..run("d", research("F1"), RunDot::Failed) }];
+        assert_eq!(labels(&fx), Vec::<String>::new(), "a run of another stage");
+    }
+
+    #[test]
+    fn lock_then_pass_then_open() {
+        let mut fx = passing(StageStatus::GatePassed);
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!((s[0].label.as_str(), &s[0].action), ("Lock Discuss", &StepAction::Lock(StageKind::Discuss)));
+        assert_eq!(s.len(), 1);
+        fx.runs = vec![run("c", RunPurpose::Chat, RunDot::Running)];
+        assert_eq!(labels(&fx), Vec::<String>::new(), "a live run blocks the lock");
+
+        let mut fx = passing(StageStatus::Locked);
+        fx.review = asking().review;
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(s.len(), 1, "a locked stage asks no questions");
+        assert_eq!(
+            (s[0].label.as_str(), &s[0].action),
+            ("Pass to Feature Lock", &StepAction::Pass(StageKind::Discuss))
+        );
+        fx.stages.get_mut(&StageKind::FeatureLock).unwrap().status = StageStatus::Active;
+        let s = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(
+            (s[0].label.as_str(), &s[0].action),
+            ("Open Feature Lock", &StepAction::OpenStage(StageKind::FeatureLock))
+        );
+    }
+
+    #[test]
+    fn later_stages_have_no_steps() {
+        for s in &StageKind::ALL[2..] {
+            assert_eq!(next_steps(*s, &asking().input()), vec![]);
+        }
+    }
+
+    #[test]
+    fn summary_counts_waiting_on_you() {
+        let mut fx = asking();
+        fx.review.as_mut().unwrap().questions.push(question("r1-q4", 1, false));
+        let s = summary(&fx.input(), StageKind::Discuss, 1.84);
+        assert_eq!(s.waiting_on_you, vec!["3 questions", "1 web answer to check"]);
+        assert_eq!(s.cost_today, 1.84);
+        assert_eq!(s.next, next_steps(StageKind::Discuss, &fx.input()));
+        let ready = summary(&passing(StageStatus::GatePassed).input(), StageKind::Discuss, 0.0);
+        assert_eq!(ready.waiting_on_you, vec!["Discuss is ready to lock"]);
+        let locked = summary(&passing(StageStatus::Locked).input(), StageKind::Discuss, 0.0);
+        assert_eq!(locked.waiting_on_you, vec!["Discuss is ready to pass"]);
+    }
+
+    /// The Summary sheet pairs each line with the step that has its click action.
+    #[test]
+    fn each_waiting_line_has_a_step() {
+        for fx in [asking(), passing(StageStatus::GatePassed), passing(StageStatus::Locked)] {
+            let s = summary(&fx.input(), StageKind::Discuss, 0.0);
+            assert_eq!(s.waiting_on_you.len(), s.next.iter().filter(|s| s.action.waits_on_person()).count());
+        }
+    }
+
+    #[test]
+    fn summary_lists_stages_and_live_runs() {
+        let mut fx = Fx::new(Some(review(72, 2)), 0, false);
+        fx.runs = vec![
+            run("a", research("F0"), RunDot::Done),
+            run("b", research("F1"), RunDot::Running),
+            RunBrief { agent: "product-manager".into(), ..run("c", RunPurpose::Chat, RunDot::Running) },
+            run("d", research("F0"), RunDot::Waiting),
+        ];
+        let s = summary(&fx.input(), StageKind::Discuss, 0.0);
+        assert_eq!(s.stages.len(), 6);
+        assert_eq!((s.stages[0].score, s.stages[0].first_missing.as_deref()), (Some(72), Some("score 80 (now 72)")));
+        assert_eq!((s.stages[2].score, s.stages[2].first_missing.as_deref()), (None, None));
+        assert_eq!(s.runs.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), ["b", "c", "d"]);
+        assert_eq!(
+            s.runs_by_agent(),
+            [
+                ("product-trend-researcher".to_string(), vec![RunDot::Running, RunDot::Waiting]),
+                ("product-manager".to_string(), vec![RunDot::Running]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_locked_stage_misses_nothing() {
+        let mut fx = Fx::new(Some(review(90, 2)), 0, false);
+        fx.stages.get_mut(&StageKind::Discuss).unwrap().status = StageStatus::Locked;
+        assert_eq!(summary(&fx.input(), StageKind::Discuss, 0.0).stages[0].first_missing, None);
     }
 
     #[test]
