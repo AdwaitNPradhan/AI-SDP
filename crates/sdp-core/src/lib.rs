@@ -15,12 +15,15 @@ pub mod studio_config;
 pub mod thread;
 pub mod tuning;
 
+pub use agent_catalog::*;
 pub use agents::*;
 pub use docx::*;
 pub use events::*;
 pub use machine::*;
+pub use notify::*;
 pub use project::*;
 pub use review::*;
 pub use stage::*;
 pub use store::*;
 pub use thread::*;
+pub use tuning::*;
