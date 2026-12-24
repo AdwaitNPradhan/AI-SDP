@@ -72,7 +72,7 @@ pub(super) fn after_score(
         // The person stopped the run, or the app closed: the earlier score stands.
         RunStatus::Cancelled | RunStatus::Interrupted => return Ok(()),
     }
-    let review = match parse_review(text, structured) {
+    let mut review = match parse_review(text, structured) {
         Ok(r) => r,
         Err(e) if !info.retry => {
             let retry = RunInfo {
@@ -95,6 +95,8 @@ pub(super) fn after_score(
         }
     };
     let round = score_round(engine, project, stage)?;
+    let taken = answered(engine, project, stage)?;
+    rename_answered(&mut review, &info.answered, taken, round);
     let pretty = serde_json::to_string_pretty(&review).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;
     engine.studio.write_artifact(project, stage, REVIEW_JSON, pretty.as_bytes())?;
     engine.studio.write_artifact(project, stage, &format!("reviews/round-{round}.json"), pretty.as_bytes())?;
@@ -120,6 +122,18 @@ pub(super) fn after_score(
         }
     }
     start_question_research(engine, project, stage, &review).map(|_| ())
+}
+
+/// The critic knew the answer and asks again, so the answer was not enough. An old id would hide
+/// the question from the person: it gets the first free id of this round. `known` holds the answers
+/// from before the run: one that came during the run still counts.
+fn rename_answered(review: &mut PlanReview, known: &BTreeSet<String>, mut taken: BTreeSet<String>, round: u32) {
+    taken.extend(review.questions.iter().map(|q| q.id.clone()));
+    for q in review.questions.iter_mut().filter(|q| known.contains(&q.id)) {
+        let free = (1..).map(|n| format!("r{round}-q{n}")).find(|id| !taken.contains(id));
+        q.id = free.expect("unbounded range");
+        taken.insert(q.id.clone());
+    }
 }
 
 /// Starts 1 research run. It can search only: a line in the plan must not make a run fetch a page.
@@ -148,6 +162,7 @@ fn start_research(
         retry: false,
         person: None,
         question: question.map(str::to_string),
+        answered: BTreeSet::new(),
     };
     engine.start_run(run, message, ToolPolicy::WebSearch, None)
 }
@@ -194,8 +209,10 @@ pub(super) fn research_again(
         let names: Vec<_> = review.features.iter().map(|f| f.name.as_str()).collect();
         return refuse(format!("No feature has the name {feature:?}. Features: {}.", names.join(", ")));
     }
+    let bar = engine.studio.read_project(project)?.score_bar;
+    let early = feature.is_none() && review.total() < bar;
     let mut started = 0;
-    for f in picked {
+    for f in picked.into_iter().filter(|_| !early) {
         let purpose = RunPurpose::Research { feature: f.name.clone() };
         let found = engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some();
         if engine.purpose_live(project, stage, None, &purpose) || (found && feature.is_none()) {
@@ -208,6 +225,9 @@ pub(super) fn research_again(
         started += start_question_research(engine, project, stage, &review)?;
     }
     match (started, feature) {
+        (0, None) if early => refuse(format!(
+            "The research on every feature starts at score {bar}. Type /research and a name for 1 feature."
+        )),
         (0, None) => refuse("Every feature has its research, or it is on the way.".into()),
         (0, Some(feature)) => refuse(format!("Research on {feature:?} is running already.")),
         _ => Ok(()),
@@ -405,7 +425,7 @@ fn set_score_failed(engine: &Engine, project: &str, stage: StageKind, failed: bo
 
 /// A score round failed: flag it and drop the gate, in 1 write. With the flag set the gate cannot
 /// pass, so no reader sees "gate passed" together with a failed round.
-fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
+pub(super) fn score_round_failed(engine: &Engine, project: &str, stage: StageKind) -> Result<(), EngineError> {
     let mut state = engine.studio.read_stage(project, stage)?;
     state.score_failed = true;
     // The review read must not stop this write: on an error the stored score stays.

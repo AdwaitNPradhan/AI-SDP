@@ -313,6 +313,7 @@ impl Engine {
             retry: false,
             person: None,
             question: None,
+            answered: Default::default(),
         };
         self.start_run(run, message, ToolPolicy::ReadOnly, None)
     }

@@ -124,6 +124,10 @@ pub struct StageView {
     pub inputs: Vec<String>,
     pub artifacts: Vec<String>,
     pub next_state: Option<StageState>,
+    /// Features of the latest review that have a research file (Discuss only).
+    pub researched: usize,
+    /// Runs of this stage, in all of its chats, that wait for the usage limit to reset.
+    pub held: usize,
 }
 
 impl StageView {
@@ -186,6 +190,8 @@ struct RunInfo {
     person: Option<(String, Option<ModelChoice>)>,
     /// The text of the question that this research run answers.
     question: Option<String>,
+    /// The questions that had an answer when this Score run started. The critic knows those answers.
+    answered: BTreeSet<String>,
 }
 
 /// What the CLI prints when `--resume` names a conversation it does not have.
@@ -260,6 +266,10 @@ impl RunInfo {
             keeper: self.keeper.clone(),
             agent: self.agent.clone(),
         }
+    }
+
+    fn in_stage(&self, project: &str, stage: StageKind) -> bool {
+        self.project == project && self.stage == stage
     }
 
     /// Research runs have a session of their own, so nobody waits for them.
@@ -517,7 +527,7 @@ impl Engine {
         }
 
         let key = SessionKey { project: project.to_string(), stage, keeper: chat.keeper(), agent };
-        if self.session_busy(&key) {
+        if self.must_wait(&key) {
             let note = notes::waiting(&key.agent);
             let waits = Queued { chat: msg.chat, text: agent_text, model: msg.model };
             lock(&self.inner).queues.entry(key).or_default().push_back(waits);
@@ -606,8 +616,8 @@ impl Engine {
             inner.held.push_back(held);
             inner.held.len() == 1
         };
-        let time = at.with_timezone(&chrono::Local).format("%H:%M");
-        let text = format!("The usage limit is reached. The run of {agent} starts at {time}, while the app is open.");
+        let time = sdp_core::reset_text(at, &chrono::Local::now());
+        let text = format!("The usage limit is reached. The run of {agent} starts {time}, while the app is open.");
         self.note(&project, stage, chat.as_deref(), text)?;
         if first {
             let engine = self.clone();
@@ -645,20 +655,48 @@ impl Engine {
         }
     }
 
-    /// A locked stage starts no run: a held run would change the files that the lock keeps.
-    fn drop_held(&self, project: &str, stage: StageKind) -> Result<(), EngineError> {
-        let dropped = {
-            let mut inner = lock(&self.inner);
-            let all = std::mem::take(&mut inner.held).into_iter();
-            let (dropped, kept): (VecDeque<Held>, _) =
-                all.partition(|h| h.info.project == project && h.info.stage == stage);
-            inner.held = kept;
-            dropped
-        };
-        for h in dropped {
-            self.note(project, stage, h.info.chat.as_deref(), notes::locked(&h.info.agent))?;
+    /// The person does not want the runs of a stage that wait for the usage limit, nor the messages
+    /// that wait behind them.
+    pub fn cancel_held(self: &Arc<Self>, project: &str, stage: StageKind) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        let dropped = self.drop_held(|i| i.in_stage(project, stage), |i| notes::cancelled(&i.agent))?;
+        let talks: Vec<_> = dropped.iter().filter(|i| i.talks()).collect();
+        for info in &talks {
+            let behind = lock(&self.inner).queues.remove(&info.key()).unwrap_or_default();
+            for q in behind {
+                self.note(project, stage, q.chat.as_deref(), notes::cancelled_message(&info.agent))?;
+            }
+        }
+        for info in &talks {
+            self.start_waiting(&info.key());
         }
         Ok(())
+    }
+
+    /// Takes held runs out of the list and writes in the chat of each one why it does not start.
+    fn drop_held(
+        &self,
+        which: impl Fn(&RunInfo) -> bool,
+        why: impl Fn(&RunInfo) -> String,
+    ) -> Result<Vec<RunInfo>, EngineError> {
+        let dropped: Vec<RunInfo> = {
+            let mut inner = lock(&self.inner);
+            let (dropped, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut inner.held).into_iter().partition(|h| which(&h.info));
+            inner.held = kept.into();
+            dropped.into_iter().map(|h| h.info).collect()
+        };
+        for info in &dropped {
+            self.note(&info.project, info.stage, info.chat.as_deref(), why(info))?;
+            // The first reply of this round was not valid, so nothing stands behind the earlier score.
+            if info.purpose == RunPurpose::Score
+                && info.retry
+                && self.studio.read_stage(&info.project, info.stage)?.status != StageStatus::Locked
+            {
+                discuss::score_round_failed(self, &info.project, info.stage)?;
+            }
+        }
+        Ok(dropped)
     }
 
     /// Starts an ended run again: the same purpose, with the same input. A run of the person's
@@ -674,7 +712,7 @@ impl Engine {
         let keeper = self.studio.read_chat_meta(project, stage, chat)?.keeper();
         let key = SessionKey { project: project.to_string(), stage, keeper, agent: run.agent.clone() };
         let busy =
-            if from_person { self.session_busy(&key) } else { self.purpose_live(project, stage, chat, &run.purpose) };
+            if from_person { self.must_wait(&key) } else { self.purpose_live(project, stage, chat, &run.purpose) };
         if busy {
             return Err(EngineError::NotAllowed(format!("{} is still working. Try again after that.", run.agent)));
         }
@@ -749,9 +787,15 @@ impl Engine {
         {
             // Every start holds `io`, so no run is between its check of `closing` and the live list.
             let _io = lock(&self.io);
-            let mut inner = lock(&self.inner);
-            inner.closing = true;
-            inner.live.values().for_each(|r| r.canceller.cancel());
+            {
+                let mut inner = lock(&self.inner);
+                inner.closing = true;
+                inner.live.values().for_each(|r| r.canceller.cancel());
+            }
+            // They live in memory only.
+            if let Err(e) = self.drop_held(|_| true, notes::closed) {
+                self.notice(format!("Could not write that a waiting run did not start: {e}"));
+            }
         }
         let until = Instant::now() + CLOSE_WAIT;
         while !lock(&self.inner).live.is_empty() && Instant::now() < until {
@@ -893,6 +937,8 @@ impl Engine {
             inputs: self.studio.list_files(project, stage, "inputs")?,
             artifacts: self.studio.list_files(project, stage, "artifacts")?,
             next_state: stage.next().map(|n| self.studio.read_stage(project, n)).transpose()?,
+            researched: if stage == StageKind::Discuss { flow.researched } else { 0 },
+            held: lock(&self.inner).held.iter().filter(|h| h.info.in_stage(project, stage)).count(),
         })
     }
 
@@ -946,7 +992,8 @@ impl Engine {
             data["web_answers"] = json!(flow.web_answers.keys().filter(known).collect::<Vec<_>>());
         }
         self.set_stage(project, stage, &after)?;
-        self.drop_held(project, stage)?;
+        // A held run would change the files that the lock keeps.
+        self.drop_held(|i| i.in_stage(project, stage), |i| notes::locked(&i.agent))?;
         self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
         self.event(project, stage, None, EventKind::StageLocked, data);
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
@@ -1048,18 +1095,34 @@ impl Engine {
 
     /// A run with this purpose is live, or it waits for the usage limit.
     fn purpose_live(&self, project: &str, stage: StageKind, chat: Option<&str>, purpose: &RunPurpose) -> bool {
-        let inner = lock(&self.inner);
-        let same = |i: &RunInfo| {
+        self.any_run(|i| {
             (i.project.as_str(), i.stage, i.chat.as_deref(), &i.purpose) == (project, stage, chat, purpose)
-        };
-        inner.live.values().any(|r| same(&r.info)) || inner.held.iter().any(|h| same(&h.info))
+        })
     }
 
     /// A conversation with a run that is live, or that waits for the usage limit, takes no second run.
     fn session_busy(&self, key: &SessionKey) -> bool {
+        self.any_run(|i| i.talks() && i.key() == *key)
+    }
+
+    /// The next message of this conversation cannot go now. The first run of a fork copies the
+    /// conversation of the first chat, so it waits for that one too.
+    fn must_wait(&self, key: &SessionKey) -> bool {
+        let writes = |i: &RunInfo, id: &str| !matches!(i.session, SessionMode::Fork { .. }) && i.session.id() == id;
+        self.session_busy(key) || self.fork_source(key).is_some_and(|id| self.any_run(|i| i.talks() && writes(i, &id)))
+    }
+
+    /// Live, or held for the usage limit.
+    fn any_run(&self, which: impl Fn(&RunInfo) -> bool) -> bool {
         let inner = lock(&self.inner);
-        let same = |i: &RunInfo| i.talks() && i.key() == *key;
-        inner.live.values().any(|r| same(&r.info)) || inner.held.iter().any(|h| same(&h.info))
+        inner.live.values().any(|r| which(&r.info)) || inner.held.iter().any(|h| which(&h.info))
+    }
+
+    /// The conversation that the next run of this key would copy. None: it has its own, or none.
+    fn fork_source(&self, key: &SessionKey) -> Option<String> {
+        let keeper = key.keeper.as_deref()?;
+        let mut chat = self.studio.read_chat_meta(&key.project, key.stage, Some(keeper)).ok()?;
+        chat.forks.remove(&key.agent).filter(|_| !chat.sessions.contains_key(&key.agent))
     }
 
     /// A run for a person's message: the stage lead scores in Discuss, anyone else chats.
@@ -1097,13 +1160,14 @@ impl Engine {
             retry: false,
             person: Some((text, model)),
             question: None,
+            answered: BTreeSet::new(),
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
 
     fn start_run(
         self: &Arc<Self>,
-        info: RunInfo,
+        mut info: RunInfo,
         message: String,
         policy: ToolPolicy,
         cwd: Option<PathBuf>,
@@ -1113,6 +1177,10 @@ impl Engine {
         }
         if let Some(at) = self.limit_reset() {
             return self.hold_run(Held { info, message, policy, cwd }, at);
+        }
+        // A second try goes on with what the first one read.
+        if info.purpose == RunPurpose::Score && !info.retry {
+            info.answered = discuss::answered(self, &info.project, info.stage)?;
         }
         let cfg = self.studio.read_project(&info.project)?;
         let def = self.library.get(&info.agent).ok_or_else(|| EngineError::UnknownAgent(info.agent.clone()))?;
@@ -1261,7 +1329,7 @@ impl Engine {
         {
             self.notice(format!("Could not send the message to {} again: {e}", info.agent));
         }
-        self.start_queued(&info.key());
+        self.start_waiting(&info.key());
     }
 
     fn finish_inner(
@@ -1326,8 +1394,23 @@ impl Engine {
         }
     }
 
+    /// A conversation is free: its next message goes, then the forks that waited to copy it.
+    fn start_waiting(self: &Arc<Self>, key: &SessionKey) {
+        self.start_queued(key);
+        let others: Vec<SessionKey> = {
+            let inner = lock(&self.inner);
+            let same = |k: &&SessionKey| {
+                (&k.project, k.stage, &k.agent) == (&key.project, key.stage, &key.agent) && k.keeper != key.keeper
+            };
+            inner.queues.iter().filter(|(_, q)| !q.is_empty()).map(|(k, _)| k).filter(same).cloned().collect()
+        };
+        for other in &others {
+            self.start_queued(other);
+        }
+    }
+
     fn start_queued(self: &Arc<Self>, key: &SessionKey) {
-        if self.session_busy(key) {
+        if self.must_wait(key) {
             return;
         }
         loop {
@@ -1516,6 +1599,7 @@ mod notes {
     const WAITING: (&str, &str) = ("Waiting for ", " to finish. This message is sent after that.");
     const SENDING: (&str, &str) = ("Sending the waiting message to ", ".");
     const NOT_SENT: (&str, &str) = ("Not sent to ", ": the app closed before it was free. Send the message again.");
+    const CANCELLED: (&str, &str) = ("Cancelled: the waiting message to ", " is not sent.");
 
     pub fn waiting(agent: &str) -> String {
         format!("{}{agent}{}", WAITING.0, WAITING.1)
@@ -1530,6 +1614,17 @@ mod notes {
     pub fn not_started(agent: &str) -> String {
         format!("Not sent to {agent}: the run could not start. Send the message again.")
     }
+    pub fn cancelled(agent: &str) -> String {
+        format!("Cancelled: the waiting run of {agent} does not start.")
+    }
+    pub fn cancelled_message(agent: &str) -> String {
+        format!("{}{agent}{}", CANCELLED.0, CANCELLED.1)
+    }
+    /// The app closes while this run waits for the usage limit.
+    pub fn closed(run: &super::RunInfo) -> String {
+        let next = if run.talks() { "Send the message again." } else { "Start it again." };
+        format!("The app closed before the usage limit reset. The run of {} did not start. {next}", run.agent)
+    }
     pub fn locked(agent: &str) -> String {
         format!("The stage is locked. The waiting run of {agent} does not start.")
     }
@@ -1539,8 +1634,8 @@ mod notes {
     pub fn waiting_agent(text: &str) -> Option<&str> {
         agent_in(text, WAITING)
     }
-    /// The agent of a "sending" or "not sent" note: either ends one wait.
+    /// The agent of a "sending", "not sent" or "cancelled" note: each ends one wait.
     pub fn resolved_agent(text: &str) -> Option<&str> {
-        agent_in(text, SENDING).or_else(|| agent_in(text, NOT_SENT))
+        [SENDING, NOT_SENT, CANCELLED].into_iter().find_map(|note| agent_in(text, note))
     }
 }

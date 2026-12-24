@@ -454,14 +454,45 @@ async fn repeated_question_id_is_not_researched_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answered_web_question_is_not_researched() {
     // The research run fails, so no web answer file exists. Only the answer stops a second run.
-    let mut h = Harness::new(&["low-v2.jsonl", "error.jsonl", "low-v2.jsonl"], &[]);
+    let seq = ["low-v2.jsonl", "error.jsonl", "low-v2.jsonl", "low.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
     h.send("plan").unwrap();
     h.until_runs_end(2).await;
+    h.send("more detail").unwrap();
     h.submit(vec![ans("r1-q2", "Adyen")]).unwrap();
-    h.until_runs_end(1).await;
+    h.until_runs_end(2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(question_research_runs(&h), 1);
     assert!(answer_files(&h).is_empty());
+}
+
+/// The question ids of a saved score round.
+fn round_ids(h: &Harness, round: u32) -> Vec<String> {
+    let path = h.stage_dir().join(format!("artifacts/reviews/round-{round}.json"));
+    let review: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    review["questions"].as_array().unwrap().iter().map(|q| q["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// The critic asks again what the person answered. Under the old id the card would stay hidden.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_question_that_comes_back_gets_a_new_id() {
+    let seq = ["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl", "low-v2.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    let first = round_ids(&h, 1);
+    // The answer comes while round 2 runs: that round did not know it, so its question is answered.
+    h.send("more detail").unwrap();
+    h.submit(vec![ans("r1-q1", "Both")]).unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| h.stage_dir().join("artifacts/reviews/round-3.json").exists()).await;
+    assert_eq!(round_ids(&h, 2), first);
+    // Round 3 started after the answer.
+    let third = round_ids(&h, 3);
+    assert_eq!((third[0].as_str(), &third[1..]), ("r3-q1", &first[1..]));
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    let shown = view.review.unwrap().questions.into_iter().filter(|q| !view.answered.contains(&q.id)).count();
+    assert_eq!(shown, first.len(), "every question of the round has a card");
 }
 
 /// The value of each `--model` flag, in call order.
@@ -632,6 +663,67 @@ async fn rejected_limit_holds_runs_until_reset() {
     assert!(starts[1].0 >= reset, "{:?} before {reset:?}", starts[1].0);
     assert_eq!((starts[1].1.as_str(), starts[2].1.as_str()), ("product-manager", "research-synthesist"));
     assert_ne!(h.engine.limit().map(|l| l.status), Some(LimitState::Rejected), "the limit is over");
+}
+
+/// The app closes while a run waits for the limit: the chat says that it did not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_waits_at_quit_leaves_a_note() {
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    h.send("@product-manager again").unwrap();
+    let engine = h.engine.clone();
+    tokio::task::spawn_blocking(move || engine.cancel_all()).await.unwrap();
+    let last = notes(&h).pop().unwrap();
+    assert_eq!(
+        last,
+        "The app closed before the usage limit reset. The run of product-manager did not start. Send the message again."
+    );
+}
+
+/// A score retry that never runs leaves no valid reply for the round: the old gate must not stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_score_retry_that_waits_at_quit_fails_the_round() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let line =
+        |name: &str, i: usize| std::fs::read_to_string(fixture(name)).unwrap().lines().nth(i).unwrap().to_string();
+    let text = [line("bad.jsonl", 0), line("limit-rejected.jsonl", 1), line("bad.jsonl", 1)].join("\n");
+    std::fs::write(h.dir.path().join("seq/90-made.jsonl"), text).unwrap();
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held == 1).await;
+    assert_eq!(h.state().status, StageStatus::GatePassed);
+    let engine = h.engine.clone();
+    tokio::task::spawn_blocking(move || engine.cancel_all()).await.unwrap();
+    assert!(h.state().score_failed);
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_wait_for_the_limit_can_be_cancelled() {
+    let mut h = Harness::new(&["limit-rejected.jsonl", "text.jsonl"], &["FAKE_RESET_IN=4"]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let reset = h.engine.limit().unwrap().resets_at.unwrap();
+    h.send("@product-manager one").unwrap();
+    h.send("@product-manager two").unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 1, "the second waits for the first");
+    h.engine.cancel_held(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 0);
+    let said = notes(&h);
+    assert!(said.contains(&"Cancelled: the waiting run of product-manager does not start.".to_string()), "{said:?}");
+    assert!(said.contains(&"Cancelled: the waiting message to product-manager is not sent.".to_string()), "{said:?}");
+    // The next start of the app has nothing to add.
+    let _after_restart = h.restart();
+    assert_eq!(notes(&h).len(), said.len());
+    // A new message can wait again, and only that one goes.
+    h.send("@product-manager three").unwrap();
+    h.until_runs_end(1).await;
+    assert!(chrono::Utc::now() >= reset);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(started(&h.thread()).len(), 2);
+    assert!(messages(&h).last().unwrap().starts_with("three"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1133,6 +1225,31 @@ async fn research_starts_again_for_what_has_no_result() {
     h.until_runs_end(1).await;
     let err = h.engine.research_again(SLUG, StageKind::Discuss, Some("nope")).unwrap_err();
     assert!(err.to_string().contains(feature), "it names the features: {err}");
+}
+
+/// Below the score bar the plan can still change a lot: only the questions go to the web.
+#[tokio::test(flavor = "multi_thread")]
+async fn research_of_every_feature_waits_for_the_score_bar() {
+    let mut h = Harness::new(&["low.jsonl", "research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score.is_some()).await;
+    let err = h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap_err();
+    assert!(err.to_string().contains("starts at score 80"), "{err}");
+    assert_eq!(started(&h.thread()).len(), 1);
+    // The person can still ask for 1 feature.
+    h.engine.research_again(SLUG, StageKind::Discuss, Some("login")).unwrap();
+    h.until_runs_end(1).await;
+}
+
+/// A file from an earlier feature list is no research of this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_counts_research_of_the_listed_features() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "error.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(3).await;
+    std::fs::write(h.stage_dir().join("artifacts/research/old-feature.md"), "Old.").unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().researched, 1);
 }
 
 /// The text of every note of the app in Main.
