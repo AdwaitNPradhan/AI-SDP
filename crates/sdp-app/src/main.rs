@@ -15,7 +15,6 @@ mod views;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
@@ -24,7 +23,7 @@ use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 
 use pages::about::Runner;
-use settings::Settings;
+use settings::{Settings, run_limits};
 use shell::pages::Page;
 use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
 use shell::{checks, programs};
@@ -110,16 +109,8 @@ impl AppRoot {
         let work = cx.background_spawn(async move {
             let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
             let error = format!("Could not open the studio repo {}", s.studio_repo.display());
-            let cfg = EngineConfig {
-                studio_root: s.studio_repo,
-                agents_dir,
-                max_parallel: s.max_parallel,
-                default_model: s.default_model,
-                purpose_levels: s.purpose_levels,
-                claude_program,
-                run_timeout: Duration::from_secs(u64::from(s.prefs.run_minutes) * 60),
-                rt,
-            };
+            let limits = run_limits(&s);
+            let cfg = EngineConfig { studio_root: s.studio_repo, agents_dir, claude_program, limits, rt };
             Engine::new(cfg, tx).map_err(|e| format!("{error}: {e}"))
         });
         cx.spawn_in(window, async move |this, cx| {

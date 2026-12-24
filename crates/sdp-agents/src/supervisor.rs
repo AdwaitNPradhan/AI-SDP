@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{AgentEvent, Backend, RunSpec};
@@ -14,6 +14,33 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Supervisor {
     slots: Arc<Semaphore>,
+    places: Arc<Mutex<Places>>,
+}
+
+struct Places {
+    max: usize,
+    /// Places that are gone, but a live run still sits on them. The next runs that end give them back.
+    owed: usize,
+}
+
+/// The place of a live run.
+struct Slot {
+    permit: Option<OwnedSemaphorePermit>,
+    places: Arc<Mutex<Places>>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut places = self.places.lock().unwrap_or_else(|e| e.into_inner());
+        if places.owed > 0
+            && let Some(permit) = self.permit.take()
+        {
+            places.owed -= 1;
+            permit.forget();
+        }
+        // Still under the lock: `set_max_parallel` must not run between the look at `owed` and this.
+        self.permit = None;
+    }
 }
 
 /// A started run. `events` ends with exactly one `Done` or `Error`, then closes.
@@ -40,16 +67,33 @@ impl RunCanceller {
 
 impl Supervisor {
     pub fn new(max_parallel: usize) -> Supervisor {
-        Supervisor { slots: Arc::new(Semaphore::new(max_parallel.max(1))) }
+        let max = max_parallel.max(1);
+        Supervisor { slots: Arc::new(Semaphore::new(max)), places: Arc::new(Mutex::new(Places { max, owed: 0 })) }
+    }
+
+    /// More places start waiting runs now. Fewer places stop no live run: the places go away as runs end.
+    pub fn set_max_parallel(&self, max_parallel: usize) {
+        let max = max_parallel.max(1);
+        let mut places = self.places.lock().unwrap_or_else(|e| e.into_inner());
+        if max >= places.max {
+            let more = max - places.max;
+            let kept = more.min(places.owed);
+            places.owed -= kept;
+            self.slots.add_permits(more - kept);
+        } else {
+            let fewer = places.max - max;
+            places.owed += fewer - self.slots.forget_permits(fewer);
+        }
+        places.max = max;
     }
 
     /// Queues the run. Must be called inside a tokio runtime.
     pub fn start(&self, backend: Arc<dyn Backend>, spec: RunSpec) -> RunHandle {
         let (tx, events) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let (slots, token, run_id) = (self.slots.clone(), cancel.clone(), spec.run_id.clone());
+        let (pool, token, run_id) = (self.clone(), cancel.clone(), spec.run_id.clone());
         tokio::spawn(async move {
-            let last = run(backend, spec, slots, &tx, token).await;
+            let last = run(backend, spec, pool, &tx, token).await;
             let _ = tx.send(last);
         });
         RunHandle { run_id, events, cancel }
@@ -60,12 +104,14 @@ impl Supervisor {
 async fn run(
     backend: Arc<dyn Backend>,
     spec: RunSpec,
-    slots: Arc<Semaphore>,
+    pool: Supervisor,
     tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: CancellationToken,
 ) -> AgentEvent {
     let _slot = tokio::select! {
-        s = slots.acquire_owned() => s.expect("semaphore never closes"),
+        s = pool.slots.acquire_owned() => {
+            Slot { permit: Some(s.expect("semaphore never closes")), places: pool.places }
+        }
         _ = cancel.cancelled() => return AgentEvent::Error("cancelled".into()),
     };
     let mut cmd = match backend.command(&spec) {

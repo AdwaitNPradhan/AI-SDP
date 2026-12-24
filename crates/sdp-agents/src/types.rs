@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sdp_core::LimitStatus;
+use sdp_core::{Effort, LimitStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,6 +52,12 @@ pub struct RunSpec {
     pub session: SessionMode,
     /// `<project>/runs/<run_id>/`: holds system.md and raw.log. Git-ignored.
     pub run_dir: PathBuf,
+    /// How hard the model thinks. None: the CLI decides.
+    pub effort: Option<Effort>,
+    /// The CLI stops the run at about this cost.
+    pub max_usd: Option<f64>,
+    /// The model that takes over when `model` is busy.
+    pub fallback_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

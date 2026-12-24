@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
+use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage, RunLimits};
 use sdp_core::{
     Level, LimitState, ModelChoice, ProjectConfig, RunDot, RunPurpose, RunStatus, StageKind, StageStatus, StepAction,
     ThreadEntry,
@@ -510,11 +510,12 @@ async fn settings_and_project_models_apply_in_order() {
     let h = Harness::new(&["text.jsonl", "low.jsonl", "text.jsonl", "text.jsonl", "low.jsonl"], &[]);
     let ended = |h: &Harness| h.thread().iter().filter(|e| matches!(e, ThreadEntry::RunEnded { .. })).count();
     let engine_with = |purpose: &str, level: Level| {
-        let cfg = EngineConfig {
+        let limits = RunLimits {
             default_model: ModelChoice::Level(Level::Fast),
             purpose_levels: [(purpose.to_string(), level)].into(),
-            ..Harness::config(h.dir.path())
+            ..Default::default()
         };
+        let cfg = EngineConfig { limits, ..Harness::config(h.dir.path()) };
         Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap()
     };
     let send = |engine: &Arc<Engine>, text: &str| {
@@ -1017,7 +1018,7 @@ async fn stage_view_reports_gate_and_lists() {
 #[tokio::test(flavor = "multi_thread")]
 async fn push_without_remote_reports_no_remote() {
     let h = Harness::new(&[], &[]);
-    assert_eq!(h.engine.push_to_team().unwrap(), sdp_agents::PushOutcome::NoRemote);
+    assert_eq!(h.engine.push_to_team(), Err(sdp_agents::PushProblem::NoRemote));
 }
 
 /// The system prompt files of all runs, in no order.

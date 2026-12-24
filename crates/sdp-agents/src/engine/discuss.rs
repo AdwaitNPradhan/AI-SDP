@@ -91,6 +91,8 @@ pub(super) fn after_score(
     engine.event(project, stage, None, EventKind::ScoreRecorded, data);
     set_score_failed(engine, project, stage, false)?;
 
+    engine.forget_paused(project, stage);
+    let hold = engine.over_day_budget();
     let cfg = engine.studio.read_project(project)?;
     if review.total() >= cfg.score_bar {
         for f in &review.features {
@@ -99,23 +101,28 @@ pub(super) fn after_score(
             if done || engine.purpose_live(project, stage, None, &purpose) {
                 continue;
             }
-            start_research(engine, project, stage, purpose, research_message(f, &review.summary))?;
+            start_research(engine, project, stage, purpose, research_message(f, &review.summary), hold)?;
         }
     }
-    start_question_research(engine, project, stage, &review)?;
+    start_question_research(engine, project, stage, &review, hold)?;
     update_gate(engine, project, stage, Some(&review))
 }
 
 /// Starts 1 research run. It can search only: a line in the plan must not make a run fetch a page.
+/// `hold`: the day budget is used up, so the run waits for a click.
 fn start_research(
     engine: &Arc<Engine>,
     project: &str,
     stage: StageKind,
     purpose: RunPurpose,
     message: String,
+    hold: bool,
 ) -> Result<(), EngineError> {
+    if engine.pause_research(project, stage, &purpose, hold) {
+        return Ok(());
+    }
     let cfg = engine.studio.read_project(project)?;
-    let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
+    let (level, model, fallback) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
     let run = RunInfo {
         run_id: new_run_id(),
         project: project.to_string(),
@@ -127,6 +134,7 @@ fn start_research(
         session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
         level,
         model,
+        fallback,
         retry: false,
         person: None,
     };
@@ -152,7 +160,7 @@ pub(super) fn retry_research(
         _ => None,
     });
     let gone = || EngineError::NotAllowed("The latest plan review does not need this research any more.".into());
-    start_research(engine, project, stage, purpose, message.ok_or_else(gone)?)
+    start_research(engine, project, stage, purpose, message.ok_or_else(gone)?, false)
 }
 
 pub(super) fn research_again(
@@ -180,11 +188,11 @@ pub(super) fn research_again(
         if engine.purpose_live(project, stage, None, &purpose) || (found && feature.is_none()) {
             continue;
         }
-        start_research(engine, project, stage, purpose, research_message(f, &review.summary))?;
+        start_research(engine, project, stage, purpose, research_message(f, &review.summary), false)?;
         started += 1;
     }
     if feature.is_none() {
-        started += start_question_research(engine, project, stage, &review)?;
+        started += start_question_research(engine, project, stage, &review, false)?;
     }
     match (started, feature) {
         (0, None) => refuse("Every feature has its research, or it is on the way.".into()),
@@ -207,26 +215,25 @@ fn question_message(q: &sdp_core::Question) -> Option<String> {
     (!question.is_empty()).then(|| format!("Question: {question}"))
 }
 
-/// Question research runs that 1 score may start.
-const QUESTION_RESEARCH_CAP: usize = 5;
-
 fn web_answer_file(question_id: &str) -> String {
     format!("answers/{question_id}.json")
 }
 
 /// Starts web research for the open questions that public sources can answer, in question order.
 /// A question is skipped when it has an answer, a web answer, or a live research run. Gives the
-/// number of runs that it started.
+/// number of runs that it started, or put on hold.
 fn start_question_research(
     engine: &Arc<Engine>,
     project: &str,
     stage: StageKind,
     review: &PlanReview,
+    hold: bool,
 ) -> Result<usize, EngineError> {
     let answered = answered(engine, project, stage)?;
+    let max = usize::from(engine.limits().question_research_max);
     let mut started = 0;
     for q in for_the_web(review, &answered) {
-        if started == QUESTION_RESEARCH_CAP {
+        if started == max {
             break;
         }
         let found = engine.studio.read_artifact(project, stage, &web_answer_file(&q.id))?.is_some();
@@ -235,7 +242,7 @@ fn start_question_research(
         if found || engine.purpose_live(project, stage, None, &purpose) {
             continue;
         }
-        start_research(engine, project, stage, purpose, message)?;
+        start_research(engine, project, stage, purpose, message, hold)?;
         started += 1;
     }
     Ok(started)

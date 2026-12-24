@@ -56,6 +56,7 @@ impl Backend for ClaudeBackend {
         if let Some(model) = &spec.model {
             cmd.args(["--model", model]);
         }
+        cmd.args(limit_args(spec));
         // One token per flag, so an id can never be read as another flag.
         cmd.arg(match &spec.session {
             SessionMode::New(id) => format!("--session-id={id}"),
@@ -89,6 +90,16 @@ impl Backend for ClaudeBackend {
     fn new_parser(&self) -> Box<dyn LineParser> {
         Box::new(ClaudeParser::default())
     }
+}
+
+/// The flags for the effort, the dollar limit and the model that takes over.
+pub fn limit_args(spec: &RunSpec) -> Vec<String> {
+    let flags = [
+        ("--effort", spec.effort.map(|e| e.as_flag().to_string())),
+        ("--max-budget-usd", spec.max_usd.map(|usd| usd.to_string())),
+        ("--fallback-model", spec.fallback_model.clone()),
+    ];
+    flags.into_iter().filter_map(|(flag, value)| Some([flag.to_string(), value?])).flatten().collect()
 }
 
 /// Reads Claude Code `--output-format stream-json` lines.
@@ -168,7 +179,9 @@ impl LineParser for ClaudeParser {
                 }));
                 let result = v["result"].as_str().unwrap_or_default().to_string();
                 let failed = v["is_error"].as_bool().unwrap_or(false);
-                if v["subtype"] == "success" && !failed {
+                if v["subtype"] == "error_max_budget_usd" {
+                    out.push(AgentEvent::Error("Stopped: dollar limit".to_string()));
+                } else if v["subtype"] == "success" && !failed {
                     let structured = v.get("structured_output").filter(|s| !s.is_null()).cloned();
                     out.push(AgentEvent::Done { result, structured });
                 } else if failed && !result.is_empty() {
@@ -404,6 +417,9 @@ mod tests {
             json_schema: schema,
             session,
             run_dir: dir.join("runs/r1"),
+            effort: None,
+            max_usd: None,
+            fallback_model: None,
         }
     }
 
@@ -430,6 +446,31 @@ mod tests {
         }
         // The message goes in on stdin, never as an argument.
         assert!(!a.iter().any(|x| x.contains("looks like a flag")));
+    }
+
+    #[test]
+    fn limits_become_flags() {
+        let d = tempfile::tempdir().unwrap();
+        let plain = spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None);
+        assert!(limit_args(&plain).is_empty(), "no limit, no flag");
+        let limited = RunSpec {
+            effort: Some(sdp_core::Effort::Xhigh),
+            max_usd: Some(1.5),
+            fallback_model: Some("haiku".into()),
+            ..plain
+        };
+        let flags = ["--effort", "xhigh", "--max-budget-usd", "1.5", "--fallback-model", "haiku"];
+        assert_eq!(limit_args(&limited), flags);
+        assert!(args(&limited).windows(flags.len()).any(|w| w == flags), "the CLI gets them");
+    }
+
+    #[test]
+    fn a_run_that_the_dollar_limit_stops_says_so() {
+        let line = |error: bool| format!(r#"{{"type":"result","subtype":"error_max_budget_usd","is_error":{error}}}"#);
+        for error in [true, false] {
+            let ev = ClaudeParser::default().parse(&line(error));
+            assert_eq!(ev.last(), Some(&AgentEvent::Error("Stopped: dollar limit".into())));
+        }
     }
 
     #[test]

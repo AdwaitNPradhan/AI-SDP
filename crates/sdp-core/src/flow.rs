@@ -63,6 +63,8 @@ pub struct FlowInput<'a> {
     pub web_answers: &'a BTreeMap<String, WebAnswer>,
     pub runs: &'a [RunBrief],
     pub limit: Option<&'a LimitStatus>,
+    /// Research runs that wait for a click, because today's cost passed the budget.
+    pub paused: usize,
 }
 
 fn check(label: impl Into<String>, ok: bool, needs: impl Into<String>) -> GateCheck {
@@ -131,6 +133,8 @@ pub enum StepAction {
     CheckWebAnswers,
     Rescore,
     RetryRun(String),
+    /// Start the research that today's budget paused.
+    StartHeld,
     Lock(StageKind),
     Pass(StageKind),
     OpenStage(StageKind),
@@ -142,7 +146,11 @@ impl StepAction {
     pub fn waits_on_person(&self) -> bool {
         matches!(
             self,
-            StepAction::AnswerQuestions | StepAction::CheckWebAnswers | StepAction::Lock(_) | StepAction::Pass(_)
+            StepAction::AnswerQuestions
+                | StepAction::CheckWebAnswers
+                | StepAction::StartHeld
+                | StepAction::Lock(_)
+                | StepAction::Pass(_)
         )
     }
 }
@@ -208,6 +216,11 @@ fn discuss_steps(input: &FlowInput) -> Vec<Step> {
     let failed = input.stages.get(&StageKind::Discuss).is_some_and(|s| s.score_failed);
     if (new_answers || failed) && !score_comes {
         steps.push(Step::new("Re-score", StepAction::Rescore));
+    }
+
+    if input.paused > 0 {
+        let runs = count(input.paused, "research run", "research runs");
+        steps.push(Step::new(format!("Start {runs} (paused by today's budget)"), StepAction::StartHeld));
     }
 
     let running = |f: fn(&RunPurpose) -> bool| jobs.iter().filter(|r| live(r) && f(&r.purpose)).count();
@@ -395,6 +408,7 @@ pub(crate) mod tests {
         pub web_answers: BTreeMap<String, WebAnswer>,
         pub runs: Vec<RunBrief>,
         pub limit: Option<LimitStatus>,
+        pub paused: usize,
     }
 
     impl Fx {
@@ -411,6 +425,7 @@ pub(crate) mod tests {
                 web_answers: BTreeMap::new(),
                 runs: vec![],
                 limit: None,
+                paused: 0,
             }
         }
 
@@ -425,8 +440,22 @@ pub(crate) mod tests {
                 web_answers: &self.web_answers,
                 runs: &self.runs,
                 limit: self.limit.as_ref(),
+                paused: self.paused,
             }
         }
+    }
+
+    #[test]
+    fn research_that_the_budget_paused_waits_for_a_click() {
+        let mut fx = Fx::new(Some(review(90, 3)), 0, false);
+        fx.paused = 3;
+        let label = "Start 3 research runs (paused by today's budget)";
+        let steps = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(steps, [Step::new(label, StepAction::StartHeld)]);
+        assert_eq!(summary(&fx.input(), StageKind::Discuss, 0.0).waiting_on_you, [label]);
+        fx.paused = 1;
+        let steps = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(steps[0].label, "Start 1 research run (paused by today's budget)");
     }
 
     #[test]

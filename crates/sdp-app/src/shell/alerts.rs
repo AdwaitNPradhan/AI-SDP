@@ -1,12 +1,13 @@
 //! Problems of the app that the person must fix, and the line that shows the most important one.
 
 use crate::shell::checks::SystemRunner;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sdp_agents::{EngineProblem, PushProblem};
 
 use super::pages::{Page, SettingsSection};
 use super::store::SettingsStore;
@@ -129,6 +130,67 @@ impl Workspace {
     }
 }
 
+/// A push that failed.
+pub fn push_alert(problem: &PushProblem, studio: &Path) -> Alert {
+    let command = |rest: &str| format!("git -C {} {rest}", shell_word(studio));
+    let run = |text: &str, command: String| (format!("{text}: `{command}`"), AlertAction::Copy(command));
+    let (text, action) = match problem {
+        PushProblem::NoRemote => ("The studio repo has no remote.".to_string(), AlertAction::AddRemote),
+        PushProblem::SignIn => run("Git could not sign in to the remote. Run this once in a terminal", command("push")),
+        PushProblem::Behind => {
+            run("The remote has changes that you do not have. Run this in a terminal", command("pull --rebase"))
+        }
+        PushProblem::Timeout => (
+            "The remote did not answer in 60 seconds. Check the network, then push again.".to_string(),
+            AlertAction::None,
+        ),
+        PushProblem::Other(line) => (format!("Push failed: {}", no_command(line)), AlertAction::None),
+    };
+    Alert { id: AlertId::Push, text, action, details: None }
+}
+
+/// A problem that the engine reports.
+pub fn engine_alert(problem: EngineProblem, studio: &Path) -> Alert {
+    match problem {
+        EngineProblem::GitIdentity => Alert {
+            id: AlertId::GitIdentity,
+            text: "Git needs your name and email before AI-SDP can save.".into(),
+            action: AlertAction::Copy(
+                "git config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\""
+                    .into(),
+            ),
+            details: None,
+        },
+        // Only 1 commit problem is true at a time, so both use the same place.
+        EngineProblem::Commit { first_line, details } => Alert {
+            id: AlertId::GitIdentity,
+            text: format!("Could not save to the studio repo: {}", no_command(&first_line)),
+            action: AlertAction::None,
+            details: Some(details),
+        },
+        EngineProblem::StudioFile(text) => Alert {
+            id: AlertId::StudioFile,
+            text: no_command(&text),
+            action: AlertAction::ShowFile(studio.join(sdp_core::STUDIO_FILE)),
+            details: None,
+        },
+    }
+}
+
+/// The alert line offers to copy the text between backticks. A text from git must not get that.
+fn no_command(text: &str) -> String {
+    text.replace('`', "'")
+}
+
+/// A path as 1 word of a shell command.
+fn shell_word(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        return path.into_owned();
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
 /// True when a text does not fit in 3 lines.
 pub fn needs_more(text: &str) -> bool {
     text.lines().count() > 3 || text.chars().count() > 240
@@ -170,9 +232,9 @@ pub fn close_button(id: &'static str) -> Button {
 pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mut Context<Workspace>) -> Option<Div> {
     let alert = alerts.first()?;
     let (id, action) = (alert.id, alert.action.clone());
-    let label = match action {
+    let label = match &action {
         AlertAction::AddRemote => Some("Add remote"),
-        AlertAction::Copy(_) => Some("Copy commands"),
+        AlertAction::Copy(text) => Some(if text.contains('\n') { "Copy commands" } else { "Copy command" }),
         AlertAction::ShowFile(_) => Some("Show the file"),
         AlertAction::OpenSettings(_) => Some("Open settings"),
         AlertAction::CheckAgain => Some("Check again"),
@@ -227,7 +289,69 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
 
 #[cfg(test)]
 mod tests {
-    use super::{Alert, AlertAction, AlertId, Alerts, needs_more};
+    use super::{Alert, AlertAction, AlertId, Alerts, engine_alert, needs_more, push_alert};
+    use sdp_agents::{EngineProblem, PushProblem};
+    use std::path::Path;
+
+    #[test]
+    fn each_push_problem_has_its_alert() {
+        let shown = |problem: PushProblem| {
+            let alert = push_alert(&problem, Path::new("/Users/me/studio"));
+            assert_eq!((alert.id, alert.details), (AlertId::Push, None));
+            (alert.text, alert.action)
+        };
+        let copy = |text: &str| AlertAction::Copy(text.into());
+        assert_eq!(
+            shown(PushProblem::NoRemote),
+            ("The studio repo has no remote.".to_string(), AlertAction::AddRemote)
+        );
+        assert_eq!(
+            shown(PushProblem::SignIn),
+            (
+                "Git could not sign in to the remote. Run this once in a terminal: `git -C /Users/me/studio push`"
+                    .into(),
+                copy("git -C /Users/me/studio push")
+            )
+        );
+        assert_eq!(
+            shown(PushProblem::Behind),
+            (
+                "The remote has changes that you do not have. Run this in a terminal: `git -C /Users/me/studio pull --rebase`"
+                    .into(),
+                copy("git -C /Users/me/studio pull --rebase")
+            )
+        );
+        assert_eq!(
+            shown(PushProblem::Timeout),
+            ("The remote did not answer in 60 seconds. Check the network, then push again.".into(), AlertAction::None)
+        );
+        // A server can write what it wants: its text never becomes a command to copy.
+        assert_eq!(
+            shown(PushProblem::Other("run `rm x`".into())),
+            ("Push failed: run 'rm x'".into(), AlertAction::None)
+        );
+    }
+
+    #[test]
+    fn a_command_works_for_every_folder_name() {
+        let alert = push_alert(&PushProblem::SignIn, Path::new("/Users/me/Ann's studio"));
+        assert_eq!(alert.action, AlertAction::Copy(r"git -C '/Users/me/Ann'\''s studio' push".into()));
+    }
+
+    #[test]
+    fn each_engine_problem_has_its_alert() {
+        let shown = |problem| engine_alert(problem, Path::new("/s"));
+        let alert = shown(EngineProblem::GitIdentity);
+        assert_eq!(alert.text, "Git needs your name and email before AI-SDP can save.");
+        let commands =
+            "git config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\"";
+        assert_eq!((alert.action, alert.details), (AlertAction::Copy(commands.into()), None));
+        let alert = shown(EngineProblem::Commit { first_line: "No `space`".into(), details: "all".into() });
+        assert_eq!(alert.text, "Could not save to the studio repo: No 'space'");
+        assert_eq!(alert.details.as_deref(), Some("all"));
+        let alert = shown(EngineProblem::StudioFile("studio.toml cannot be read.".into()));
+        assert_eq!(alert.action, AlertAction::ShowFile("/s/studio.toml".into()));
+    }
 
     fn alert(id: AlertId, text: &str) -> Alert {
         Alert { id, text: text.into(), action: AlertAction::None, details: None }

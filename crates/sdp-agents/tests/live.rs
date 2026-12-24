@@ -36,6 +36,9 @@ fn spec(dir: &Path, message: &str, policy: ToolPolicy, schema: Option<serde_json
         json_schema: schema,
         session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
         run_dir: dir.join("runs/live"),
+        effort: None,
+        max_usd: None,
+        fallback_model: None,
     }
 }
 
@@ -195,7 +198,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_discuss_flow() {
-    use sdp_agents::{Engine, EngineConfig, PersonMessage};
+    use sdp_agents::{Engine, EngineConfig, PersonMessage, RunLimits};
     use sdp_core::{ProjectConfig, RunState, RunStatus, RunView, StageKind, StageStatus, ThreadItem, Track};
     if !live() {
         return;
@@ -212,11 +215,12 @@ async fn live_discuss_flow() {
         EngineConfig {
             studio_root: studio.clone(),
             agents_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/agents"),
-            max_parallel: 4,
-            default_model: sdp_core::ModelChoice::parse(MODEL),
-            purpose_levels: Default::default(),
             claude_program: "claude".into(),
-            run_timeout: Duration::from_secs(600),
+            limits: RunLimits {
+                default_model: sdp_core::ModelChoice::parse(MODEL),
+                run_minutes: 10,
+                ..Default::default()
+            },
             rt: tokio::runtime::Handle::current(),
         },
         tx,

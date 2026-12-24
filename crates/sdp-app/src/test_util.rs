@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sdp_agents::{Engine, EngineConfig, EngineUpdate};
+use sdp_agents::{Engine, EngineConfig, EngineUpdate, RunLimits};
 
 pub struct TestEngine {
     pub engine: Arc<Engine>,
@@ -54,11 +54,8 @@ fn engine_with(program: &str) -> TestEngine {
     let cfg = EngineConfig {
         studio_root: studio,
         agents_dir: dir.path().join("agents"),
-        max_parallel: 1,
-        default_model: sdp_core::ModelChoice::Auto,
-        purpose_levels: Default::default(),
         claude_program: dir.path().join(program).to_string_lossy().into_owned().into(),
-        run_timeout: std::time::Duration::from_secs(5),
+        limits: RunLimits { max_parallel: 1, run_minutes: 1, ..Default::default() },
         rt: rt.handle().clone(),
     };
     TestEngine { engine: Engine::new(cfg, tx).unwrap(), dir, rx, _rt: rt }

@@ -3,6 +3,9 @@
 
 mod chats;
 mod discuss;
+mod limits;
+
+pub use limits::{EngineProblem, RunLimits};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,8 +24,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    AgentEvent, Backend, ClaudeBackend, GitError, PushOutcome, RunCanceller, RunHandle, RunSpec, SessionMode,
-    Supervisor, ToolPolicy, claude_level, claude_model, git,
+    AgentEvent, Backend, ClaudeBackend, GitError, RunCanceller, RunHandle, RunSpec, SessionMode, Supervisor,
+    ToolPolicy, claude_level, git,
 };
 
 const PASTE_LIMIT: usize = 2000;
@@ -31,13 +34,9 @@ const PASTE_LIMIT: usize = 2000;
 pub struct EngineConfig {
     pub studio_root: PathBuf,
     pub agents_dir: PathBuf,
-    pub max_parallel: usize,
-    /// What a run gets when nothing else chooses its model. Auto: the app decides by purpose.
-    pub default_model: ModelChoice,
-    /// A level for one purpose (`RunPurpose::key`), from Settings.
-    pub purpose_levels: BTreeMap<String, Level>,
     pub claude_program: PathBuf,
-    pub run_timeout: Duration,
+    /// The first limits; `Engine::set_limits` changes them.
+    pub limits: RunLimits,
     pub rt: tokio::runtime::Handle,
 }
 
@@ -70,6 +69,8 @@ pub enum EngineUpdate {
     },
     ProjectsChanged,
     Notice(String),
+    /// The person must fix it outside the app.
+    Problem(EngineProblem),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,6 +131,7 @@ pub(crate) struct FlowData {
     pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
     pub runs: Vec<sdp_core::RunBrief>,
     pub limit: Option<sdp_core::LimitStatus>,
+    pub paused: usize,
 }
 
 impl FlowData {
@@ -144,6 +146,7 @@ impl FlowData {
             web_answers: &self.web_answers,
             runs: &self.runs,
             limit: self.limit.as_ref(),
+            paused: self.paused,
         }
     }
 }
@@ -165,6 +168,8 @@ struct RunInfo {
     session: SessionMode,
     level: Level,
     model: String,
+    /// The model that takes over when `model` is busy.
+    fallback: Option<String>,
     /// A Score run that already retried once after a reply that did not match the schema.
     retry: bool,
     /// The person's message (text, model) behind this run, so it can be sent again once if the
@@ -260,6 +265,9 @@ struct Inner {
     limit: Option<LimitStatus>,
     /// Runs that wait for the limit to reset, in start order. They live in memory only.
     held: VecDeque<Held>,
+    /// Research that today's budget paused. In memory only, too.
+    paused: Vec<limits::Paused>,
+    commit_problem: Option<EngineProblem>,
     /// The app closes: live runs end as interrupted, and no run starts.
     closing: bool,
 }
@@ -275,6 +283,7 @@ pub struct Engine {
     updates: UnboundedSender<EngineUpdate>,
     io: Mutex<()>,
     inner: Mutex<Inner>,
+    limits: Mutex<RunLimits>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -292,9 +301,10 @@ impl Engine {
         let library = AgentLibrary::load(&cfg.agents_dir)?;
         let author = git::user_name(&cfg.studio_root).unwrap_or_else(|| "owner".to_string());
         let engine = Arc::new(Engine {
-            supervisor: Supervisor::new(cfg.max_parallel),
+            supervisor: Supervisor::new(cfg.limits.max_parallel),
             backend: Arc::new(ClaudeBackend { program: cfg.claude_program.clone() }),
             session_id: uuid::Uuid::now_v7().to_string(),
+            limits: Mutex::new(cfg.limits.clone()),
             cfg,
             studio,
             library,
@@ -605,6 +615,7 @@ impl Engine {
 
     /// A locked stage starts no run: a held run would change the files that the lock keeps.
     fn drop_held(&self, project: &str, stage: StageKind) -> Result<(), EngineError> {
+        self.forget_paused(project, stage);
         let dropped = {
             let mut inner = lock(&self.inner);
             let all = std::mem::take(&mut inner.held).into_iter();
@@ -758,6 +769,7 @@ impl Engine {
             web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
             runs: self.runs(project)?,
             limit: self.limit(),
+            paused: self.paused_count(project),
         })
     }
 
@@ -950,11 +962,6 @@ impl Engine {
         Ok(next)
     }
 
-    /// Blocking (network): call it off the UI thread. Runs outside the io lock so agent runs keep going.
-    pub fn push_to_team(&self) -> Result<PushOutcome, EngineError> {
-        Ok(git::push(&self.cfg.studio_root)?)
-    }
-
     // ---- runs ----
 
     /// A run with this purpose is live, or it waits for the usage limit.
@@ -993,7 +1000,7 @@ impl Engine {
             let round = discuss::score_round(self, project, stage)?;
             message.push_str(&format!("\n\nThis is score round {round}. New question ids start with r{round}-q."));
         }
-        let (level, run_model) = self.model_for(&cfg, stage, agent, &purpose, model.clone());
+        let (level, run_model, fallback) = self.model_for(&cfg, stage, agent, &purpose, model.clone());
         let info = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
@@ -1003,6 +1010,7 @@ impl Engine {
             agent: agent.to_string(),
             level,
             model: run_model,
+            fallback,
             purpose,
             session,
             retry: false,
@@ -1024,7 +1032,7 @@ impl Engine {
         if let Some(at) = self.limit_reset() {
             return self.hold_run(Held { info, message, policy, cwd }, at);
         }
-        let cfg = self.studio.read_project(&info.project)?;
+        let (cfg, limits) = (self.studio.read_project(&info.project)?, self.limits());
         let def = self.library.get(&info.agent).ok_or_else(|| EngineError::UnknownAgent(info.agent.clone()))?;
         let instructions = match info.purpose {
             RunPurpose::Score => discuss::score_instructions(),
@@ -1045,7 +1053,7 @@ impl Engine {
             message,
             cwd: cwd.unwrap_or_else(|| run_dir.clone()),
             policy,
-            timeout: self.cfg.run_timeout,
+            timeout: limits.run_time(),
             json_schema: match info.purpose {
                 RunPurpose::Score => Some(sdp_core::plan_review_schema()),
                 RunPurpose::QuestionResearch { .. } => Some(sdp_core::web_answer_schema()),
@@ -1055,6 +1063,9 @@ impl Engine {
             },
             session: info.session.clone(),
             run_dir,
+            effort: None,
+            max_usd: limits.run_usd,
+            fallback_model: info.fallback.clone(),
         };
         let started = ThreadEntry::RunStarted {
             ts: Utc::now(),
@@ -1253,7 +1264,8 @@ impl Engine {
 
     // ---- helpers ----
 
-    /// The level and the model of a run.
+    /// The level and the model of a run, and the model that takes over when that one is busy. An exact model
+    /// name has none.
     ///
     /// A gate run takes the model of its agent in `project.toml`, or else Deep: no other choice
     /// changes it, so a score does not move because of the model. Every other run takes the first
@@ -1267,21 +1279,23 @@ impl Engine {
         agent: &str,
         purpose: &RunPurpose,
         asked: Option<ModelChoice>,
-    ) -> (Level, String) {
+    ) -> (Level, String, Option<String>) {
+        let limits = self.limits();
         let agent_model = stage_agents(cfg, stage).iter().find(|a| a.agent == agent).and_then(|a| a.model.as_deref());
         let configured = agent_model.map(ModelChoice::parse);
         let choices = if is_gate_run(purpose) {
             vec![configured]
         } else {
-            let for_purpose = self.cfg.purpose_levels.get(purpose.key()).map(|l| ModelChoice::Level(*l));
-            vec![asked, configured, for_purpose, Some(self.cfg.default_model.clone())]
+            let for_purpose = limits.purpose_levels.get(purpose.key()).map(|l| ModelChoice::Level(*l));
+            vec![asked, configured, for_purpose, Some(limits.default_model.clone())]
         };
-        let auto = auto_level(purpose, self.limit().as_ref());
-        match choices.into_iter().flatten().find(|c| *c != ModelChoice::Auto) {
-            Some(ModelChoice::Level(level)) => (level, claude_model(level).to_string()),
-            Some(ModelChoice::Exact(name)) => (claude_level(&name).unwrap_or(auto), name),
-            _ => (auto, claude_model(auto).to_string()),
-        }
+        let auto = auto_level(purpose, self.limit().filter(|_| limits.lower_level_near_limit).as_ref());
+        let level = match choices.into_iter().flatten().find(|c| *c != ModelChoice::Auto) {
+            Some(ModelChoice::Level(level)) => level,
+            Some(ModelChoice::Exact(name)) => return (claude_level(&name).unwrap_or(auto), name, None),
+            _ => auto,
+        };
+        (level, limits.model(level), limits.fallback(level, purpose))
     }
 
     /// The agents have no search tools, so the message names every input file.
@@ -1354,9 +1368,7 @@ impl Engine {
     }
 
     fn commit(&self, path: &Path, message: &str) {
-        if let Err(e) = git::commit_all(&self.cfg.studio_root, path, message) {
-            self.notice(format!("Could not commit to the studio repo: {e}"));
-        }
+        self.note_commit(git::commit_all(&self.cfg.studio_root, path, message));
     }
 
     fn notice(&self, text: String) {

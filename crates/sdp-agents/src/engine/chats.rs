@@ -298,7 +298,7 @@ impl Engine {
         }
         let cfg = self.studio.read_project(project)?;
         let (agent, purpose) = (lead(&cfg, stage)?, RunPurpose::ChatBrief);
-        let (level, model) = self.model_for(&cfg, stage, &agent, &purpose, None);
+        let (level, model, fallback) = self.model_for(&cfg, stage, &agent, &purpose, None);
         let run = RunInfo {
             run_id: new_run_id(),
             project: project.to_string(),
@@ -310,6 +310,7 @@ impl Engine {
             session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
             level,
             model,
+            fallback,
             retry: false,
             person: None,
         };

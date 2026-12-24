@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use sdp_agents::RunLimits;
 use sdp_core::{Level, ModelChoice};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -88,10 +89,59 @@ impl Settings {
     }
 }
 
+/// What the engine needs of the settings for its next runs.
+pub fn run_limits(settings: &Settings) -> RunLimits {
+    let prefs = settings.prefs.clone().clamped();
+    let models = prefs.level_models;
+    RunLimits {
+        max_parallel: settings.max_parallel.clamp(1, 8),
+        default_model: settings.default_model.clone(),
+        purpose_levels: settings.purpose_levels.clone(),
+        level_models: [models.fast, models.balanced, models.deep],
+        busy_fallback: prefs.busy_fallback,
+        run_minutes: prefs.run_minutes,
+        run_usd: prefs.run_usd,
+        day_pause_usd: prefs.day_pause_usd,
+        question_research_max: prefs.question_research_max,
+        lower_level_near_limit: prefs.lower_level_near_limit,
+    }
+}
+
 fn take<T: DeserializeOwned>(file: &Table, key: &str, into: &mut T, problems: &mut Vec<String>) {
     match file.get(key).map(|value| value.clone().try_into()) {
         Some(Ok(value)) => *into = value,
         Some(Err(_)) => problems.push(key.into()),
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_become_run_limits() {
+        let mut s = Settings::new("/s".into());
+        assert_eq!(run_limits(&s), RunLimits::default(), "new settings change nothing");
+        s.max_parallel = 40;
+        s.default_model = ModelChoice::Level(Level::Fast);
+        s.purpose_levels.insert("chat".into(), Level::Deep);
+        s.prefs.level_models.deep = "opus-next".into();
+        (s.prefs.busy_fallback, s.prefs.lower_level_near_limit) = (true, false);
+        (s.prefs.run_minutes, s.prefs.question_research_max) = (45, 0);
+        (s.prefs.run_usd, s.prefs.day_pause_usd) = (Some(1.5), Some(10.0));
+        let want = RunLimits {
+            max_parallel: 8,
+            default_model: ModelChoice::Level(Level::Fast),
+            purpose_levels: [("chat".to_string(), Level::Deep)].into(),
+            level_models: ["haiku", "sonnet", "opus-next"].map(String::from),
+            busy_fallback: true,
+            run_minutes: 45,
+            run_usd: Some(1.5),
+            day_pause_usd: Some(10.0),
+            question_research_max: 0,
+            lower_level_near_limit: false,
+        };
+        assert_eq!(run_limits(&s), want);
     }
 }

@@ -21,7 +21,7 @@ use super::thread::{ThreadEvent, ThreadView};
 use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
-use crate::shell::alerts::{Alerts, capped_text, close_button, render_alert_line};
+use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
@@ -333,6 +333,12 @@ impl Workspace {
                 self.go_to(&slug, stage, chat, cx);
                 self.retry_run(&run_id, cx);
             }
+            StepAction::StartHeld => {
+                if let Err(e) = self.engine.start_held(&slug) {
+                    self.notice = Some(format!("The research did not start: {e}"));
+                }
+                self.refresh_steps();
+            }
             StepAction::Lock(stage) => {
                 self.go_to_stage(&slug, stage, cx);
                 self.confirm = Some(Confirm::Lock);
@@ -515,6 +521,7 @@ impl Workspace {
                     refresh |= self.is_selected(&project, stage);
                 }
                 EngineUpdate::Notice(text) => self.notice = Some(text),
+                EngineUpdate::Problem(p) => self.alerts.raise(engine_alert(p, self.engine.studio_root())),
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
                     let here = self.is_selected(&project, stage);
@@ -541,6 +548,9 @@ impl Workspace {
             }
         }
         self.limit = self.engine.limit();
+        if self.engine.commit_problem().is_none() {
+            self.alerts.clear(AlertId::GitIdentity);
+        }
         if reload {
             self.reload();
         }
@@ -595,18 +605,16 @@ impl Workspace {
     /// Pushing waits on the network, so it runs off the UI thread.
     pub fn push_to_team(&mut self, cx: &mut Context<Self>) {
         self.push_status = Some("Pushing…".to_string());
+        self.alerts.clear(AlertId::Push);
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.push_to_team() });
         cx.spawn(async move |this, cx| {
-            let status = match task.await {
-                Ok(sdp_agents::PushOutcome::Pushed) => "Pushed to the team.".to_string(),
-                Ok(sdp_agents::PushOutcome::NoRemote) => {
-                    "Not pushed: the studio repo has no remote. Run git remote add origin <url> in it.".to_string()
-                }
-                Err(e) => format!("Push failed: {e}"),
-            };
+            let pushed = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.push_status = Some(status);
+                this.push_status = pushed.is_ok().then(|| "Pushed to the team.".to_string());
+                if let Err(problem) = pushed {
+                    this.alerts.raise(push_alert(&problem, this.engine.studio_root()));
+                }
                 cx.notify();
             });
         })
@@ -906,6 +914,48 @@ mod tests {
         // Another stage has no question cards.
         cx.dispatch_action(super::NextStage);
         ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).cards().read(cx).is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_push_and_a_commit_problem_show_as_alerts(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        cx.executor().allow_parking();
+        let texts = |ws: &Workspace| ws.alerts.iter().map(|a| a.text.clone()).collect::<Vec<_>>();
+        ws.update(cx, |ws, cx| ws.push_to_team(cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| assert_eq!(texts(ws), ["The studio repo has no remote."]));
+        ws.update(cx, |ws, cx| {
+            ws.alerts.close(crate::shell::alerts::AlertId::Push);
+            ws.push_to_team(cx);
+        });
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(texts(ws), ["The studio repo has no remote."], "a new push shows its problem again");
+            assert_eq!(ws.push_status, None);
+        });
+        ws.update(cx, |ws, _| ws.alerts.clear(crate::shell::alerts::AlertId::Push));
+
+        // A real problem: a hook refuses the commit, and later it does not.
+        let git = |args: &[&str]| {
+            let studio = te.dir.path().join("studio");
+            assert!(std::process::Command::new("git").arg("-C").arg(studio).args(args).status().unwrap().success());
+        };
+        let mut rx = te.rx;
+        let mut updates = || std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        updates();
+        let hook = te.dir.path().join("studio/.git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho 'The hook says no.' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        git(&["config", "core.hooksPath", ".git/hooks"]);
+        te.engine.create_project(ProjectConfig::new("Beta", "B", Track::Fixed)).unwrap();
+        ws.update(cx, |ws, cx| ws.apply_updates(updates(), cx));
+        let text = "Could not save to the studio repo: The hook says no.";
+        ws.read_with(cx, |ws, _| assert_eq!(texts(ws), [text]));
+        std::fs::remove_file(&hook).unwrap();
+        te.engine.create_project(ProjectConfig::new("Gamma", "C", Track::Fixed)).unwrap();
+        ws.update(cx, |ws, cx| ws.apply_updates(updates(), cx));
+        ws.read_with(cx, |ws, _| assert!(texts(ws).is_empty(), "a commit worked"));
     }
 
     fn labels(ws: &Workspace) -> Vec<&str> {

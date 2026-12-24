@@ -186,7 +186,7 @@ pub fn classify_push_error(stderr: &str) -> PushProblem {
 }
 
 /// The first line that says something, without a leading "fatal: " or "error: ".
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     let says_nothing = |line: &str| {
         line.is_empty()
             || line == "remote:"
@@ -198,7 +198,7 @@ fn first_line(text: &str) -> String {
 }
 
 /// `text` with each URL and each `user@host:path` word cut to its host, because a user name can be a token.
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
     text.split_inclusive(ends)
         .map(|part| {

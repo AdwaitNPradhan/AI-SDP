@@ -6,8 +6,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{ModelChoice, ProjectConfig, RunPurpose, RunStatus, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage, RunLimits};
+use sdp_core::{ProjectConfig, RunPurpose, RunStatus, StageKind, StageStatus, ThreadEntry, Track};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub const SLUG: &str = "acme-crm";
@@ -83,11 +83,8 @@ impl Harness {
         EngineConfig {
             studio_root: dir.join("studio"),
             agents_dir: dir.join("agents"),
-            max_parallel: 4,
-            default_model: ModelChoice::Auto,
-            purpose_levels: Default::default(),
             claude_program: dir.join("claude"),
-            run_timeout: Duration::from_secs(20),
+            limits: RunLimits { run_minutes: 1, ..Default::default() },
             rt: tokio::runtime::Handle::current(),
         }
     }

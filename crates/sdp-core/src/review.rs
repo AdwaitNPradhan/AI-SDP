@@ -291,6 +291,7 @@ pub fn discuss_gate(review: Option<&PlanReview>, researched: usize, bar: u8) -> 
         web_answers: &web_answers,
         runs: &[],
         limit: None,
+        paused: 0,
     };
     crate::gate(crate::StageKind::Discuss, &input)
 }
