@@ -150,7 +150,8 @@ fn main() {
         }
         views::workspace::bind_keys(cx);
         views::office::bind_keys(cx);
-        let options = WindowOptions {
+        #[cfg_attr(not(feature = "dev-seed"), allow(unused_mut))]
+        let mut options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("AI-SDP".into()),
                 // Centred in the 48 px top bar.
@@ -160,6 +161,15 @@ fn main() {
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
+        // Look checks: SDP_SIZE=900x600 opens a window of that size.
+        #[cfg(feature = "dev-seed")]
+        if let Some((w, h)) = std::env::var("SDP_SIZE").ok().as_deref().and_then(|v| v.split_once('x'))
+            && let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>())
+        {
+            let wanted = size(px(w), px(h));
+            options.window_min_size = Some(wanted);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx)));
+        }
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| AppRoot::new(handle, window, cx)))
             .detach_and_log_err(cx);
     });

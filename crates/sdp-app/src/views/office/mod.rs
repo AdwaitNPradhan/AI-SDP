@@ -13,11 +13,12 @@ mod walk;
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::StageKind;
-use sdp_core::office::{Capacity, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
+use sdp_core::office::{Capacity, Counts, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
 
 use crate::theme::Tokens;
 use crate::views::parts::{DotState, run_dot};
@@ -59,6 +60,23 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The 3 texts of the top strip: "2 working", "1 in the queue", "1 stage waits on you".
+pub fn count_texts(c: Counts) -> [String; 3] {
+    let waits = match c.waiting_stages {
+        1 => "1 stage waits on you".to_string(),
+        n => format!("{n} stages wait on you"),
+    };
+    [format!("{} working", c.working), format!("{} in the queue", c.queued), waits]
+}
+
+/// The 3 counts of the top strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountKind {
+    Working,
+    Queued,
+    Waits,
+}
+
 /// 1 step of a zoom key.
 const ZOOM_STEP: f32 = 1.25;
 /// The pointer moved more than this distance between down and up: a drag, not a click.
@@ -82,6 +100,10 @@ pub struct OfficePage {
     /// The rows of the list, 1 for each person of `full`.
     rows: Vec<ListRow>,
     list_scroll: ScrollHandle,
+    /// The slug and the name of each project of the app, and the slug of the selected project.
+    projects: Vec<(String, String)>,
+    project: Option<String>,
+    menu_open: bool,
     walkers: Walkers,
     art: Art,
     /// The start of the animation clock, and the time of the last frame.
@@ -119,6 +141,9 @@ impl OfficePage {
             full: scene(&empty, Capacity::NO_LIMIT),
             rows: Vec::new(),
             list_scroll: ScrollHandle::new(),
+            projects: Vec::new(),
+            project: None,
+            menu_open: false,
             walkers: Walkers::default(),
             art: Art::default(),
             clock: None,
@@ -157,6 +182,14 @@ impl OfficePage {
         &self.scene
     }
 
+    /// Takes the projects of the app as (slug, name), and the slug of the selected project.
+    /// The page never selects a project itself: it sends `OfficeEvent::SelectProject`.
+    pub fn set_projects(&mut self, projects: Vec<(String, String)>, selected: Option<String>, cx: &mut Context<Self>) {
+        self.projects = projects;
+        self.project = selected;
+        cx.notify();
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -186,8 +219,12 @@ impl OfficePage {
                 self.mode = Mode::List;
                 self.focused = id.strip_prefix(':').map(str::to_string);
             }
+            None if what == "menu" => self.menu_open = true,
             None => self.hover = Some(what.to_string()),
         }
+        let names = [("acme-crm", "Acme CRM"), ("north", "Northwind field service portal for partners")];
+        self.projects = names.map(|(slug, name)| (slug.to_string(), name.to_string())).to_vec();
+        self.project = Some(if what == "long" { "north" } else { "acme-crm" }.to_string());
     }
 
     fn view_size(&self) -> (f32, f32) {
@@ -311,6 +348,152 @@ impl OfficePage {
             self.set_focus(id, cx);
         }
         cx.notify();
+    }
+
+    /// Moves the focus to the next person in a state, after the focused person. It goes around.
+    /// A stage that waits with the label on its name plate gives the first person of its room.
+    pub fn focus_count(&mut self, kind: CountKind, cx: &mut Context<Self>) {
+        let scene = if self.mode == Mode::Map { &self.scene } else { &self.full };
+        let people = &scene.people;
+        let plate = |p: &Person| scene.rooms.iter().any(|r| r.stage == p.stage && r.plate_note.is_some());
+        let hit = |i: usize| {
+            let p = &people[i];
+            match kind {
+                CountKind::Working => p.state == PersonState::Working,
+                CountKind::Queued => p.state == PersonState::Queued,
+                CountKind::Waits => {
+                    p.state == PersonState::WaitsOnYou
+                        || (plate(p) && people.iter().position(|q| q.stage == p.stage) == Some(i))
+                }
+            }
+        };
+        let n = people.len();
+        let from = self.focused.as_ref().and_then(|id| people.iter().position(|p| p.id == *id)).map_or(0, |i| i + 1);
+        if let Some(i) = (0..n).map(|k| (from + k) % n).find(|i| hit(*i)) {
+            self.set_focus(people[i].id.clone(), cx);
+        }
+    }
+
+    /// A button of the top strip. After a click, the focus is on the page again, so the keys of the office work.
+    fn strip_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        tip: &'static str,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Button {
+        Button::new(id).small().ghost().label(label).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            on(this, window, cx);
+        }))
+    }
+
+    /// The top strip: the project, Map or List, the 3 counts, and the zoom buttons.
+    fn strip(&self, t: Tokens, cx: &mut Context<Self>) -> Div {
+        let slot = |id: &'static str, button: Button| div().flex_none().debug_selector(|| id.into()).child(button);
+        let name = self.project.as_ref().and_then(|slug| self.projects.iter().find(|(s, _)| s == slug));
+        let name = name.map_or("No project".to_string(), |(_, name)| name.clone());
+        let project = Self::strip_button("office-project", name, "Change the project", cx, |this, _, cx| {
+            this.menu_open = !this.menu_open;
+            cx.notify();
+        });
+        let project = div()
+            .relative()
+            .min_w_0()
+            .debug_selector(|| "office-project".into())
+            .child(project.max_w(px(240.0)).child(div().flex_none().text_color(t.mute).child("▾")))
+            .children(self.menu_open.then(|| div().absolute().left_0().top(px(32.0)).child(self.menu(t, cx))));
+
+        let mode = |id, label: &'static str, mode: Mode, cx: &mut Context<Self>| {
+            let button =
+                Self::strip_button(id, label, "Map or list (L)", cx, move |this, _, cx| this.set_mode(mode, cx));
+            slot(id, button.selected(self.mode == mode))
+        };
+        let modes = h_flex().flex_none().gap_0p5().child(mode("office-mode-map", "Map", Mode::Map, cx)).child(mode(
+            "office-mode-list",
+            "List",
+            Mode::List,
+            cx,
+        ));
+
+        let [working, queued, waits] = count_texts(self.scene.counts);
+        let count = |id, text: String, tip, kind, cx: &mut Context<Self>| {
+            slot(id, Self::strip_button(id, text, tip, cx, move |this, _, cx| this.focus_count(kind, cx)))
+        };
+        let counts = h_flex()
+            .flex_none()
+            .gap_1()
+            .child(count("office-count-working", working, "Go to the next person at work", CountKind::Working, cx))
+            .child(count("office-count-queued", queued, "Go to the next person in the queue", CountKind::Queued, cx))
+            .child(count("office-count-waits", waits, "Go to the next stage that waits on you", CountKind::Waits, cx));
+
+        // The list has no camera.
+        let off = self.mode == Mode::List;
+        let zoom = |id, label: &'static str, tip, name: &'static str, factor: f32, cx: &mut Context<Self>| {
+            let button = Self::strip_button(id, label, tip, cx, move |this, window, cx| match factor {
+                0.0 => this.fit(cx),
+                factor => this.zoom_key(factor, window, cx),
+            });
+            slot(id, button.accessibility_label(name).disabled(off))
+        };
+        let zooms = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(zoom("office-zoom-out", "−", "Zoom out (-)", "Zoom out", 1.0 / ZOOM_STEP, cx))
+            .child(zoom("office-fit", "Fit", "Fit (0)", "Fit the map", 0.0, cx))
+            .child(zoom("office-zoom-in", "+", "Zoom in (=)", "Zoom in", ZOOM_STEP, cx));
+
+        h_flex()
+            .flex_none()
+            .h(px(40.0))
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(t.line)
+            .child(project)
+            .child(modes)
+            .child(div().flex_1())
+            .child(counts)
+            .child(div().flex_1())
+            .child(zooms)
+    }
+
+    /// The list of the projects, under the project button. It uses no menu component.
+    fn menu(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let item = |(slug, name): &(String, String)| {
+            let (selector, send) = (format!("office-project-{slug}"), slug.clone());
+            let button = Button::new(SharedString::from(selector.clone())).small().ghost().label(name.clone());
+            let button = button.selected(self.project.as_ref() == Some(slug)).max_w(px(304.0));
+            div().debug_selector(|| selector).child(button.on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.menu_open = false;
+                cx.emit(OfficeEvent::SelectProject(send.clone()));
+                cx.notify();
+            })))
+        };
+        let body = v_flex()
+            .occlude()
+            .min_w(px(180.0))
+            .p_1()
+            .gap_0p5()
+            .items_start()
+            .bg(t.card)
+            .border_1()
+            .border_color(t.line)
+            .rounded(t.radius_card)
+            .shadow_md()
+            .children(self.projects.iter().map(item));
+        deferred(anchored().snap_to_window_with_margin(px(8.0)).child(body)).with_priority(3).into_any_element()
+    }
+
+    /// Covers the page while the list of the projects is open. A click on it only closes the list.
+    fn menu_back(&self, cx: &mut Context<Self>) -> AnyElement {
+        let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.menu_open = false;
+            cx.notify();
+        });
+        let back = div().id("office-menu-back").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, close);
+        deferred(back).with_priority(2).into_any_element()
     }
 
     /// The position of a row in the children of the list. Each stage with rows has a heading before its rows.
@@ -556,6 +739,7 @@ impl Render for OfficePage {
         // The key context is on this element only. It holds no text input, so the letter keys take nothing away.
         v_flex()
             .id("office")
+            .relative()
             .size_full()
             .bg(t.bg)
             .track_focus(&self.focus)
@@ -567,7 +751,9 @@ impl Render for OfficePage {
             .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(false, cx)))
             .on_action(cx.listener(|this, _: &OpenFocused, _, cx| this.open_focused(cx)))
             .on_action(cx.listener(|this, _: &ToggleList, _, cx| this.toggle_list(cx)))
+            .child(self.strip(t, cx))
             .child(body)
+            .children(self.menu_open.then(|| self.menu_back(cx)))
     }
 }
 
@@ -582,9 +768,9 @@ mod tests {
         ParentElement as _, PinchEvent, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
     };
     use sdp_core::StageKind;
-    use sdp_core::office::{OfficeInput, Open, PersonState, map};
+    use sdp_core::office::{Counts, OfficeInput, Open, PersonState, map};
 
-    use super::{Mode, OfficeEvent, OfficePage, bind_keys, camera, demo};
+    use super::{CountKind, Mode, OfficeEvent, OfficePage, bind_keys, camera, count_texts, demo};
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
 
@@ -862,5 +1048,79 @@ mod tests {
         });
         cx.simulate_keystrokes("l");
         assert_eq!(state(cx).0, Mode::List);
+    }
+
+    #[test]
+    fn the_strip_texts_use_the_counts() {
+        let texts = count_texts(Counts { working: 2, queued: 1, waiting_stages: 1 });
+        assert_eq!(texts, ["2 working", "1 in the queue", "1 stage waits on you"]);
+        assert_eq!(count_texts(Counts { working: 0, queued: 0, waiting_stages: 2 })[2], "2 stages wait on you");
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_count_moves_the_focus_to_the_next_person_in_that_state(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let next = |kind: CountKind, cx: &mut VisualTestContext| {
+            page.update(cx, |p, cx| p.focus_count(kind, cx));
+            page.read_with(cx, |p, _| p.focused.clone().unwrap())
+        };
+        let working: Vec<String> = (0..6).map(|_| next(CountKind::Working, cx)).collect();
+        let want = [
+            "01-discuss/plan-architect",
+            "03-prototype/ui-designer",
+            "03-prototype/run/r11",
+            "03-prototype/run/r12",
+            "05-build/run/r20",
+            "01-discuss/plan-architect",
+        ];
+        assert_eq!(working, want);
+        // Feature Lock waits with its lead at the front. Discuss waits with the label on its name plate.
+        assert_eq!(next(CountKind::Waits, cx), "02-feature-lock/product-manager");
+        assert_eq!(next(CountKind::Waits, cx), "01-discuss/plan-architect");
+        // With nobody in that state, the focus stays.
+        page.update(cx, |p, cx| p.set_input(demo::small(false, &[]), cx));
+        page.update(cx, |p, cx| p.focus_count(CountKind::Queued, cx));
+        page.read_with(cx, |p, _| assert_eq!(p.focused, None));
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_buttons_do_their_work(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        let projects = vec![("acme-crm".to_string(), "Acme CRM".to_string()), ("beta".to_string(), "Beta".to_string())];
+        page.update(cx, |p, cx| p.set_projects(projects, Some("acme-crm".into()), cx));
+        cx.run_until_parked();
+        let click = |what: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(what).unwrap().center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("office-count-queued", cx);
+        page.read_with(cx, |p, _| assert_eq!(p.focused.as_deref(), Some("03-prototype/frontend-developer")));
+        // After a click on the strip, the keys of the office still work.
+        cx.simulate_keystrokes("enter");
+        let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r13".into() };
+        assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
+        let fit = page.read_with(cx, |p, _| p.camera());
+        click("office-zoom-in", cx);
+        page.read_with(cx, |p, _| assert!(p.camera().zoom > fit.zoom));
+        click("office-zoom-out", cx);
+        click("office-zoom-out", cx);
+        page.read_with(cx, |p, _| assert!(p.camera().zoom < fit.zoom));
+        click("office-fit", cx);
+        page.read_with(cx, |p, _| assert_eq!(p.camera(), fit));
+        click("office-mode-list", cx);
+        page.read_with(cx, |p, _| assert_eq!(p.mode(), Mode::List));
+        click("office-mode-map", cx);
+        page.read_with(cx, |p, _| assert_eq!(p.mode(), Mode::Map));
+        // The list of the projects opens, and a click outside closes it with no other effect.
+        click("office-project", cx);
+        page.read_with(cx, |p, _| assert!(p.menu_open));
+        click("office-fit", cx);
+        page.read_with(cx, |p, _| assert!(!p.menu_open));
+        assert_eq!(events.borrow().len(), 1);
+        click("office-project", cx);
+        click("office-project-beta", cx);
+        assert_eq!(events.borrow().last(), Some(&OfficeEvent::SelectProject("beta".into())));
+        page.read_with(cx, |p, _| assert!(!p.menu_open));
     }
 }

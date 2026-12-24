@@ -268,7 +268,9 @@ impl Painter<'_> {
         let t = self.frame.tokens;
         let b = self.area(map::plate(room.stage));
         let gap = self.line_height() * 0.6;
-        let top = b.center().y - self.line_height() / 2.0;
+        // At a small zoom the line is higher than the plate. Then the text stands on the wall of its room.
+        let on_wall = b.bottom() - px(3.0) - self.line_height();
+        let top = (b.center().y - self.line_height() / 2.0).min(on_wall);
         let mut x = b.origin.x;
         let state = match room.status {
             // The note says what the stage waits for.
