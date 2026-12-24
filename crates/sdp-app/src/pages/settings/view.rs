@@ -51,6 +51,7 @@ impl Render for SettingsPage {
             self.load(cx);
         }
         self.sync(window, cx);
+        self.save_left_box(window, cx);
         let t = Tokens::get(cx);
         let section = self.ws.upgrade().map_or(SettingsSection::General, |ws| section_of(&ws.read(cx).page));
         let search = self.search.read(cx).value().trim().to_string();

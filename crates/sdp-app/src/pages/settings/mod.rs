@@ -76,6 +76,8 @@ pub struct SettingsPage {
     git_changes: u64,
     loaded: bool,
     deep_changed: bool,
+    /// The box that had the focus when the window became inactive.
+    left_open: Option<Field>,
     _subs: Vec<Subscription>,
 }
 
@@ -110,6 +112,7 @@ impl SettingsPage {
                 {
                     this.commit(field, cx)
                 }
+                InputEvent::Blur if !matches!(field, Field::Remote | Field::Claude) => this.left_open = Some(field),
                 _ => {}
             }));
             inputs.insert(field, input);
@@ -134,6 +137,7 @@ impl SettingsPage {
             git_changes: 0,
             loaded: false,
             deep_changed: false,
+            left_open: None,
             _subs: subs,
         }
     }
@@ -163,6 +167,14 @@ impl SettingsPage {
                 self.errors.remove(field.label());
                 self.put.insert(field, now);
             }
+        }
+    }
+
+    /// A click that also activates the window can move the focus before the next frame. Then no blur comes.
+    fn save_left_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.left_open.take_if(|_| window.is_window_active()) else { return };
+        if !self.inputs[&field].read(cx).focus_handle(cx).is_focused(window) {
+            cx.defer_in(window, move |this, _, cx| this.commit(field, cx));
         }
     }
 

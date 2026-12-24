@@ -383,6 +383,29 @@ fn a_window_that_becomes_inactive_saves_nothing(cx: &mut TestAppContext) {
     assert!(saved(&te).contains("max_parallel = 2"), "{}", saved(&te));
 }
 
+/// The person comes back with a click on another control, before the window draws again.
+#[gpui_kit::test]
+fn a_click_that_also_activates_the_window_saves_the_box(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let (te, _ws, page, cx) = start(SettingsSection::Limits, cx);
+    put(&page, Field::Parallel, "2", cx);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(!saved(&te).contains("max_parallel"), "{}", saved(&te));
+    let position = cx.debug_bounds("switch-lower-level").unwrap().center();
+    cx.update(|window, cx| {
+        window.activate_window();
+        let button = MouseButton::Left;
+        let down = MouseDownEvent { button, position, click_count: 1, first_mouse: false, ..Default::default() };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent { button, position, click_count: 1, ..Default::default() };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    cx.run_until_parked();
+    assert!(saved(&te).contains("lower_level_near_limit = false"), "the click works: {}", saved(&te));
+    assert!(saved(&te).contains("max_parallel = 2"), "{}", saved(&te));
+}
+
 /// A half typed path must not restart the engine.
 #[gpui_kit::test]
 fn the_claude_program_saves_on_enter_only(cx: &mut TestAppContext) {
