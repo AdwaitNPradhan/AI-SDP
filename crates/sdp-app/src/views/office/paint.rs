@@ -8,6 +8,7 @@ use sdp_core::office::{Person, PersonState, RoomView};
 use super::art::{self, ArtSet};
 use super::camera::Camera;
 use super::list::state_text;
+use super::queue_text;
 use super::walk::Walker;
 use crate::theme::{MONO, Tokens};
 
@@ -55,9 +56,9 @@ fn short(text: &str, max: usize) -> String {
 }
 
 /// The text of the tag of a queue, or `None` when it does not show. `drawn` people stand in the queue and `more`
-/// runs have no place in it. At a small zoom only a count that the map does not draw stays.
-fn queue_text(drawn: u32, more: u32, zoom: f32) -> Option<String> {
-    (drawn > 0 && (more > 0 || zoom >= TEXT_ZOOM)).then(|| format!("{} in the queue", drawn + more))
+/// runs have no place in it. `held` of them wait for the usage limit. At a small zoom only a count that the map does not draw stays.
+fn tag_text(drawn: u32, more: u32, held: u32, zoom: f32) -> Option<String> {
+    (drawn > 0 && (more > 0 || zoom >= TEXT_ZOOM)).then(|| queue_text(drawn + more, held))
 }
 
 struct Painter<'a> {
@@ -228,12 +229,14 @@ impl Painter<'_> {
     fn queue_tag(&mut self, room: &RoomView, people: &[&Walker]) {
         let t = self.frame.tokens;
         let queue: Vec<_> = people.iter().filter(|w| w.person.state == PersonState::Queued).collect();
-        let text = queue_text(queue.len() as u32, room.more_queued, self.frame.camera.zoom);
+        let text = tag_text(queue.len() as u32, room.more_queued, room.held, self.frame.camera.zoom);
         let Some(text) = text else { return };
         let middle = queue.iter().map(|w| w.spot.x).sum::<f32>() / queue.len() as f32;
         let text = self.line(text, t.ink, false);
         let r = map::room(room.stage);
         let half = f32::from(text.width() / 2.0 + self.line_height()) / self.frame.camera.zoom;
+        // At a small zoom the text can be wider than the room.
+        let half = half.min(r.w / 2.0);
         let x = middle.clamp(r.x + half, r.x + r.w - half);
         let height = f32::from(self.line_height()) / self.frame.camera.zoom;
         self.label(&text, self.at(x, r.y + r.h - height - 1.0), t.card.opacity(0.96), t.line);
@@ -299,16 +302,17 @@ impl Painter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TEXT_ZOOM, queue_text, short};
+    use super::{TEXT_ZOOM, short, tag_text};
 
     #[test]
     fn the_queue_tag_counts_each_run_and_stays_at_a_small_zoom_when_runs_are_not_drawn() {
         let small = TEXT_ZOOM - 0.1;
-        assert_eq!(queue_text(4, 2, 1.0).as_deref(), Some("6 in the queue"));
-        assert_eq!(queue_text(4, 2, small).as_deref(), Some("6 in the queue"));
-        assert_eq!(queue_text(2, 0, 1.0).as_deref(), Some("2 in the queue"));
-        assert_eq!(queue_text(2, 0, small), None);
-        assert_eq!(queue_text(0, 0, 1.0), None);
+        assert_eq!(tag_text(4, 2, 0, 1.0).as_deref(), Some("6 in the queue"));
+        assert_eq!(tag_text(4, 2, 0, small).as_deref(), Some("6 in the queue"));
+        assert_eq!(tag_text(2, 0, 0, 1.0).as_deref(), Some("2 in the queue"));
+        assert_eq!(tag_text(2, 0, 2, 1.0).as_deref(), Some("2 wait for the usage limit"));
+        assert_eq!(tag_text(2, 0, 0, small), None);
+        assert_eq!(tag_text(0, 0, 0, 1.0), None);
     }
 
     #[test]

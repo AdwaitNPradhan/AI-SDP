@@ -53,6 +53,8 @@ pub struct OfficeRun {
     /// The text of the run on its run card, for example "Research: Billing".
     pub label: String,
     pub state: Dot,
+    /// A Waiting run that waits for the usage limit, not for a free place.
+    pub held: bool,
     /// Unix time in milliseconds.
     pub started_at: i64,
     /// Unix time in milliseconds. Set for a run that has ended.
@@ -139,6 +141,8 @@ pub struct RoomView {
     pub more_working: u32,
     /// Runs that wait past the queue spots: the "+N" mark at the door.
     pub more_queued: u32,
+    /// How many of the waiting runs of the stage wait for the usage limit.
+    pub held: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +175,7 @@ pub struct RunInfo {
     pub run_id: String,
     pub label: String,
     pub state: Dot,
+    pub held: bool,
     pub level: Option<String>,
     pub model: Option<String>,
     pub started_at: i64,
@@ -209,6 +214,8 @@ pub enum Open {
 pub struct Counts {
     pub working: u32,
     pub queued: u32,
+    /// How many of the `queued` runs wait for the usage limit.
+    pub held: u32,
     pub waiting_stages: u32,
 }
 

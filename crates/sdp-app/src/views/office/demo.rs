@@ -25,6 +25,7 @@ fn run(id: &str, stage: StageKind, agent: &str, label: &str, state: Dot, minute:
         chat: None,
         label: label.into(),
         state,
+        held: false,
         started_at: T0 + minute * MINUTE,
         ended_at: None,
         level: Some("balanced".into()),
@@ -133,7 +134,7 @@ mod tests {
     #[test]
     fn the_demo_input_shows_each_state() {
         let s = scene(&input(), map::CAPACITY);
-        assert_eq!(s.counts, Counts { working: 5, queued: 6, waiting_stages: 2 });
+        assert_eq!(s.counts, Counts { working: 5, queued: 6, held: 0, waiting_stages: 2 });
         for state in
             [PersonState::Idle, PersonState::Queued, PersonState::Working, PersonState::WaitsOnYou, PersonState::Failed]
         {

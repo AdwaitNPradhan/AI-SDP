@@ -13,6 +13,8 @@ pub struct OfficeData {
     pub rooms: Vec<OfficeRoom>,
     /// Every run of the project, live and ended.
     pub runs: Vec<RunRecord>,
+    /// The chats that cannot be read, with their stage: the title, or the folder when that is damaged too.
+    pub broken: Vec<(StageKind, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +30,8 @@ pub struct OfficeRoom {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRecord {
     pub brief: RunBrief,
+    /// It waits for the usage limit, not for a free place.
+    pub held: bool,
     /// When the app made the run. It is the same while the run waits, while it works and after its end.
     pub started: DateTime<Utc>,
     pub ended: Option<DateTime<Utc>>,
@@ -40,7 +44,7 @@ impl Engine {
     /// Reads every chat of the project: call it off the UI thread.
     pub fn office(&self, project: &str) -> Result<OfficeData, EngineError> {
         // 1 read of the runs, so the counts, the steps and the runs agree with each other.
-        let runs = self.run_records(project)?;
+        let (runs, broken) = self.run_records(project)?;
         let flow = self.flow_with(project, runs.iter().map(|r| r.brief.clone()).collect())?;
         let input = flow.input();
         // Today's cost is not in the office, so it is not read.
@@ -50,7 +54,7 @@ impl Engine {
             agents: self.office_agents(&flow.cfg, line.stage),
             line,
         });
-        Ok(OfficeData { rooms: rooms.collect(), runs })
+        Ok(OfficeData { rooms: rooms.collect(), runs, broken })
     }
 
     fn office_agents(&self, cfg: &sdp_core::ProjectConfig, stage: StageKind) -> Vec<AgentDef> {

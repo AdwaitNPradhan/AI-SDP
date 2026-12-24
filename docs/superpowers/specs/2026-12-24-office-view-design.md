@@ -136,7 +136,7 @@ In this example the critic asked 3 questions. 3 research runs look for answers o
   | Last run failed | at its desk | red dot in its run dots (the only red on the map) |
 
 - **Hover card:** emoji and name; the role (first sentence of the agent's description); and 1 of these blocks:
-  - a live run: "Working" or "In the queue", the label of the run as on its run card ("Research: Billing"), the level and the model when they are known ("balanced · sonnet"), and "started 10:41", or "waits since 10:41" in the queue;
+  - a live run: "Working", "In the queue" or "Waits for the usage limit", the label of the run as on its run card ("Research: Billing"), the level and the model when they are known ("balanced · sonnet"), and "started 10:41", or "waits since 10:41" in the queue;
   - no live run: "Idle", and the last run with its result as on its run card ("Plan review · done at 10:42 · 41 s · $0.18", or "Research: Billing · failed at 10:44");
   - waits on you: the full text of the next step ("Answer 3 questions").
   The card ends with "Open".
@@ -162,14 +162,14 @@ pub struct Capacity { pub desks: usize, pub extra: usize, pub queue: usize }    
 
 pub struct Scene { pub rooms: Vec<RoomView>, pub people: Vec<Person>, pub counts: Counts }
 pub struct RoomView { pub stage: StageKind, pub status: StageStatus, pub score: Option<u32>, pub needs: String,
-                      pub plate_note: Option<&'static str>, pub more_working: u32, pub more_queued: u32 }
+                      pub plate_note: Option<&'static str>, pub more_working: u32, pub more_queued: u32, pub held: u32 }
 pub struct Person { pub id: String, pub stage: StageKind, pub own_run: bool, pub name: String, pub emoji: String, pub role: String, pub hue: Hue,
                     pub place: Place, pub state: PersonState, pub note: Option<&'static str>, pub wait_text: Option<String>,
                     pub dots: Vec<Dot>, pub live: Option<RunInfo>, pub last: Option<RunInfo>, pub open: Open }
 pub enum Place { Desk(usize), Extra(usize), Queue(usize), Front }
 pub enum PersonState { Idle, Queued, Working, WaitsOnYou, Failed }
 pub enum Open { Run { stage: StageKind, chat: Option<String>, run_id: String }, Stage(StageKind) }
-pub struct Counts { pub working: u32, pub queued: u32, pub waiting_stages: u32 }
+pub struct Counts { pub working: u32, pub queued: u32, pub held: u32, pub waiting_stages: u32 }
 ```
 
 Rules, each with a unit test:
@@ -185,7 +185,7 @@ Rules, each with a unit test:
 10. **Dots.** An agent character has at most 5 dots: the ended runs of that agent in this stage, oldest first, and then its own live run as the last dot when it has one. When there are more than 5, the oldest ended runs drop out. A run character has only the dot of its run. So no run is drawn 2 times, and a person at work always shows the dot of its live run.
 11. **Run facts.** `live` is set for a Working or Queued person: the label, the level, the model and the start time of its run. `last` is set for an agent character with no live run: the newest ended run of that agent in this stage, with its state, end time, duration, cost and model.
 12. **Open.** A person with a live run opens that run. Every other person opens its stage.
-13. **Counts.** `working` is the number of Running runs in the input. `queued` is the number of Waiting runs. `waiting_stages` is the number of rooms with a `wait`. They count runs and rooms, never drawn characters.
+13. **Counts.** `working` is the number of Running runs in the input. `queued` is the number of Waiting runs, and `held` is how many of them wait for the usage limit. Such a run is not "in the queue": the strip, the tag of the queue, the card and the list say "waits for the usage limit". `waiting_stages` is the number of rooms with a `wait`. They count runs and rooms, never drawn characters.
 14. **Stable.** The order of `people` is by stage, then by place. The id of a person never changes with its state. With the same input, `scene` gives the same output.
 15. **No time.** The scene does not know the current time, and it gives no duration for a live run.
 16. **Nothing from nothing.** With no run in the input, nobody is Working or Queued, and no run character exists.
@@ -207,7 +207,7 @@ Static things (plants, a rug, a board on a wall) are part of the layout. They ne
 
 - `office/mod.rs`: the page, as its own view entity. It holds the scene, the camera, the position of each person on the map, the hover and focus state, and the mode (`Map` or `List`).
 - `office/adapter.rs`: fills `OfficeInput` from the real app data (§9.7). It is the only code of the office that knows types of milestone 2.
-- **Updates.** The page reads the data again when the app gets an engine update for the selected project, as the other views do. The engine gets no second update channel. The page builds the scene again only when the input changed, and it draws again only when the scene changed or something moves.
+- **Updates.** The page reads the data again when the app gets an engine update for the selected project, as the other views do. The engine gets no second update channel. The page builds the scene again only when the input changed, and it draws again only when the scene changed or something moves. An update counts when it names the project of the office, changes the project list, or changes the usage limit. 2 reads of the same project start at least 500 ms apart, and the last update is always read.
 - `office/paint.rs`: paints the map in one custom-drawn element: floor, rooms, walls, name plates, desks, static things, people, notes, "+N" marks, the focus ring. It paints only what is inside the visible area. Run dots use the style of the M2 drawn part `run_dots`.
 - `office/camera.rs`: zoom from 50% to 250% and an offset. "Fit" shows the whole map with a margin. It turns a window point into a map point and back.
 - `office/motion.rs`:
@@ -269,7 +269,10 @@ The office stores no value. Each thing that it shows has 1 source, and the adapt
 | State, score and "Needs" text of a room | The gate report of the stage (`flow::gate`) |
 | The label of a run | The app's existing `purpose_label`, which the run cards use |
 | The colours of the run dots | The M2 drawn part `run_dots` |
-| Level, model, start time, end time, duration and cost of a run | The `RunStarted` and `RunEnded` entries of the chat, which the run cards use |
+| Level, model, end time, duration and cost of a run | The `RunStarted` and `RunEnded` entries of the chat, which the run cards use |
+| Start time of a run | The time in the run id. The app makes the id when it makes the run, so the time stays the same while the run waits, works and ends. |
+| A run that waits for the usage limit | The held runs of the engine |
+| A chat that cannot be read | 1 line at the bottom of the page with the name of the chat. The rest of the office stays. |
 | Name, emoji, colour and role of an agent | The agent file |
 
 Tests in the app build one project state and check: the 2 run counts of the scene equal the lengths of the Summary's run lists; a room has a wait note exactly when its next steps hold a step with an action; and the label of a run equals the text on its run card.

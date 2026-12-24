@@ -289,7 +289,7 @@ The page uses the `setting` part of `gpui-component`: a list of sections at the 
 |---|---|---|---|
 | **General** | Score needed to pass, for new projects | 80 | 1 to 100. The New project form starts with it. |
 | **Look** | Theme | System | System, Light, Dark. |
-| | Office motion | System | System, Reduced, Full. Reduced: people in the office change their place with no walk. |
+| | Office motion | System | System, Reduced, Full. Reduced: people do not walk or type. System: as in the macOS setting Reduce motion. |
 | **Studio** | Studio folder | (set at first run) | Change… and Show in Finder. A change restarts the engine. The app refuses it while runs are live. |
 | | Commits as | (read from git) | Read-only. The app never sets the git name. |
 | | Branch | (read from git) | Read-only. |

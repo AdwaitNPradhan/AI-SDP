@@ -203,7 +203,7 @@ pub fn rows() -> Vec<Row> {
             S::Look,
             "",
             "Office motion",
-            "Reduced: people in the office change their place with no walk.",
+            "Reduced: people do not walk or type. System: as in the macOS setting Reduce motion.",
             C::OfficeMotion,
         ),
         row(

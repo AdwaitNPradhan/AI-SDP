@@ -13,13 +13,14 @@ pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene {
     let mut runs: Vec<&OfficeRun> = input.runs.iter().filter(|_| !input.rooms.is_empty()).collect();
     runs.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
     let count = |state: Dot| runs.iter().filter(|r| r.state == state).count() as u32;
-    let counts = Counts { working: count(Dot::Running), queued: count(Dot::Waiting), waiting_stages: 0 };
+    let counts = Counts { working: count(Dot::Running), queued: count(Dot::Waiting), held: 0, waiting_stages: 0 };
     let mut out = Scene { rooms: Vec::new(), people: Vec::new(), counts };
     for stage in StageKind::ALL {
         let room = input.rooms.iter().find(|r| r.stage == stage);
         let in_stage: Vec<&OfficeRun> = runs.iter().copied().filter(|r| r.stage == stage).collect();
         out.counts.waiting_stages += u32::from(room.is_some_and(|r| r.wait.is_some()));
         let view = room_scene(stage, room, &in_stage, input, cap, &mut out.people);
+        out.counts.held += view.held;
         out.rooms.push(view);
     }
     out.people.sort_by_key(|p| (p.stage, p.place));
@@ -46,6 +47,7 @@ fn room_scene(
         plate_note: None,
         more_working: 0,
         more_queued: 0,
+        held: runs.iter().filter(|r| is_held(r)).count() as u32,
     };
     // The first `desks` agents have a desk. The desks after them, and then the extra spots, are the seats
     // of the runs that have a character of their own.
@@ -182,6 +184,10 @@ fn room_scene(
     view
 }
 
+fn is_held(run: &OfficeRun) -> bool {
+    run.held && run.state == Dot::Waiting
+}
+
 fn is_live(state: Dot) -> bool {
     matches!(state, Dot::Waiting | Dot::Running)
 }
@@ -198,6 +204,7 @@ fn info(run: &OfficeRun) -> RunInfo {
         run_id: run.id.clone(),
         label: run.label.clone(),
         state: run.state,
+        held: is_held(run),
         level: run.level.clone(),
         model: run.model.clone(),
         started_at: run.started_at,
@@ -249,6 +256,7 @@ mod tests {
             chat: None,
             label: format!("Research: {id}"),
             state,
+            held: false,
             started_at: start,
             ended_at: None,
             level: Some("balanced".into()),
@@ -496,7 +504,18 @@ mod tests {
         assert_eq!(ids(&s), ["01-discuss/b", "01-discuss/lead", "01-discuss/run/r2", "01-discuss/run/r4"]);
         assert_eq!(who(&s, "01-discuss/run/r2").place, Place::Extra(0));
         assert_eq!((s.rooms[0].more_working, s.rooms[0].more_queued), (1, 2));
-        assert_eq!(s.counts, Counts { working: 3, queued: 3, waiting_stages: 0 });
+        assert_eq!(s.counts, Counts { working: 3, queued: 3, held: 0, waiting_stages: 0 });
+    }
+
+    #[test]
+    fn a_run_that_waits_for_the_usage_limit_is_marked_and_counted() {
+        let held = OfficeRun { held: true, ..run("r2", "c", Dot::Waiting, 2) };
+        let s = scene(&office(vec![run("r1", "b", Dot::Waiting, 1), held]), Capacity { queue: 1, ..CAP });
+        assert_eq!(s.counts, Counts { working: 0, queued: 2, held: 1, waiting_stages: 0 });
+        assert_eq!((s.rooms[0].more_queued, s.rooms[0].held), (1, 1));
+        let held = OfficeRun { held: true, ..run("r2", "c", Dot::Waiting, 2) };
+        let s = scene(&office(vec![held]), CAP);
+        assert!(who(&s, "01-discuss/c").live.as_ref().unwrap().held);
     }
 
     // Rule 13
@@ -514,7 +533,7 @@ mod tests {
         let none = Capacity { desks: 0, extra: 0, queue: 0 };
         let s = scene(&input, none);
         assert!(s.people.is_empty());
-        assert_eq!(s.counts, Counts { working: 1, queued: 1, waiting_stages: 1 });
+        assert_eq!(s.counts, Counts { working: 1, queued: 1, held: 0, waiting_stages: 1 });
         assert_eq!((s.rooms[5].more_working, s.rooms[5].more_queued), (1, 1));
     }
 

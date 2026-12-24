@@ -970,18 +970,19 @@ impl Engine {
     /// Every run of a project: stage by stage, chat by chat (Main first), each chat in start order.
     /// The held runs come last.
     pub fn runs(&self, project: &str) -> Result<Vec<RunBrief>, EngineError> {
-        Ok(self.run_records(project)?.into_iter().map(|r| r.brief).collect())
+        Ok(self.run_records(project)?.0.into_iter().map(|r| r.brief).collect())
     }
 
-    /// `runs`, with the times and the numbers of each run.
-    fn run_records(&self, project: &str) -> Result<Vec<RunRecord>, EngineError> {
+    /// `runs`, with the times and the numbers of each run, and the chats that cannot be read.
+    fn run_records(&self, project: &str) -> Result<(Vec<RunRecord>, Vec<(StageKind, String)>), EngineError> {
         let live: HashMap<String, bool> =
             lock(&self.inner).live.iter().map(|(id, r)| (id.clone(), r.spawned)).collect();
         let ids: HashSet<String> = live.keys().cloned().collect();
-        let mut out = vec![];
+        let (mut out, mut broken) = (vec![], vec![]);
         for stage in StageKind::ALL {
-            let threads = self.chat_threads(project, stage)?.into_iter();
-            let items = threads.flat_map(|(chat, entries)| {
+            let (threads, names) = self.threads_and_broken(project, stage)?;
+            broken.extend(names.into_iter().map(|name| (stage, name)));
+            let items = threads.into_iter().flat_map(|(chat, entries)| {
                 let chat = chat.place().map(str::to_string);
                 fold_thread(&entries, &ids).into_iter().map(move |item| (chat.clone(), item))
             });
@@ -1005,7 +1006,7 @@ impl Engine {
                     purpose: run.purpose,
                     state,
                 };
-                out.push(RunRecord { brief, started, ended, level, model, usage });
+                out.push(RunRecord { brief, held: false, started, ended, level, model, usage });
             }
         }
         out.extend(lock(&self.inner).held.iter().filter(|h| h.info.project == project).map(|h| RunRecord {
@@ -1017,13 +1018,14 @@ impl Engine {
                 purpose: h.info.purpose.clone(),
                 state: RunDot::Waiting,
             },
+            held: true,
             started: office::made_at(&h.info.run_id).unwrap_or_else(Utc::now),
             ended: None,
             level: Some(h.info.level),
             model: Some(h.info.model.clone()),
             usage: None,
         }));
-        Ok(out)
+        Ok((out, broken))
     }
 
     /// What to do next in a stage.

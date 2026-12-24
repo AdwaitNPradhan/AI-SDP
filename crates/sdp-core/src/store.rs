@@ -218,22 +218,32 @@ impl Studio {
 
     /// Main first, then the others by age. A folder with a damaged `chat.toml` is left out.
     pub fn list_chats(&self, slug: &str, stage: StageKind) -> Result<Vec<ChatMeta>, StoreError> {
+        Ok(self.read_chats(slug, stage)?.0)
+    }
+
+    /// The chats of a stage, and the folders with a damaged `chat.toml`.
+    pub fn read_chats(&self, slug: &str, stage: StageKind) -> Result<(Vec<ChatMeta>, Vec<String>), StoreError> {
         let dir = self.stage_dir(slug, stage).join("chats");
         self.checked(slug, &dir)?;
-        let mut chats = Vec::new();
+        let (mut chats, mut damaged) = (Vec::new(), Vec::new());
         if dir.is_dir() {
             for entry in fs::read_dir(dir)? {
-                let id = entry?.file_name().to_string_lossy().into_owned();
-                if id != MAIN_CHAT
-                    && let Ok(meta) = self.read_chat_meta(slug, stage, Some(&id))
-                {
-                    chats.push(meta);
+                let entry = entry?;
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if id == MAIN_CHAT {
+                    continue;
+                }
+                match self.read_chat_meta(slug, stage, Some(&id)) {
+                    Ok(meta) => chats.push(meta),
+                    Err(_) if entry.path().join("chat.toml").exists() => damaged.push(id),
+                    // Not a chat, for example a file that the Finder made.
+                    Err(_) => {}
                 }
             }
         }
         chats.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         chats.insert(0, ChatMeta::main());
-        Ok(chats)
+        Ok((chats, damaged))
     }
 
     pub fn create_chat(

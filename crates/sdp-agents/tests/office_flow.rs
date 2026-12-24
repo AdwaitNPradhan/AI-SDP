@@ -44,10 +44,31 @@ async fn a_run_in_the_queue_waits_and_keeps_its_start() {
     eventually(|| state(&h, "product-manager") == Some(RunDot::Running)).await;
     h.send("@research-synthesist hello").unwrap();
     let waits = run(&h, "research-synthesist").unwrap();
-    assert_eq!(waits.brief.state, RunDot::Waiting);
+    assert_eq!((waits.brief.state, waits.held), (RunDot::Waiting, false));
     eventually(|| state(&h, "research-synthesist") == Some(RunDot::Running)).await;
     assert_eq!(run(&h, "research-synthesist").unwrap().started, waits.started);
     h.until_runs_end(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_chat_is_named_and_the_others_stay() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let studio = sdp_core::Studio::open(&h.root()).unwrap();
+    let make = |title: &str| studio.create_chat(SLUG, StageKind::Discuss, title, Memory::Shared).unwrap().id;
+    let (pricing, damaged) = (make("Pricing"), make("Damaged"));
+    make("Good");
+    let chats = studio.stage_dir(SLUG, StageKind::Discuss).join("chats");
+    std::fs::write(chats.join(&pricing).join("thread.jsonl"), "<<<<<<< HEAD\n{}\n").unwrap();
+    std::fs::write(chats.join(&damaged).join("chat.toml"), "<<<<<<< HEAD\n").unwrap();
+    std::fs::create_dir(chats.join("no-chat-here")).unwrap();
+    let data = h.engine.office(SLUG).unwrap();
+    let mut broken = [(StageKind::Discuss, "Pricing".to_string()), (StageKind::Discuss, damaged)];
+    broken.sort();
+    let mut found = data.broken;
+    found.sort();
+    assert_eq!((found.as_slice(), data.runs.len()), (broken.as_slice(), 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -58,9 +79,10 @@ async fn a_held_run_waits_and_keeps_its_start() {
     h.send("@research-synthesist hello").unwrap();
     let held = run(&h, "research-synthesist").unwrap();
     assert_eq!((held.brief.state, held.ended, held.level), (RunDot::Waiting, None, Some(Level::Balanced)));
+    assert!(held.held && !run(&h, "product-manager").unwrap().held);
     eventually(|| state(&h, "research-synthesist") == Some(RunDot::Running)).await;
     let works = run(&h, "research-synthesist").unwrap();
-    assert_eq!((works.brief.run_id, works.started), (held.brief.run_id, held.started));
+    assert_eq!((works.brief.run_id, works.started, works.held), (held.brief.run_id, held.started, false));
     h.until_runs_end(1).await;
 }
 
@@ -90,4 +112,43 @@ async fn a_room_has_the_steps_and_the_agents_of_its_stage() {
     }
     assert!(office.rooms[0].steps.iter().any(|s| s.action == StepAction::AnswerQuestions));
     assert_eq!(office.rooms.into_iter().map(|r| r.line).collect::<Vec<_>>(), h.engine.summary(SLUG).unwrap().stages);
+}
+
+/// Run it by hand: `cargo test --release -p sdp-agents --test office_flow -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement"]
+async fn the_time_of_1_read_of_a_large_project() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let studio = sdp_core::Studio::open(&h.root()).unwrap();
+    // 1 real run is the pattern: 50 chats with 10 runs each, and 4 kB of text for each run.
+    let entries = studio.read_thread(SLUG, StageKind::Discuss).unwrap();
+    let lines: Vec<String> = entries.iter().map(|e| serde_json::to_string(e).unwrap()).collect();
+    let id = h.engine.runs(SLUG).unwrap()[0].run_id.clone();
+    for n in 0..50 {
+        let stage = StageKind::ALL[n % 6];
+        let chat = studio.create_chat(SLUG, stage, &format!("Chat {n}"), Memory::Shared).unwrap();
+        let mut text = String::new();
+        for _ in 0..10 {
+            let new = uuid::Uuid::now_v7().to_string();
+            for line in &lines {
+                let mut entry: serde_json::Value = serde_json::from_str(&line.replace(&id, &new)).unwrap();
+                if let Some(t) = entry.get_mut("text") {
+                    *t = "word ".repeat(800).into();
+                }
+                text += &format!("{entry}\n");
+            }
+        }
+        std::fs::write(studio.stage_dir(SLUG, stage).join("chats").join(&chat.id).join("thread.jsonl"), text).unwrap();
+    }
+    let mut times: Vec<_> = (0..20)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            assert_eq!(h.engine.office(SLUG).unwrap().runs.len(), 501);
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("office read: middle {:?}, slowest {:?}", times[10], times[19]);
 }

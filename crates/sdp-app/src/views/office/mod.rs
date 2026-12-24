@@ -67,13 +67,23 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// "2 in the queue · 1 waits for the usage limit". `held` of the `total` runs wait for the limit.
+fn queue_text(total: u32, held: u32) -> String {
+    let limit = format!("{held} {} for the usage limit", if held == 1 { "waits" } else { "wait" });
+    match total.saturating_sub(held) {
+        _ if held == 0 => format!("{total} in the queue"),
+        0 => limit,
+        queue => format!("{queue} in the queue · {limit}"),
+    }
+}
+
 /// The 3 texts of the top strip: "2 working", "1 in the queue", "1 stage waits on you".
 pub fn count_texts(c: Counts) -> [String; 3] {
     let waits = match c.waiting_stages {
         1 => "1 stage waits on you".to_string(),
         n => format!("{n} stages wait on you"),
     };
-    [format!("{} working", c.working), format!("{} in the queue", c.queued), waits]
+    [format!("{} working", c.working), queue_text(c.queued, c.held), waits]
 }
 
 /// The 3 counts of the top strip.
@@ -131,7 +141,7 @@ pub struct OfficePage {
     reading: Option<Task<()>>,
     /// Something changed during the read or the pause: 1 more read follows.
     again: bool,
-    /// Why the last read failed.
+    /// What the last read could not read.
     error: Option<String>,
     menu_open: bool,
     walkers: Walkers,
@@ -239,7 +249,9 @@ impl OfficePage {
         self.clock_text = adapter::local_clock;
         self.again = false;
         let (reader, slug) = (engine.clone(), project.clone());
-        let read = cx.background_spawn(async move { reader.office(&slug).map(|data| adapter::to_input(&data)) });
+        let read = cx.background_spawn(async move {
+            reader.office(&slug).map(|data| (adapter::to_input(&data), adapter::broken_line(&data.broken)))
+        });
         let pause = cx.background_executor().timer(READ_PAUSE);
         self.wanted = Some(project.clone());
         self.reading = Some(cx.spawn(async move |page, cx| {
@@ -256,14 +268,20 @@ impl OfficePage {
         }));
     }
 
-    fn take(&mut self, project: &str, read: Result<OfficeInput, EngineError>, cx: &mut Context<Self>) {
+    /// The data comes with a line about the chats that are not in it.
+    fn take(
+        &mut self,
+        project: &str,
+        read: Result<(OfficeInput, Option<String>), EngineError>,
+        cx: &mut Context<Self>,
+    ) {
         match read {
-            Ok(input) => {
-                self.error = None;
+            Ok((input, broken)) => {
+                self.error = broken;
                 self.set_input(project, input, cx);
             }
             // The picture of before stays.
-            Err(e) => self.error = Some(format!("Could not read the project {project}: {e}. Check the studio folder.")),
+            Err(e) => self.error = Some(read_error(project, &e.to_string())),
         }
         cx.notify();
     }
@@ -608,7 +626,7 @@ impl OfficePage {
             .justify_center()
             .gap_1()
             .child(count("office-count-working", working, "Go to the next person at work", CountKind::Working, cx))
-            .child(count("office-count-queued", queued, "Go to the next person in the queue", CountKind::Queued, cx))
+            .child(count("office-count-queued", queued, "Go to the next person who waits", CountKind::Queued, cx))
             .child(count("office-count-waits", waits, "Go to the next stage that waits on you", CountKind::Waits, cx));
 
         // The list has no camera.
@@ -848,7 +866,8 @@ impl OfficePage {
             None if quiet => ("Nobody works yet. Agents show here at work when a chat runs.".to_string(), t.mute),
             None => return None,
         };
-        let text = div().px_3().py_1().rounded(t.radius_btn).bg(t.card).text_sm().text_color(color).child(text);
+        let text =
+            div().px_3().py_1().rounded(t.radius_btn).bg(t.card).text_sm().text_color(color).child(text).min_w_0();
         let line = h_flex().debug_selector(|| "office-note".into()).absolute().bottom_3().left_0().right_0();
         Some(line.justify_center().child(text).into_any_element())
     }
@@ -979,6 +998,12 @@ impl OfficePage {
     }
 }
 
+/// 1 line about a project that cannot be read.
+fn read_error(project: &str, why: &str) -> String {
+    let why = why.lines().next().unwrap_or_default().trim_end_matches('.');
+    format!("Could not read the project {project}: {why}. Check the studio folder.")
+}
+
 /// True for no walks and no typing: the setting of the app, or else of the computer.
 fn reduced(cx: &App) -> bool {
     let choice = cx.try_global::<SettingsStore>().map(|store| store.settings.prefs.office_motion);
@@ -1051,7 +1076,7 @@ mod tests {
 
     use super::{
         CloseSheet, CountKind, Mode, OfficeEvent, OfficeMotion, OfficePage, SettingsStore, Walkers, bind_keys, camera,
-        count_texts, demo,
+        count_texts, demo, read_error,
     };
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
@@ -1483,7 +1508,8 @@ mod tests {
         };
         load("gone", cx);
         page.read_with(cx, |p, _| {
-            assert!(p.error.as_ref().unwrap().starts_with("Could not read the project gone: "));
+            let error = p.error.as_ref().unwrap();
+            assert!(error.starts_with("Could not read the project gone: ") && !error.contains(".."), "{error}");
             assert_eq!((p.shown_project(), p.scene().counts.working > 0), (Some("acme-crm"), true));
         });
         assert!(cx.debug_bounds("office-note").is_some());
@@ -1494,6 +1520,20 @@ mod tests {
             assert_eq!((p.error.clone(), p.scene().counts.working), (None, 0));
             assert_eq!((p.clock_text)(demo::T0), super::adapter::local_clock(demo::T0));
         });
+        // A damaged chat leaves the rest of the office on the screen.
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let chat = studio.create_chat("acme-crm", StageKind::Discuss, "Pricing", sdp_core::Memory::Shared).unwrap();
+        let folder = studio.stage_dir("acme-crm", StageKind::Discuss).join("chats").join(&chat.id);
+        std::fs::write(folder.join("thread.jsonl"), "<<<<<<< HEAD\n{}\n").unwrap();
+        cx.executor().advance_clock(super::READ_PAUSE);
+        load("acme-crm", cx);
+        page.read_with(cx, |p, _| {
+            assert!(p.error.as_ref().unwrap().contains("the chat Pricing (Discuss)"));
+            assert_eq!(p.scene().rooms.len(), 6);
+        });
+        // An error that ends with a period, or has more lines.
+        assert_eq!(read_error("a", "Not here."), "Could not read the project a: Not here. Check the studio folder.");
+        assert_eq!(read_error("a", "bad\n | 1"), "Could not read the project a: bad. Check the studio folder.");
     }
 
     #[gpui_kit::test]
@@ -1718,9 +1758,16 @@ mod tests {
 
     #[test]
     fn the_strip_texts_use_the_counts() {
-        let texts = count_texts(Counts { working: 2, queued: 1, waiting_stages: 1 });
+        let texts = count_texts(Counts { working: 2, queued: 1, held: 0, waiting_stages: 1 });
         assert_eq!(texts, ["2 working", "1 in the queue", "1 stage waits on you"]);
-        assert_eq!(count_texts(Counts { working: 0, queued: 0, waiting_stages: 2 })[2], "2 stages wait on you");
+        let queue = |queued, held| count_texts(Counts { queued, held, ..Default::default() })[1].clone();
+        assert_eq!(queue(1, 1), "1 waits for the usage limit");
+        assert_eq!(queue(3, 3), "3 wait for the usage limit");
+        assert_eq!(queue(3, 1), "2 in the queue · 1 waits for the usage limit");
+        assert_eq!(
+            count_texts(Counts { working: 0, queued: 0, held: 0, waiting_stages: 2 })[2],
+            "2 stages wait on you"
+        );
     }
 
     #[gpui_kit::test]

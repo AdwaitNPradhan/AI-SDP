@@ -3,7 +3,7 @@
 use chrono::{DateTime, Local};
 use sdp_agents::{OfficeData, OfficeRoom, RunRecord};
 use sdp_core::office::{AgentFace, Dot, OfficeInput, OfficeRun, RoomInput, WaitKind, WaitNote};
-use sdp_core::{AgentDef, RunDot, Step, StepAction};
+use sdp_core::{AgentDef, RunDot, StageKind, Step, StepAction};
 
 use crate::state::{purpose_label, readout};
 
@@ -57,6 +57,7 @@ fn run(r: &RunRecord) -> OfficeRun {
         chat: r.brief.chat.clone(),
         label: purpose_label(&r.brief.purpose),
         state,
+        held: r.held,
         started_at: r.started.timestamp_millis(),
         ended_at: r.ended.map(|at| at.timestamp_millis()),
         // The words of the run card.
@@ -65,6 +66,18 @@ fn run(r: &RunRecord) -> OfficeRun {
         cost_usd: r.usage.as_ref().and_then(|u| u.cost_usd),
         duration_ms: r.usage.as_ref().map(|u| u.duration_ms),
     }
+}
+
+/// The line about the chats that the office leaves out.
+pub fn broken_line(broken: &[(StageKind, String)]) -> Option<String> {
+    let name = |(stage, name): &(StageKind, String)| format!("{name} ({})", stage.label());
+    let names = broken.iter().map(name).collect::<Vec<_>>().join(", ");
+    let (chats, runs) = match broken.len() {
+        0 => return None,
+        1 => (format!("the chat {names}"), "Its runs do"),
+        n => (format!("{n} chats: {names}"), "Their runs do"),
+    };
+    Some(format!("Could not read {chats}. {runs} not show here. Check the studio folder."))
 }
 
 /// "10:41" in the time zone of this computer.
@@ -78,12 +91,13 @@ mod tests {
     use chrono::Offset as _;
     use sdp_agents::PersonMessage;
     use sdp_core::office::{map, scene};
-    use sdp_core::{ProjectConfig, RunPurpose, RunStatus, RunUsage, StageKind, StageState, StageStatus};
+    use sdp_core::{ProjectConfig, RunPurpose, RunStatus, RunUsage, StageState, StageStatus};
     use sdp_core::{Studio, ThreadEntry, ThreadItem, Track};
 
+    use super::super::list::list_rows;
     use super::super::{card, demo};
     use super::*;
-    use crate::test_util::{TestEngine, slow_engine, test_engine};
+    use crate::test_util::{TestEngine, limit_engine, slow_engine, test_engine};
 
     const SLUG: &str = "acme-crm";
 
@@ -122,6 +136,41 @@ mod tests {
         assert_eq!((counts.working, counts.queued), (count(RunDot::Running), count(RunDot::Waiting)));
         assert_eq!((counts.working, counts.queued), (1, 1));
         te.engine.cancel_all();
+    }
+
+    #[test]
+    fn a_run_that_the_usage_limit_holds_does_not_say_that_it_is_in_the_queue() {
+        let te = with_project(limit_engine());
+        let send = |agent: &str| {
+            let msg = PersonMessage { text: format!("@{agent} hello"), ..Default::default() };
+            te.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+        };
+        send("product-manager");
+        for _ in 0..500 {
+            if te.engine.live_run_ids().is_empty() && te.engine.limit().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        send("research-synthesist");
+        let s = scene(&to_input(&te.engine.office(SLUG).unwrap()), map::CAPACITY);
+        assert_eq!((s.counts.queued, s.counts.held), (1, 1));
+        let row = list_rows(&s, local_clock).into_iter().find(|r| r.id.ends_with("research-synthesist")).unwrap();
+        assert!(row.detail.starts_with("Waits for the usage limit · "), "{}", row.detail);
+    }
+
+    #[test]
+    fn broken_chats_are_named_in_1_line() {
+        let broken = [(StageKind::Discuss, "Pricing".to_string()), (StageKind::Build, "API".to_string())];
+        assert_eq!(broken_line(&[]), None);
+        assert_eq!(
+            broken_line(&broken[..1]).unwrap(),
+            "Could not read the chat Pricing (Discuss). Its runs do not show here. Check the studio folder."
+        );
+        assert_eq!(
+            broken_line(&broken).unwrap(),
+            "Could not read 2 chats: Pricing (Discuss), API (Build). Their runs do not show here. Check the studio folder."
+        );
     }
 
     #[test]

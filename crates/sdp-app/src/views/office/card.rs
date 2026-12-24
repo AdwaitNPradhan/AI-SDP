@@ -22,7 +22,12 @@ pub fn card_text(p: &Person, clock: fn(i64) -> String) -> CardText {
     let mut lines = Vec::new();
     if let Some(run) = &p.live {
         // A live run shows no cost and no running time: the card has no clock that ticks.
-        lines.push(if run.state == Dot::Running { "Working" } else { "In the queue" }.to_string());
+        let state = match run.state {
+            Dot::Running => "Working",
+            _ if run.held => "Waits for the usage limit",
+            _ => "In the queue",
+        };
+        lines.push(state.to_string());
         lines.push(run.label.clone());
         let how: Vec<&str> = [run.level.as_deref(), run.model.as_deref()].into_iter().flatten().collect();
         if !how.is_empty() {
