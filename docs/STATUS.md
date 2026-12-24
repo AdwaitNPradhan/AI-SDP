@@ -1,13 +1,13 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 15:05
+Last update: 2026-12-24 15:35
 
 **The work is not finished.** All 23 tasks of milestone 2 are on `main` since 15:05, checked, reviewed and pushed. The app shell, the office view and the release `.app` are not on `main`.
 
-| Part | State at 15:05 |
+| Part | State at 15:35 |
 |---|---|
-| Milestone 2 | **On `main`, all 23 tasks.** New since 14:10: Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 391 tests pass. 3 fresh reviews read the code: no critical fault. Every important fault is fixed, except the 2 newest (section 6). In work: those 2 and about 15 small ones. |
-| App shell | Paused at `5119a85` since 14:50, because milestone 2 had priority; it starts again now. Its builder reports 470 tests pass. Built: navigation, settings storage, first run, limits for agent runs, Home. Not built: Settings page, notifications, agent tuning, Agents page, command palette. First step: join it with milestone 2 (8 files in conflict). Not done: its reviews, the landing, the release `.app`. Open fault: the "Not signed in" alert was missing in 2 of 14 starts, cause not known. |
+| Milestone 2 | **On `main`, all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 405 tests pass. No review found a critical fault. 1 rare important fault and 6 small ones are left (section 6). |
+| App shell | In work since 15:10, from `5119a85`. First step: join it with milestone 2 (8 files in conflict); then the Back button. Built before: navigation, settings storage, first run, limits for agent runs, Home (its builder reported 470 tests pass). Not built: Settings page, notifications, agent tuning, Agents page, command palette. Not done: its reviews, the landing, the release `.app`. Open fault: the "Not signed in" alert was missing in 2 of 14 starts, cause not known. |
 | Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
 | Milestone 3 | Spec written and reviewed. Plan written (`docs/superpowers/plans/2026-12-24-milestone-3.md`, 30 tasks); nobody except its author reviewed it. No code. |
 
@@ -197,15 +197,15 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `1ec3c35` (all of milestone 2) |
+| Check | `main` at the code of `48ef897` (all of milestone 2 with its fixes) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 391 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 405 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 
-Known faults on `main`, with the builder of milestone 2: (1) "Cancel" for runs that wait for the usage limit does not remove a message in a copied chat that waits behind them, so it still goes out at the reset; (2) when the critic asks an answered question again in more than 1 round, its card can open again and lose text that is typed but not sent; and small ones. A copied chat also remembers messages that came after the copy point (accepted; the chat says so).
+Known faults on `main`: (1) when a run that waits for the usage limit cannot start, because a sync removed its chat, a message behind it waits until the next run of that agent ends; (2) in the feature table, if a new version arrives while a cell is open and you press Escape, the old list counts as unsaved, and Save then puts the old list on top of the new one (the app keeps both versions); and 5 smaller ones. A copied chat also remembers messages that came after the copy point (accepted; the chat says so). Not tried by anyone: the copy of a chat with the real CLI, the button "Cancel the waiting run" on screen, the Tab key on the file rows.
 
 For the owner to decide later: events do not record who did an action, so after a sync the locks of a teammate also give you XP and badges.
 
