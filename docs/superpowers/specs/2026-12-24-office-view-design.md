@@ -141,7 +141,7 @@ In this example the critic asked 3 questions. 3 research runs look for answers o
   - waits on you: the full text of the next step ("Answer 3 questions").
   The card ends with "Open".
 - **Click:** on a character with a live run, it opens the stage and the chat of that run and scrolls to the run card (the M2 action of a run circle). On any other character, and on a name plate, it opens the stage. The next steps of that stage are in its chat.
-- **You:** a character in the ink colour with the label "You". When the page opens, it stands in the corridor in front of the room of the stage that is open in the app. Keys move it (§9.5).
+- **You:** a character in the ink colour with the label "You". When the page opens, it stands at a door. Keys move it (§9.5). The rules are in §12.
 
 ### 9.2 Scene rules (`sdp-core`, new module `office`)
 
@@ -236,11 +236,11 @@ Static things (plants, a rug, a board on a wall) are part of the layout. They ne
 | Click on a count in the top strip | Move the view to the first such character and put the focus on it |
 | `Tab`, `Shift+Tab` | Move the focus ring from person to person, in scene order. The card shows for the focused person. Past the last person, the focus goes through the buttons of the window, and then it comes back to the people. |
 | `Enter` | Open the focused person, or the person next to "You" |
-| Arrow keys, `W` `A` `S` `D` | "You" walks 1 tile. It cannot walk through walls, desks or people. The camera keeps "You" on screen. |
+| Arrow keys, `W` `A` `S` `D` | "You" walks 1 step. It cannot walk through walls or furniture. The camera keeps "You" on screen. |
 | Double click on the floor | "You" walks there along a path |
 | `L` | Switch between Map and List |
 
-The letter keys are bound only in the office's own key context, so they never take letters from a text box. When "You" is within 2 tiles of a person, that person gets the focus ring and its card. "You" moves only when the person moves it.
+The letter keys are bound only in the office's own key context, so they never take letters from a text box. When "You" stands next to a person, that person gets the focus ring and its card. "You" moves only when the person moves it.
 
 ### 9.6 List view
 
@@ -343,4 +343,14 @@ The light look shows the day pictures. The dark look shows the night pictures. A
 
 **Motion.** As in §8.13 and §8.14: every walk has a real cause, and no person walks when the page opens. A change of place starts at once; the wait of 1 second is not built. While people only type, the map draws a new picture 5 to 6 times each second. During a walk it draws each frame. When nobody works or walks, it draws nothing.
 
-**Character of the owner ("You", §8.10).** Without a corridor, "You" walks inside the rooms and between the doors. This part is not designed in detail yet.
+**Character of the owner ("You", §8.10).** Without a corridor, "You" walks inside the rooms and between the doors. This is the rule:
+
+- Its floor in each room is the front of the room, the aisle and the lane at the back, and between the rooms the hall in the middle of the building (`map::is_floor`). A walk to another room goes through the doors and the hall (`map::walk`).
+- 1 press of a move key is 1 step of 20 map pixels. At furniture or a wall the step is shorter, or "You" stays.
+- "You" can pass a person. The queue stands at the door, so people who block would shut "You" in.
+- "You" starts at the door of the newest stage with work in it. After that, only the user moves it. It keeps its place when new data comes, on the way back to the page, and after a restart of the engine.
+- "You" takes no hover and no click: these go to the person or the name plate at that point. The ring, the texts of the people and the cards are drawn above it.
+- The person at 56 map pixels or nearer has the ring and the card after "You" stops, and Enter opens it. A person under the pointer or with the keyboard focus comes first. Escape or a click on the floor takes the card away, until the next step.
+- The move keys work on the map only, not in the list and not below the list of the projects.
+- With Reduced motion, "You" changes place with no walk.
+- `make.py` draws it: a red cap and a shirt in the ink colour, so it looks like none of the agents.
