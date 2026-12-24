@@ -1,6 +1,7 @@
 pub mod composer;
 pub mod header;
 pub mod new_project;
+pub mod office;
 pub mod parts;
 pub mod question_cards;
 pub mod right_panel;
