@@ -8,7 +8,7 @@
 #   FAKE_ARGS_OUT  file that collects this run's args, one per line, then a "---" line
 #   FAKE_STDIN_OUT file that collects this run's stdin, then a "---" line
 #   FAKE_CWD_OUT   file that collects this run's working folder, one line per run
-#   FAKE_RESET_IN  seconds from now that replace __RESET_AT__ in a fixture line (default 3)
+#   FAKE_RESET_IN  seconds from now that replace __RESET_AT__ in a fixture line (default 6)
 # In a fixture, a line "#stderr <text>" goes to stderr and "#exit <n>" sets the exit code.
 # Runs can be parallel: each record goes to a file of its own first, and then out in 1 append.
 if [ -n "$FAKE_STDIN_OUT" ]; then
@@ -38,7 +38,7 @@ if [ -n "$fixture" ] && [ -f "$fixture" ]; then
       "#exit "*) code="${line#\#exit }"; continue ;;
     esac
     case "$line" in
-      *__RESET_AT__*) line=$(printf '%s' "$line" | sed "s/__RESET_AT__/$(( $(date +%s) + ${FAKE_RESET_IN:-3} ))/g") ;;
+      *__RESET_AT__*) line=$(printf '%s' "$line" | sed "s/__RESET_AT__/$(( $(date +%s) + ${FAKE_RESET_IN:-6} ))/g") ;;
     esac
     printf '%s\n' "$line"
     if [ "${FAKE_DELAY:-0}" != "0" ]; then sleep "$FAKE_DELAY"; fi

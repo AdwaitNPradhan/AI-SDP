@@ -617,15 +617,18 @@ impl Engine {
         limit.resets_at.filter(|at| *at > Utc::now())
     }
 
-    /// Keeps a run until the limit resets.
+    /// Keeps a run until the limit resets. From then on the run counts as sent: a chat that cannot
+    /// be written is a notice, because an error would make the person send the message again.
     fn hold_run(self: &Arc<Self>, held: Held, at: chrono::DateTime<Utc>) -> Result<(), EngineError> {
         let RunInfo { project, stage, chat, agent, .. } = held.info.clone();
         lock(&self.inner).held.push_back(held);
-        // Before the note: a chat that cannot be written must not leave the run without a timer.
         self.set_timer(at);
         let time = sdp_core::reset_text(at, &chrono::Local::now());
         let text = format!("The usage limit is reached. The run of {agent} starts {time}, while the app is open.");
-        self.note(&project, stage, chat.as_deref(), text)
+        if let Err(e) = self.note(&project, stage, chat.as_deref(), text) {
+            self.notice(format!("Could not write that the run of {agent} waits: {e}"));
+        }
+        Ok(())
     }
 
     /// Releases the held runs at this time. Only the newest timer counts: an older one belongs to a
@@ -647,23 +650,28 @@ impl Engine {
     /// A stage that the person locked meanwhile takes no run: its files are fixed.
     fn release_held(self: &Arc<Self>, at: chrono::DateTime<Utc>) {
         let _io = lock(&self.io);
-        if lock(&self.inner).timer.take_if(|t| *t == at).is_none() {
-            return;
-        }
-        // A run that was still live met a limit with a later reset.
-        if let Some(later) = self.limit_reset() {
+        // 1 look at the limit: a live run can bring another one at any time.
+        let (later, held): (_, Vec<Held>) = {
+            let mut inner = lock(&self.inner);
+            if inner.timer.take_if(|t| *t == at).is_none() {
+                return;
+            }
+            // That limit is over. A warning that came after it is still true.
+            let now = Utc::now();
+            inner.limit.take_if(|l| l.status == LimitState::Rejected && l.resets_at.is_none_or(|at| at <= now));
+            // A run that was still live met a limit with a later reset.
+            let later = inner.limit.as_ref().filter(|l| l.status == LimitState::Rejected).and_then(|l| l.resets_at);
+            (later, if later.is_none() { inner.held.drain(..).collect() } else { vec![] })
+        };
+        if let Some(later) = later {
             return self.set_timer(later);
         }
-        let held: Vec<Held> = {
-            let mut inner = lock(&self.inner);
-            // That limit is over. A warning that came after it is still true.
-            inner.limit.take_if(|l| l.status == LimitState::Rejected);
-            inner.held.drain(..).collect()
-        };
+        let (mut failed, mut locked) = (vec![], vec![]);
         for h in held {
             let RunInfo { project, stage, chat, agent, .. } = h.info.clone();
             let started = self.studio.read_stage(&project, stage).map_err(EngineError::from).and_then(|s| {
                 if s.status == StageStatus::Locked {
+                    locked.push((project.clone(), stage));
                     let text = notes::locked(&agent);
                     return self.note(&project, stage, chat.as_deref(), text);
                 }
@@ -677,7 +685,17 @@ impl Engine {
                 if let Err(e) = self.second_try_lost(&h.info) {
                     self.notice(format!("Could not write that the score round failed: {e}"));
                 }
+                failed.push(h.info);
             }
+        }
+        // No run ends for these, so nothing else would look at the messages behind them.
+        for (project, stage) in locked {
+            if let Err(e) = self.drop_queued(&project, stage) {
+                self.notice(format!("Could not write that a waiting message is not sent: {e}"));
+            }
+        }
+        for info in failed.iter().filter(|i| i.talks()) {
+            self.start_waiting(&info.key());
         }
     }
 
@@ -691,11 +709,19 @@ impl Engine {
     /// Drops the held runs of a stage, and each message that waited for one of them: in the same
     /// conversation, or in a fork that wanted to copy it. A message behind a live run stays.
     fn drop_waiting(&self, project: &str, stage: StageKind, why: fn(&str) -> String) -> Result<(), EngineError> {
-        let mut result = self.drop_held(|i| i.in_stage(project, stage), |i| why(&i.agent));
+        let result = self.drop_held(|i| i.in_stage(project, stage), |i| why(&i.agent));
+        result.and(self.drop_queued(project, stage))
+    }
+
+    /// Drops the messages of a stage that have no run in front of them.
+    fn drop_queued(&self, project: &str, stage: StageKind) -> Result<(), EngineError> {
+        let mut result = Ok(());
         let mut keys: Vec<SessionKey> = lock(&self.inner).queues.keys().cloned().collect();
         keys.retain(|k| k.project == project && k.stage == stage && !self.must_wait(k));
         for key in keys {
-            for q in lock(&self.inner).queues.remove(&key).unwrap_or_default() {
+            // Not in the head of the loop: the lock would stay through all writes.
+            let queued = lock(&self.inner).queues.remove(&key).unwrap_or_default();
+            for q in queued {
                 let said = self.note(project, stage, q.chat.as_deref(), notes::cancelled_message(&key.agent));
                 result = result.and(said);
             }
@@ -1033,11 +1059,13 @@ impl Engine {
         }
         self.set_stage(project, stage, &after)?;
         // A held run would change the files that the lock keeps.
-        // The stage is locked already: an error here must not stop the record of the lock.
+        // The stage is locked already: an error in a chat must not stop the record of the lock.
         if let Err(e) = self.drop_waiting(project, stage, notes::locked) {
             self.notice(format!("Could not write that a waiting run did not start: {e}"));
         }
-        self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
+        if let Err(e) = self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version)) {
+            self.notice(format!("Could not write the lock to the chat: {e}"));
+        }
         self.event(project, stage, None, EventKind::StageLocked, data);
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
         let message = format!("Lock {} v{} ({project})", stage.dir_name(), after.version);

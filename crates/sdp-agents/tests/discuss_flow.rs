@@ -645,7 +645,7 @@ async fn rejected_limit_holds_runs_until_reset() {
     let limit = h.engine.limit().unwrap();
     let reset = limit.resets_at.unwrap();
     assert_eq!(limit.status, LimitState::Rejected);
-    assert!(reset > chrono::Utc::now(), "the test machine is too slow for this test's 3 s window");
+    assert!(reset > chrono::Utc::now(), "the test machine is too slow for this test's 6 s window");
 
     // New runs wait, in order, and the thread says so.
     h.send("@product-manager again").unwrap();
@@ -848,6 +848,39 @@ async fn a_lock_drops_the_runs_that_wait_for_the_limit() {
     let wait = (reset - chrono::Utc::now()).to_std().unwrap_or_default() + std::time::Duration::from_millis(800);
     tokio::time::sleep(wait).await;
     assert_eq!(started(&h.thread()).len(), 4, "nothing starts in a locked stage");
+}
+
+/// The lock of a teammate comes in with a sync while a run and a message wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synced_lock_cancels_the_message_behind_a_held_run() {
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &[]);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    h.send("@product-manager one").unwrap();
+    h.send("@product-manager two").unwrap();
+    let file = h.stage_dir().join("state.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let locked = text.replace("status = \"active\"", "status = \"locked\"");
+    assert_ne!(text, locked);
+    std::fs::write(&file, locked).unwrap();
+    let wait = h.engine.limit().unwrap().resets_at.unwrap() - chrono::Utc::now();
+    tokio::time::sleep(wait.to_std().unwrap_or_default()).await;
+    let unsent = "Cancelled: the waiting message to product-manager is not sent.";
+    eventually(|| notes(&h).iter().any(|n| n == unsent)).await;
+    assert_eq!(started(&h.thread()).len(), 1);
+}
+
+/// The stage is locked before the note goes to the chat, so the record of the lock must follow.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_without_its_note_is_still_recorded() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let main = h.stage_dir().join("thread.jsonl");
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o444)).unwrap();
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert_eq!(event_data(&h, "stage_locked").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

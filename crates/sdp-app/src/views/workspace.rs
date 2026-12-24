@@ -1563,6 +1563,60 @@ mod tests {
         table.read_with(cx, |t, _| assert_eq!(t.draft_for_test().features[0].name, "Log-in"));
     }
 
+    /// The person only opened a cell, and gives it up after a newer list came in: there is nothing to keep.
+    #[gpui_kit::test]
+    fn escape_takes_the_newer_list(cx: &mut TestAppContext) {
+        use crate::views::feature_table::{Column, cell_value};
+        let (te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        // The person can also write the old value again, in the same way or in another one.
+        let cases =
+            [("escape", Column::Name, None), ("enter", Column::Name, Some("")), ("enter", Column::Order, Some("0"))];
+        for (end, col, again) in cases {
+            cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, col, window, cx)));
+            cx.run_until_parked();
+            let old = table.read_with(cx, |t, _| cell_value(&t.draft_for_test().features[0], col));
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input("Half a word");
+            table.read_with(cx, |t, cx| assert!(t.is_dirty(cx), "the text is in the cell: {end} {again:?}"));
+            for note in ["one", "two"] {
+                let mut list = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+                list.features[1].summary = format!("{col:?} {end} {note}");
+                te.engine.save_estimate("acme-crm", list).unwrap();
+                ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+            }
+            if let Some(zero) = again {
+                cx.simulate_keystrokes("cmd-a");
+                cx.simulate_input(&format!("{zero}{old}"));
+            }
+            cx.simulate_keystrokes(end);
+            table.read_with(cx, |t, cx| {
+                assert!(!t.is_dirty(cx), "{end} {again:?}");
+                assert_eq!(t.draft_for_test().features[1].summary, format!("{col:?} {end} two"));
+            });
+        }
+    }
+
+    /// The box shows 1 line. A text with more lines is not changed by a look at it.
+    #[gpui_kit::test]
+    fn a_cell_with_lines_opens_without_a_change(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        let mut list = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+        list.features[0].summary = "First\nsecond\tthird".into();
+        te.engine.save_estimate("acme-crm", list).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Summary, window, cx)));
+        cx.run_until_parked();
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx), "open"));
+        cx.simulate_keystrokes("enter");
+        table.read_with(cx, |t, cx| {
+            assert!(!t.is_dirty(cx), "closed");
+            assert_eq!(t.draft_for_test().features[0].summary, "First\nsecond\tthird");
+        });
+    }
+
     /// A list that came with a sync has no run in this chat.
     #[gpui_kit::test]
     fn a_list_without_its_run_still_shows_the_table(cx: &mut TestAppContext) {

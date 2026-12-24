@@ -629,6 +629,47 @@ async fn a_cancel_tells_every_chat_that_it_can() {
     assert!(said.contains(&"Cancelled: the waiting message to product-manager is not sent."), "{said:?}");
 }
 
+/// A sync removed the chat of a held run. The message behind it must not stay in the list for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_run_that_cannot_start_frees_the_messages_behind_it() {
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &[]);
+    let a = h.chat("Pricing", Memory::Separate);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    h.send_in(&a, "@product-manager one").unwrap();
+    h.send_in(&a, "@product-manager two").unwrap();
+    std::fs::remove_dir_all(h.stage_dir().join("chats").join(&a.id)).unwrap();
+    let mut told = vec![];
+    for _ in 0..120 {
+        while let Ok(u) = h.rx.try_recv() {
+            if let EngineUpdate::Notice(text) = u {
+                told.push(text);
+            }
+        }
+        if told.iter().any(|t| t.starts_with("Could not start the next message for product-manager")) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the second message still waits: {told:?}");
+}
+
+/// A score from a shared chat waits, and its note goes to Main. The run is kept, so the send worked:
+/// an error would make the person send the message again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_run_without_its_note_is_still_sent() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = Harness::new(&["limit-rejected.jsonl"], &["FAKE_RESET_IN=600"]);
+    let a = h.chat("Ideas", Memory::Shared);
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    let main = h.stage_dir().join("thread.jsonl");
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o444)).unwrap();
+    h.send_in(&a, "the plan").unwrap();
+    assert_eq!(h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().held, 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_in_a_fork_waits_for_the_first_chat() {
     let mut h = Harness::new(&["text.jsonl", "error.jsonl", "text.jsonl"], &["FAKE_DELAY=0.2"]);

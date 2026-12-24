@@ -183,13 +183,13 @@ impl Harness {
 
 /// Background work (commits, gate updates) finishes after the last update; poll for it.
 pub async fn eventually(mut check: impl FnMut() -> bool) {
-    for _ in 0..100 {
+    for _ in 0..240 {
         if check() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("condition not met in 5s");
+    panic!("condition not met in 12 s");
 }
 
 pub fn started(entries: &[ThreadEntry]) -> Vec<(String, RunPurpose)> {

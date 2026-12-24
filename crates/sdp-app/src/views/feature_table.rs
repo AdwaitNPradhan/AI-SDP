@@ -215,6 +215,8 @@ struct Editing {
     row: usize,
     col: Column,
     input: Entity<InputState>,
+    /// What the box showed at first. It takes line breaks out, so this can differ from the list.
+    before: SharedString,
     _sub: Subscription,
 }
 
@@ -228,6 +230,9 @@ pub struct FeatureTable {
     drafts: HashMap<String, Estimate>,
     versions: Vec<u32>,
     editing: Option<Editing>,
+    /// A newer list came in while the text of the open cell was the only change. When the person
+    /// gives that text up, the table takes the newer list.
+    only_cell: bool,
     /// The feature whose long texts are open.
     open: Option<String>,
     /// Why the last value was refused.
@@ -248,6 +253,7 @@ impl FeatureTable {
             drafts: HashMap::new(),
             versions: vec![],
             editing: None,
+            only_cell: false,
             open: None,
             error: None,
             enabled: false,
@@ -260,6 +266,7 @@ impl FeatureTable {
         // The cell closes below, so its text goes into the list first.
         if (leaves || !enabled) && !self.commit(cx) {
             let why = self.error.take().unwrap_or_default();
+            self.close_cell();
             cx.emit(FeatureTableEvent::Notice(format!("The open cell was not kept. {why}")));
         }
         if leaves {
@@ -275,6 +282,8 @@ impl FeatureTable {
                 self.editing = None;
             }
             self.draft = saved.clone();
+        } else {
+            self.only_cell |= self.draft.features == self.saved.features;
         }
         if !enabled {
             self.editing = None;
@@ -290,10 +299,7 @@ impl FeatureTable {
 
     /// There are changes that are not saved. The text of an open cell counts too.
     pub fn is_dirty(&self, cx: &App) -> bool {
-        let typed = |e: &Editing| {
-            let f = self.draft.features.get(e.row);
-            f.is_some_and(|f| e.input.read(cx).value().as_ref() != cell_value(f, e.col).as_str())
-        };
+        let typed = |e: &Editing| e.input.read(cx).value() != e.before;
         self.draft.features != self.saved.features || self.editing.as_ref().is_some_and(typed)
     }
 
@@ -331,24 +337,38 @@ impl FeatureTable {
                 this.commit(cx);
             }
         });
-        self.editing = Some(Editing { row, col, input, _sub: sub });
+        let before = input.read(cx).value();
+        self.editing = Some(Editing { row, col, input, before, _sub: sub });
         self.changed(cx);
     }
 
     /// Takes the text of the open cell. False when the text is not right.
     fn commit(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Editing { row, col, input, .. }) = &self.editing else { return true };
-        let value = input.read(cx).value().to_string();
-        self.error = apply_edit(&mut self.draft, *row, *col, &value).err();
-        if self.error.is_none() {
-            self.editing = None;
+        let Some(Editing { row, col, input, before, .. }) = &self.editing else { return true };
+        let value = input.read(cx).value();
+        let old = self.draft.features.clone();
+        if value != *before {
+            self.error = apply_edit(&mut self.draft, *row, *col, &value).err();
+        }
+        if value == *before || (self.error.is_none() && self.draft.features == old) {
+            self.close_cell();
+        } else if self.error.is_none() {
+            (self.editing, self.only_cell) = (None, false);
         }
         self.changed(cx);
         self.error.is_none()
     }
 
-    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+    /// Closes the cell without its text.
+    fn close_cell(&mut self) {
         (self.editing, self.error) = (None, None);
+        if std::mem::take(&mut self.only_cell) {
+            self.draft = self.saved.clone();
+        }
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.close_cell();
         self.changed(cx);
     }
 
