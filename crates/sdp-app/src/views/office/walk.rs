@@ -28,8 +28,7 @@ pub struct Walker {
 impl Walker {
     /// The block of the picture of the person, in map pixels.
     pub fn body(&self) -> map::Rect {
-        let (x, y) = (self.at.0 - map::PERSON_W / 2.0, self.at.1 - map::PERSON_H);
-        map::Rect { x, y, w: map::PERSON_W, h: map::PERSON_H }
+        map::body(self.at)
     }
 
     /// A person at the point (0, 0), on the way to `to`.
@@ -52,18 +51,23 @@ impl Walker {
     fn advance(&mut self, seconds: f32) {
         let waited = self.wait.min(seconds);
         self.wait -= waited;
-        let mut left = SPEED * (seconds - waited);
-        while let Some(&(x, y)) = self.path.first() {
-            let (dx, dy) = (x - self.at.0, y - self.at.1);
-            let far = dx.hypot(dy);
-            if far > left {
-                self.at = (self.at.0 + dx / far * left, self.at.1 + dy / far * left);
-                return;
-            }
-            left -= far;
-            self.at = (x, y);
-            self.path.remove(0);
+        follow(&mut self.at, &mut self.path, seconds - waited);
+    }
+}
+
+/// Moves a point along its path, and takes the points that it passed out of the path.
+pub fn follow(at: &mut (f32, f32), path: &mut Vec<(f32, f32)>, seconds: f32) {
+    let mut left = SPEED * seconds;
+    while let Some(&(x, y)) = path.first() {
+        let (dx, dy) = (x - at.0, y - at.1);
+        let far = dx.hypot(dy);
+        if far > left {
+            *at = (at.0 + dx / far * left, at.1 + dy / far * left);
+            return;
         }
+        left -= far;
+        *at = (x, y);
+        path.remove(0);
     }
 }
 
