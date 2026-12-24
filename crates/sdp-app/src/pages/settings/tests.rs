@@ -97,13 +97,9 @@ fn a_wrong_number_is_not_saved(cx: &mut TestAppContext) {
     enter(&page, Field::Parallel, "8", cx);
     assert_eq!(error(&page, label, cx), None);
     assert!(saved(&te).contains("max_parallel = 8"));
-    for (field, wrong) in [
-        (Field::Minutes, "121"),
-        (Field::RunUsd, "0.05"),
-        (Field::DayWarn, "0"),
-        (Field::DayPause, "-1"),
-        (Field::Questions, "6"),
-    ] {
+    for (field, wrong) in
+        [(Field::Minutes, "121"), (Field::RunUsd, "0.05"), (Field::DayPause, "-1"), (Field::Questions, "6")]
+    {
         enter(&page, field, wrong, cx);
         assert!(error(&page, field.label(), cx).is_some(), "{field:?}");
     }
@@ -157,6 +153,38 @@ fn the_studio_folder_cannot_change_during_a_run(cx: &mut TestAppContext) {
     page.update(cx, |p, cx| p.use_folder(Folder::Studio, Some(other.clone()), cx));
     cx.run_until_parked();
     assert!(saved(&te).contains("other"));
+    assert_eq!(restarts.get(), 1);
+}
+
+/// A run that waits for the usage limit is not live, but it starts by itself at the reset.
+#[gpui_kit::test]
+fn a_waiting_run_stops_a_restart(cx: &mut TestAppContext) {
+    let (te, ws, _page, cx) = open(crate::test_util::limit_engine(), SettingsSection::Models, cx);
+    let restarts = watch_restarts(&ws, cx);
+    let send = || {
+        let msg = sdp_agents::PersonMessage { text: "@product-manager hi".into(), ..Default::default() };
+        te.engine.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+    };
+    send();
+    for _ in 0..500 {
+        if te.engine.limit().is_some() && te.engine.live_run_ids().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    send();
+    assert_eq!((te.engine.live_run_ids().len(), te.engine.waiting_runs()), (0, 1));
+    let why = ws.read_with(cx, |ws, cx| ws.restart_block(cx));
+    assert_eq!(why.as_deref(), Some("Wait for the 1 waiting run, or cancel it in its stage first."));
+    let change = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| crate::shell::store::SettingsStore::change(cx, |s| s.agents_dir = None)).unwrap();
+        cx.run_until_parked();
+    };
+    change(cx);
+    assert_eq!(restarts.get(), 0);
+    te.engine.cancel_held("acme-crm", StageKind::Discuss).unwrap();
+    ws.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
     assert_eq!(restarts.get(), 1);
 }
 

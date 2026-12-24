@@ -46,6 +46,8 @@ struct AppRoot {
     runner: Runner,
     /// What belongs to the engine of now; a restart drops it.
     engine_subs: Vec<Subscription>,
+    /// The engine that a restart replaces.
+    old_engine: Option<Arc<Engine>>,
     /// The page to open after a restart.
     return_to: Option<Page>,
     _subs: Vec<Subscription>,
@@ -76,6 +78,7 @@ impl AppRoot {
             screen: Screen::Opening,
             runner,
             engine_subs: vec![],
+            old_engine: None,
             return_to: None,
             _subs: vec![quit, look],
         };
@@ -112,14 +115,19 @@ impl AppRoot {
     }
 
     fn start(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        // A run can start between the check and the restart. 2 engines must not write the same files.
+        let old = self.old_engine.take();
+        let closed = cx.background_spawn(async move { old.into_iter().for_each(|old| old.cancel_all()) });
         // The card says that the folder is not there. The engine would make it again.
         if !s.studio_repo.is_dir() {
+            closed.detach();
             return self.show_setup(None, Some(s.studio_repo), window, cx);
         }
         self.screen = Screen::Opening;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (claude_program, rt, studio) = (checks::claude_program(cx), self.rt.clone(), s.studio_repo.clone());
         let work = cx.background_spawn(async move {
+            closed.await;
             let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
             let error = format!("Could not open the studio repo {}", s.studio_repo.display());
             let limits = run_limits(&s);
@@ -159,6 +167,7 @@ impl AppRoot {
                 let shown = cx.observe(&ws, |_, _, cx| cx.notify());
                 let restart = cx.subscribe_in(&ws, window, |this, ws, _: &WorkspaceEvent, window, cx| {
                     this.return_to = Some(ws.read(cx).page.clone());
+                    this.old_engine = Some(ws.read(cx).engine.clone());
                     this.start(SettingsStore::settings(cx).clone(), window, cx);
                     cx.notify();
                 });
@@ -419,6 +428,11 @@ mod tests {
         cx.run_until_parked();
         let second = workspace(cx);
         assert_ne!(first.entity_id(), second.entity_id());
+        let old = first.read_with(cx, |ws, _| ws.engine.clone());
+        old.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let msg = sdp_agents::PersonMessage { text: "@product-manager hi".into(), ..Default::default() };
+        old.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        assert!(old.runs("acme-crm").unwrap().is_empty(), "the old engine starts no run");
         second.read_with(cx, |ws, _| assert_eq!(ws.page, page));
     }
 
@@ -445,6 +459,7 @@ mod tests {
                 screen: Screen::Work(made),
                 runner,
                 engine_subs: vec![],
+                old_engine: None,
                 return_to: None,
                 _subs: vec![],
             }

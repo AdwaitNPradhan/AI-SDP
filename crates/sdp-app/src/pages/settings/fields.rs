@@ -222,7 +222,7 @@ pub fn rows() -> Vec<Row> {
         text(S::Limits, "", Field::Minutes, "5 to 120 minutes."),
         text(S::Limits, "", Field::RunUsd, "$0.10 to $50, or Off. A score and a feature list have a time limit only."),
         row(S::Limits, "", "Today and the last 7 days", "", C::Cost),
-        text(S::Limits, "", Field::DayWarn, "An alert and a notification, once a day."),
+        // `Field::DayWarn` gets its row with the notifications. Until then nothing sends the warning.
         text(
             S::Limits,
             "",

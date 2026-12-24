@@ -52,6 +52,12 @@ impl Workspace {
         if live > 1 {
             return Some(format!("Wait for the {live} live runs to end, or stop them first."));
         }
+        // They start by themselves at the reset, and only this engine knows them.
+        match self.engine.waiting_runs() {
+            0 => {}
+            1 => return Some("Wait for the 1 waiting run, or cancel it in its stage first.".to_string()),
+            n => return Some(format!("Wait for the {n} waiting runs, or cancel them in their stages first.")),
+        }
         let place = self.composer.read(cx).unsent(cx)?;
         let project = self.projects.iter().find(|p| p.config.slug == place.project);
         let name = project.map_or(place.project.as_str(), |p| &p.config.name);
