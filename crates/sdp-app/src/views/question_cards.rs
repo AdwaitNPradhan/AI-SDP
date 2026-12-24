@@ -199,6 +199,19 @@ impl QuestionCards {
         self.questions.iter().filter_map(answer).collect()
     }
 
+    /// The place of answers that are not sent: a pick, or the text of "Other…". A new engine would lose them.
+    pub fn unsent(&self, cx: &App) -> Option<(String, StageKind)> {
+        type Inputs = HashMap<String, (Entity<InputState>, Subscription)>;
+        let any = |states: &BTreeMap<String, CardState>, inputs: &Inputs| {
+            states.values().any(|s| s.choice.is_some() || s.web_checked)
+                || inputs.values().any(|(input, _)| !input.read(cx).value().trim().is_empty())
+        };
+        if any(&self.states, &self.inputs) {
+            return self.place.clone();
+        }
+        self.kept.iter().find(|(_, (_, _, states, inputs, _))| any(states, inputs)).map(|(place, _)| place.clone())
+    }
+
     pub fn can_send(&self, cx: &App) -> bool {
         self.enabled && !self.answers(cx).is_empty()
     }

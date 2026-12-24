@@ -61,7 +61,7 @@ pub struct Workspace {
     /// The New project form on the screen.
     pub new_project: Option<Entity<NewProjectForm>>,
     /// The same form, also while it is closed. Only Create and Cancel empty it.
-    kept_form: Option<Entity<NewProjectForm>>,
+    pub kept_form: Option<Entity<NewProjectForm>>,
     pub notice: Option<String>,
     pub view: Option<StageView>,
     pub thread: Entity<ThreadView>,
@@ -92,6 +92,8 @@ pub struct Workspace {
     pub built_with: Option<EngineKeys>,
     /// Commits that wait for a push. 0 also when the count is unknown.
     pub unpushed: usize,
+    /// The studio repo has no remote, so there is nothing to push to. False also when that is unknown.
+    pub no_remote: bool,
     pub counting: Option<Task<()>>,
     /// The newest check of the Claude CLI.
     pub claude_check: Option<Task<()>>,
@@ -193,6 +195,7 @@ impl Workspace {
             runner: None,
             built_with: None,
             unpushed: 0,
+            no_remote: false,
             counting: None,
             claude_check: None,
             sheet_open: false,
@@ -748,6 +751,7 @@ impl Workspace {
             return;
         }
         self.show_right = !self.show_right;
+        self.count_unpushed(cx); // the remote can come from a terminal
         cx.notify();
     }
 
@@ -882,6 +886,12 @@ impl Workspace {
     /// The box of the shown stage. None: nobody asked to unlock it.
     pub fn unlock_reason(&self) -> Option<&Entity<InputState>> {
         self.unlock_reasons.get(self.selected.as_ref()?)
+    }
+
+    /// The stage with a reason that was typed and not used. A new engine would lose it.
+    pub fn unused_reason(&self, cx: &App) -> Option<&(String, StageKind)> {
+        let typed = |reason: &Entity<InputState>| !reason.read(cx).value().trim().is_empty();
+        self.unlock_reasons.iter().find(|(_, reason)| typed(reason)).map(|(place, _)| place)
     }
 
     /// The person said yes to Lock, Pass or Unlock.

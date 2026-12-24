@@ -18,7 +18,7 @@ use sdp_agents::{Engine, PushProblem, check_remote_url};
 use fields::SECTIONS;
 pub use fields::{Field, Folder};
 pub use view::render_settings;
-pub use workspace::{EngineKeys, WorkspaceEvent, push_label};
+pub use workspace::{ADD_REMOTE, EngineKeys, WorkspaceEvent, push_label};
 
 use crate::settings::{Settings, run_limits};
 use crate::shell::checks::{self, Check, CheckId, ChecksInput, run_checks};
@@ -62,6 +62,10 @@ pub struct SettingsPage {
     pub remote_status: Option<String>,
     /// A git call on the remote runs. The buttons wait, so an old answer cannot replace a newer one.
     remote_busy: bool,
+    /// The person clicked Remove. The row asks before the remote goes.
+    asks_remove: bool,
+    /// The number of the newest choice of an agents folder.
+    agents_read: u64,
     claude: Option<Vec<Check>>,
     cost: Option<String>,
     /// The number of the newest read of the page.
@@ -83,7 +87,9 @@ impl SettingsPage {
             cx.observe(&search, |_, _, cx| cx.notify()),
             // The page reads again when the person comes back to it.
             cx.observe(ws, |this: &mut Self, ws, cx| {
-                this.loaded &= matches!(ws.read(cx).page, Page::Settings(_));
+                let open = matches!(ws.read(cx).page, Page::Settings(_));
+                this.loaded &= open;
+                this.asks_remove &= open;
                 cx.notify();
             }),
         ];
@@ -94,10 +100,16 @@ impl SettingsPage {
                 if field == Field::Remote { state.placeholder("git@github.com:your-team/studio.git") } else { state }
             });
             subs.push(cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| match ev {
-                // A half typed URL must not replace the remote, so the remote waits for Enter or Save.
+                // A half typed URL or path must not be used: the remote and the Claude program do not save here.
+                // The library sends a blur also when another app becomes active. The box keeps the focus then.
                 InputEvent::PressEnter { .. } if field == Field::Remote => this.save_remote(window, cx),
                 InputEvent::PressEnter { .. } => this.commit(field, cx),
-                InputEvent::Blur if field != Field::Remote => this.commit(field, cx),
+                InputEvent::Blur
+                    if !matches!(field, Field::Remote | Field::Claude)
+                        && !this.inputs[&field].read(cx).focus_handle(cx).is_focused(window) =>
+                {
+                    this.commit(field, cx)
+                }
                 _ => {}
             }));
             inputs.insert(field, input);
@@ -113,6 +125,8 @@ impl SettingsPage {
             studio: None,
             remote_status: None,
             remote_busy: false,
+            asks_remove: false,
+            agents_read: 0,
             claude: None,
             cost: None,
             read: 0,
@@ -132,6 +146,12 @@ impl SettingsPage {
     #[cfg(test)]
     pub fn error(&self, label: &str) -> Option<&str> {
         self.errors.get(label).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    fn claude_lines(&self, cx: &App) -> Vec<String> {
+        let (path, checks) = self.claude_texts(cx);
+        path.into_iter().chain(checks.into_iter().map(|(text, _)| text)).collect()
     }
 
     /// Puts each saved value that changed into its box.
@@ -169,7 +189,7 @@ impl SettingsPage {
         true
     }
 
-    /// The person pressed Enter in a box, or left it.
+    /// The person pressed Enter in a box, or went to another part of the window.
     fn commit(&mut self, field: Field, cx: &mut Context<Self>) {
         let text = self.inputs[&field].read(cx).value().to_string();
         let label = field.label();
@@ -200,14 +220,41 @@ impl SettingsPage {
             Folder::Studio => "Studio folder",
             Folder::Agents => "Agents folder",
         };
+        if folder == Folder::Agents {
+            self.agents_read += 1; // a check of an older choice is void
+        }
         if self.blocked(label, cx) {
             return;
         }
         match (folder, path) {
             (Folder::Studio, Some(path)) => _ = self.save(label, |s| s.studio_repo = path, cx),
             (Folder::Studio, None) => {}
-            (Folder::Agents, path) => _ = self.save(label, |s| s.agents_dir = path, cx),
+            (Folder::Agents, None) => _ = self.save(label, |s| s.agents_dir = None, cx),
+            (Folder::Agents, Some(path)) => self.check_agents(label, path, cx),
         }
+    }
+
+    /// The engine does not open with a bad agents folder, so the app reads the folder before it saves it.
+    fn check_agents(&mut self, label: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+        self.errors.remove(label);
+        let (read, dir) = (self.agents_read, path.clone());
+        let work = cx.background_spawn(async move { crate::agents::check_folder(&dir) });
+        cx.spawn(async move |this, cx| {
+            let checked = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if read != this.agents_read {
+                    return;
+                }
+                match checked {
+                    Err(why) => _ = this.errors.insert(label, why),
+                    // A run or typed work can be new since the check started.
+                    Ok(()) if this.blocked(label, cx) => {}
+                    Ok(()) => _ = this.save(label, |s| s.agents_dir = Some(path), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks for a folder, or with `None` for the Claude program.
@@ -232,7 +279,9 @@ impl SettingsPage {
                     // A run or a draft can be new since the dialog opened.
                     if !this.blocked(label, cx) {
                         let program = path.to_string_lossy().into_owned();
-                        this.save(label, |s| s.prefs.claude_program = program, cx);
+                        if this.save(label, |s| s.prefs.claude_program = program, cx) {
+                            this.put.remove(&Field::Claude); // typed text that was not saved goes away
+                        }
                     }
                 }
             });
@@ -264,6 +313,7 @@ impl SettingsPage {
         })
         .detach();
         self.check_claude(cx);
+        let _ = self.ws.update(cx, |ws, cx| ws.count_unpushed(cx));
     }
 
     fn check_claude(&mut self, cx: &mut Context<Self>) {
@@ -359,7 +409,21 @@ impl SettingsPage {
         );
     }
 
-    pub fn remove_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens or closes the question about Remove.
+    fn ask_remove(&mut self, ask: bool, cx: &mut Context<Self>) {
+        self.asks_remove = ask;
+        if !ask {
+            // The focus goes away with the buttons of the question.
+            let _ = self.ws.update(cx, |ws, cx| {
+                ws.refocus = true;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn remove_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_remove(false, cx);
         self.on_remote(
             window,
             sdp_agents::remove_remote,

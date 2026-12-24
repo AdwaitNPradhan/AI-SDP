@@ -4,13 +4,13 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::{Level, ModelChoice};
 
 use super::fields::{Control, Field, Folder, Row, SECTIONS, key_text, shown};
-use super::{SettingsPage, push_label};
+use super::{ADD_REMOTE, SettingsPage, push_label};
 use crate::pages::about::{render_about, with_commands};
 use crate::settings::Settings;
 use crate::shell::checks::{self, CheckState};
@@ -152,6 +152,7 @@ impl SettingsPage {
         let label = row.label;
         let help = match row.control {
             Control::Cost => self.cost.clone().unwrap_or_else(|| "Checking…".to_string()),
+            Control::Push if self.no_remote(cx) => format!("{ADD_REMOTE} {}", row.help),
             Control::Push => match self.unpushed(cx) {
                 0 => row.help.to_string(),
                 1 => format!("1 commit is not pushed. {}", row.help),
@@ -162,7 +163,9 @@ impl SettingsPage {
         let control = self.control(row, t, cx);
         let below = self.below(row, t, cx);
         let error = self.errors.get(label).map(|e| div().w_full().text_color(t.danger).child(e.clone()));
+        let needs_remote = matches!(row.control, Control::Push) && self.no_remote(cx);
         let name = v_flex()
+            .when(needs_remote, |d| d.debug_selector(|| "push-needs-a-remote".to_string()))
             .flex_1()
             .min_w(px(220.))
             .child(label)
@@ -180,6 +183,10 @@ impl SettingsPage {
             .children(below)
             .children(error)
             .into_any_element()
+    }
+
+    fn no_remote(&self, cx: &App) -> bool {
+        self.ws.upgrade().is_some_and(|ws| ws.read(cx).no_remote)
     }
 
     fn unpushed(&self, cx: &App) -> usize {
@@ -242,9 +249,12 @@ impl SettingsPage {
             Control::CommitsAs => from_git(self.studio.as_ref().map(|s| &s.name), "Not set in git"),
             Control::Branch => from_git(self.studio.as_ref().map(|s| &s.branch), "No branch"),
             Control::Push => Button::new("settings-push")
+                .debug_selector(|| "settings-push".to_string())
                 .small()
                 .outline()
                 .label(push_label(self.unpushed(cx)))
+                .disabled(self.no_remote(cx))
+                .when(self.no_remote(cx), |b| b.tooltip(ADD_REMOTE))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let _ = this.ws.update(cx, |ws, cx| ws.push_to_team(cx));
                 }))
@@ -290,7 +300,7 @@ impl SettingsPage {
                         )
                         .child(
                             small("remove-remote", "Remove", "Remove the remote")
-                                .on_click(cx.listener(|this, _, window, cx| this.remove_remote(window, cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_remove(true, cx))),
                         );
                 }
             }
@@ -298,7 +308,7 @@ impl SettingsPage {
                 if let Some(default) = field.default_model() {
                     let name = format!("Reset the {}", field.label());
                     let reset =
-                        small(field.label(), "Reset", name).on_click(cx.listener(move |this, _, window, cx| {
+                        small(field.reset_id(), "Reset", name).on_click(cx.listener(move |this, _, window, cx| {
                             let default = default.clone();
                             this.inputs[&field].update(cx, |s, cx| s.set_value(default, window, cx));
                             this.commit(field, cx);
@@ -335,6 +345,14 @@ impl SettingsPage {
         line.children(extra).into_any_element()
     }
 
+    /// The path of the Claude program, when its box shows only a name, and the results of the check with no path.
+    pub(super) fn claude_texts(&self, cx: &App) -> (Option<String>, Vec<(String, CheckState)>) {
+        let path = checks::claude_program(cx).display().to_string();
+        let found = self.claude.iter().flatten();
+        let found = found.map(|check| (check.text.replace(&format!(" at {path}"), ""), check.state)).collect();
+        (Some(path).filter(|path| *path != SettingsStore::settings(cx).prefs.claude_program), found)
+    }
+
     /// What a row says on lines of its own.
     fn below(&mut self, row: &Row, t: Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Control::Text(field) = row.control else { return None };
@@ -346,19 +364,34 @@ impl SettingsPage {
                     Some(info) => info.remote.as_ref().map_or("None".to_string(), |host| format!("Now: {host}")),
                 };
                 let status = self.remote_status.clone().map(|s| line(s, t.ink));
-                Some(v_flex().w_full().gap_1().child(line(remote, t.mute)).children(status).into_any_element())
+                let ask = self.asks_remove.then(|| {
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child("Remove the remote? Commits stay on this Mac.")
+                        .child(
+                            small("keep-remote", "Cancel", "Keep the remote")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_remove(false, cx))),
+                        )
+                        .child(
+                            small("remove-remote-yes", "Remove", "Yes, remove the remote")
+                                .on_click(cx.listener(|this, _, window, cx| this.remove_remote(window, cx))),
+                        )
+                });
+                let lines = v_flex().w_full().gap_1().child(line(remote, t.mute)).children(status).children(ask);
+                Some(lines.into_any_element())
             }
             Field::Claude => {
-                let path = checks::claude_program(cx).display().to_string();
-                let found = self.claude.iter().flatten().enumerate().map(|(i, check)| {
-                    let color = if check.state == CheckState::Bad { t.warn } else { t.mute };
-                    with_commands(&format!("settings-claude-{i}"), &check.text, color, t).w_full().text_xs()
+                let (path, checks) = self.claude_texts(cx);
+                let found = checks.into_iter().enumerate().map(|(i, (text, state))| {
+                    let color = if state == CheckState::Bad { t.warn } else { t.mute };
+                    with_commands(&format!("settings-claude-{i}"), &text, color, t).w_full().text_xs()
                 });
                 let waits = self.claude.is_none() && self.ws.upgrade().is_some_and(|ws| ws.read(cx).runner.is_some());
                 let lines = v_flex()
                     .w_full()
                     .gap_1()
-                    .child(line(path, t.mute).font_family(MONO))
+                    .children(path.map(|path| line(path, t.mute).font_family(MONO)))
                     .children(found)
                     .children(waits.then(|| line("Checking…".to_string(), t.mute)));
                 Some(lines.into_any_element())
@@ -373,7 +406,7 @@ impl SettingsPage {
 }
 
 fn small(id: &'static str, label: &'static str, name: impl Into<SharedString>) -> Button {
-    Button::new(id).small().outline().label(label).accessibility_label(name)
+    Button::new(id).debug_selector(move || id.to_string()).small().outline().label(label).accessibility_label(name)
 }
 
 /// A button with a menu. A pick saves at once.
@@ -388,11 +421,13 @@ fn choice<V: Clone + PartialEq + 'static>(
     let now = options.iter().find(|(v, _)| *v == current).map(|(_, name)| name.clone()).unwrap_or_default();
     let me = cx.weak_entity();
     Button::new(label)
+        .debug_selector(move || format!("menu-{label}"))
         .small()
         .outline()
         .label(now.clone())
+        // A text sign: the arrow of the library is an icon by path, and it draws blank.
+        .child(div().text_xs().text_color(Tokens::get(cx).mute).child("▾"))
         .accessibility_label(format!("{label}: {now}"))
-        .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             for (value, name) in &options {
                 let (me, value, checked) = (me.clone(), value.clone(), *value == current);

@@ -39,19 +39,32 @@ impl SetupView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.checks.read(cx).can_start() {
+            self.open(false, cx);
+        }
+    }
+
+    /// Saves the choices of the card, then the app opens. `bundled`: it forgets the saved agents folder.
+    fn open(&mut self, bundled: bool, cx: &mut Context<Self>) {
         let checks = self.checks.read(cx);
-        let (Some(studio), true) = (checks.studio.clone(), checks.can_start()) else { return };
+        let studio = checks.studio.clone();
+        let ready = studio.is_some();
         let claude = checks.claude.as_ref().map(|p| p.to_string_lossy().into_owned());
         let saved = SettingsStore::change(cx, |s| {
-            s.studio_repo = studio;
-            // An agents folder that is gone stops each start, and this page cannot change it.
-            s.agents_dir = s.agents_dir.take().filter(|dir| dir.is_dir());
+            if let Some(studio) = studio {
+                s.studio_repo = studio;
+            }
+            if bundled {
+                s.agents_dir = None;
+            }
             if let Some(claude) = claude {
                 s.prefs.claude_program = claude;
             }
         });
         match saved {
-            Ok(()) => cx.emit(SetupDone),
+            Ok(()) if ready => cx.emit(SetupDone),
+            // The card still needs a studio folder.
+            Ok(()) => self.checks.update(cx, |checks, cx| checks.check(cx)),
             Err(e) => {
                 self.error = Some(e);
                 cx.notify();
@@ -65,6 +78,21 @@ impl Render for SetupView {
         let t = Tokens::get(cx);
         let checks = self.checks.read(cx);
         let ready = checks.can_start();
+        // The way out of an agents folder that stops each start.
+        let way_out = checks.bad_agents().then(|| {
+            let button = match SettingsStore::settings(cx).agents_dir {
+                Some(_) => Button::new("use-bundled")
+                    .debug_selector(|| "use-bundled".to_string())
+                    .label("Use the bundled agents")
+                    .on_click(cx.listener(|this, _, _, cx| this.open(true, cx))),
+                // The app's own copy: the person takes the bad file out, then checks again.
+                None => Button::new("show-agents")
+                    .label("Show in Finder")
+                    .accessibility_label("Show the agents folder in Finder")
+                    .on_click(|_, _, cx| cx.reveal_path(&crate::agents::default_dir())),
+            };
+            h_flex().child(button.small().outline())
+        });
         let shown = checks.studio.as_ref().map_or("No folder chosen".to_string(), |p| p.display().to_string());
         let folder = h_flex()
             .gap_3()
@@ -101,6 +129,7 @@ impl Render for SetupView {
             )
             .child(folder)
             .child(self.checks.clone())
+            .children(way_out)
             .children(self.error.clone().map(|e| div().text_color(t.danger).child(e)))
             .child(
                 v_flex().items_end().child(
@@ -275,6 +304,49 @@ mod tests {
     }
 
     const STUDIO: &str = "agents_dir = \"DIR/agents\"\nstudio_repo = \"DIR/studio\"\n";
+
+    /// The card says what is wrong with the saved agents folder, and 1 click removes the setting.
+    #[gpui_kit::test]
+    fn a_bad_agents_folder_has_a_way_out(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        std::fs::write(te.dir.path().join("agents/bad.md"), b"---\nname: \xff\n---\nx\n").unwrap();
+        let (root, cx) = app(&te, STUDIO, cx);
+        cx.run_until_parked();
+        let view = root.read_with(cx, |root, _| match &root.screen {
+            Screen::Setup(view) => view.clone(),
+            _ => panic!("not the first-run card"),
+        });
+        let text = check(&view, CheckId::Agents, cx).text;
+        assert!(text.contains("agents: ") && text.contains("bad.md: it is not UTF-8 text"), "{text}");
+        assert!(!ready(&view, cx), "Start would open this card again");
+    }
+
+    #[gpui_kit::test]
+    fn the_bundled_agents_button_removes_the_setting_and_starts(cx: &mut TestAppContext) {
+        for gone in [false, true] {
+            let (d, _) = settings(cx);
+            let agents = d.path().join("agents");
+            std::fs::remove_file(agents.join("a.md")).unwrap();
+            let why = if gone { "No such file" } else { "This folder has no agent files." };
+            if gone {
+                std::fs::remove_dir(&agents).unwrap();
+            }
+            let (view, cx) = view(&Fake::good(), d.path(), cx);
+            cx.run_until_parked();
+            assert!(check(&view, CheckId::Agents, cx).text.contains(why));
+            let done = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = done.clone();
+            cx.update(|_, cx| cx.subscribe(&view, move |_, _: &super::SetupDone, _| seen.set(seen.get() + 1)).detach());
+            let button = cx.debug_bounds("use-bundled").expect("the button");
+            cx.simulate_click(button.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(done.get(), 1);
+            cx.update(|_, cx| {
+                let s = SettingsStore::settings(cx);
+                assert_eq!((s.agents_dir.as_ref(), s.studio_repo.as_path()), (None, d.path()));
+            });
+        }
+    }
 
     #[gpui_kit::test]
     fn a_bad_key_shows_the_alert_and_then_the_copy(cx: &mut TestAppContext) {

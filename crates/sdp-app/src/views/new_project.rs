@@ -18,6 +18,8 @@ pub struct NewProjectForm {
     name: Entity<InputState>,
     client: Entity<InputState>,
     score_bar: Entity<InputState>,
+    /// The score that the form started with.
+    first_score: String,
     stack: Entity<TextareaState>,
     track: Track,
     error: Option<String>,
@@ -31,6 +33,7 @@ impl NewProjectForm {
         NewProjectForm {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Acme CRM")),
             client: cx.new(|cx| InputState::new(window, cx).placeholder("Acme Ltd")),
+            first_score: score.to_string(),
             score_bar: cx.new(|cx| InputState::new(window, cx).default_value(score.to_string())),
             stack: cx.new(|cx| TextareaState::new(window, cx).placeholder("Rust, Postgres, React … (optional)")),
             track: Track::Fixed,
@@ -40,6 +43,15 @@ impl NewProjectForm {
 
     pub fn focus_name(&self, window: &mut Window, cx: &mut App) {
         self.name.update(cx, |name, cx| name.focus(window, cx));
+    }
+
+    /// The person typed something here. A new engine would lose it.
+    pub fn has_text(&self, cx: &App) -> bool {
+        let typed = |text: &str| !text.trim().is_empty();
+        typed(&self.name.read(cx).value())
+            || typed(&self.client.read(cx).value())
+            || typed(&self.stack.read(cx).value())
+            || self.score_bar.read(cx).value().trim() != self.first_score
     }
 
     #[cfg(test)]

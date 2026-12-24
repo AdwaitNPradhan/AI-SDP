@@ -179,6 +179,17 @@ impl Engine {
         lock(&self.inner).paused.retain(|p| !(p.project == project && p.stage == stage));
     }
 
+    /// For the engine that replaces `old`: the research that waits for a click goes on here. Gives the number of runs
+    /// that stay behind, because this engine has another studio folder.
+    pub fn take_paused(&self, old: &Engine) -> usize {
+        let paused = std::mem::take(&mut lock(&old.inner).paused);
+        if self.cfg.studio_root != old.cfg.studio_root {
+            return paused.len();
+        }
+        lock(&self.inner).paused = paused;
+        0
+    }
+
     fn paused(&self, project: &str) -> Vec<(StageKind, RunPurpose)> {
         let inner = lock(&self.inner);
         inner.paused.iter().filter(|p| p.project == project).map(|p| (p.stage, p.purpose.clone())).collect()

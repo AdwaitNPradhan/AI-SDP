@@ -323,6 +323,12 @@ impl FeatureTable {
         self.draft.features != self.saved.features || self.editing.as_ref().is_some_and(typed)
     }
 
+    /// The project with changes that are not saved. A new engine would lose them.
+    pub fn unsaved(&self, cx: &App) -> Option<&str> {
+        let shown = self.project.as_deref().filter(|_| self.is_dirty(cx));
+        shown.or_else(|| self.drafts.keys().next().map(String::as_str))
+    }
+
     /// A newer list came in while the person had changes.
     pub fn is_behind(&self, cx: &App) -> bool {
         self.is_dirty(cx) && self.draft.version != self.saved.version

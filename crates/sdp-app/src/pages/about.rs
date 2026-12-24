@@ -60,11 +60,7 @@ impl Checks {
         self.error = None;
         let run = self.run;
         let claude = self.claude.clone().unwrap_or_else(|| checks::claude_program(cx));
-        let mut settings = SettingsStore::settings(cx).clone();
-        if self.first_run {
-            // Start drops an agents folder that is gone, so the count does too.
-            settings.agents_dir = settings.agents_dir.filter(|dir| dir.is_dir());
-        }
+        let settings = SettingsStore::settings(cx).clone();
         let (studio, runner) = (self.studio.clone(), self.runner.clone());
         let work = cx.background_spawn(async move {
             let input = ChecksInput {
@@ -98,7 +94,12 @@ impl Checks {
     }
 
     pub fn can_start(&self) -> bool {
-        self.studio.is_some() && self.results.as_deref().is_some_and(checks::can_start)
+        self.studio.is_some() && self.results.as_deref().is_some_and(checks::can_start) && !self.bad_agents()
+    }
+
+    /// The engine does not open with these agents.
+    pub fn bad_agents(&self) -> bool {
+        self.results.iter().flatten().any(|c| c.id == CheckId::Agents && c.state == CheckState::Bad)
     }
 
     /// Asks for a folder (the studio) or a file (the CLI), then runs the checks again.
@@ -152,6 +153,9 @@ impl Render for Checks {
 /// (all agents, the person's own agents), or the load error.
 fn agent_counts(settings: &Settings, studio: Option<&Path>) -> Result<(usize, usize), String> {
     let failed = |e: String| format!("The agents could not be loaded: {e}. Check the agents folder, then check again.");
+    if let Some(dir) = &settings.agents_dir {
+        crate::agents::check_folder(dir).map_err(|why| format!("Agents folder {}: {why}", dir.display()))?;
+    }
     let base = settings.agents().map_err(|e| failed(e.to_string()))?;
     let own = studio.map(|s| s.join("agents")).unwrap_or_default(); // an empty path is a folder that is not there
     let catalog = AgentCatalog::load(&base, &own).map_err(|e| failed(e.to_string()))?;

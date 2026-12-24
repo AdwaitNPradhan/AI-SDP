@@ -106,7 +106,7 @@ impl Field {
             let rule = "Use letters, digits and . _ : [ ] - only. Do not start with -.";
             valid_model_name(text).then(|| text.to_string()).ok_or(rule)
         };
-        let day = "Use an amount above $0, or Off.";
+        let day = "Use an amount of $0.01 or more, or Off.";
         let p = &mut s.prefs;
         match self {
             Self::ScoreBar => p.new_project_score_bar = number(1, 100, "Use a number from 1 to 100.")? as u8,
@@ -125,11 +125,20 @@ impl Field {
                 p.run_usd =
                     usd(|v| (MIN_RUN_USD..=MAX_RUN_USD).contains(&v), "Use an amount from $0.10 to $50, or Off.")?
             }
-            Self::DayWarn => p.day_warn_usd = usd(|v| v > 0.0, day)?,
-            Self::DayPause => p.day_pause_usd = usd(|v| v > 0.0, day)?,
+            Self::DayWarn => p.day_warn_usd = usd(|v| v >= 0.01, day)?,
+            Self::DayPause => p.day_pause_usd = usd(|v| v >= 0.01, day)?,
             Self::Questions => p.question_research_max = number(0, 5, "Use a number from 0 to 5.")? as u8,
         }
         Ok(())
+    }
+
+    /// The id of the Reset button of a model.
+    pub fn reset_id(self) -> &'static str {
+        match self {
+            Self::Fast => "reset-Fast model",
+            Self::Balanced => "reset-Balanced model",
+            _ => "reset-Deep model",
+        }
     }
 
     pub fn default_model(self) -> Option<String> {
@@ -207,7 +216,7 @@ pub fn rows() -> Vec<Row> {
             "Bundled with the app, or a folder that you choose.",
             C::Folder(Folder::Agents),
         ),
-        text(S::Models, "", Field::Claude, "A name or a full path."),
+        text(S::Models, "", Field::Claude, "A name or a full path. Press Enter to save it."),
         row(S::Models, "", "Default model", "The last fallback before Auto.", C::DefaultModel),
         purpose("Chat", "chat"),
         purpose("Research", "research"),
@@ -230,7 +239,13 @@ pub fn rows() -> Vec<Row> {
             "Automatic runs are the research runs that the app starts by itself after a score.",
         ),
         text(S::Limits, "", Field::Questions, "0 to 5. 0 turns it off."),
-        row(S::Limits, "", "When the limit is near, Auto uses a lower level", "", C::LowerLevel),
+        row(
+            S::Limits,
+            "",
+            "When the limit is near, Auto uses a lower level",
+            "The limit is the usage limit of your Claude plan.",
+            C::LowerLevel,
+        ),
     ];
     let keys = SHORTCUTS.iter().filter(|s| has_feature(s.id));
     rows.extend(keys.map(|s| row(S::Shortcuts, "", s.label, "", C::Keys(s.keys.unwrap_or_default()))));
