@@ -341,6 +341,10 @@ impl Workspace {
                         c.offer_brief(place, &brief, cx);
                     }
                 });
+                // Another person can unlock the stage: the reason that was not used is then old.
+                if view.state.status != StageStatus::Locked {
+                    self.unlock_reasons.remove(&(slug.clone(), stage));
+                }
                 self.view = Some(view);
                 self.refresh_viewer(&slug, stage);
                 if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
@@ -468,10 +472,20 @@ impl Workspace {
                 self.retry_run(&run_id, cx);
             }
             StepAction::StartHeld => {
-                if let Err(e) = self.engine.start_held(&slug) {
-                    self.notice = Some(format!("The research did not start: {e}"));
-                }
-                self.refresh_steps();
+                // It waits for the files that a run writes now.
+                let engine = self.engine.clone();
+                let task = cx.background_spawn(async move { engine.start_held(&slug) });
+                cx.spawn(async move |this, cx| {
+                    let started = task.await;
+                    this.update(cx, |this, cx| {
+                        if let Err(e) = started {
+                            this.notice = Some(format!("The research did not start: {e}"));
+                        }
+                        this.refresh_steps();
+                        cx.notify();
+                    })
+                })
+                .detach();
             }
             StepAction::Lock(stage) => {
                 self.go_to_stage(&slug, stage, cx);
@@ -798,7 +812,11 @@ impl Workspace {
                     steps |= open.as_ref() == Some(&project);
                     refresh |= self.is_selected(&project, stage);
                 }
-                EngineUpdate::Notice(text) => self.notice = Some(text),
+                EngineUpdate::Notice(text) => {
+                    self.notice = Some(text);
+                    // For example, a run that could not start waits for a click now.
+                    steps = true;
+                }
                 EngineUpdate::Problem(p) => self.alerts.raise(engine_alert(p, self.engine.studio_root())),
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
@@ -1236,6 +1254,13 @@ mod tests {
         ws.read_with(cx, |ws, _| assert_eq!((ws.confirm, ws.notice.clone()), (None, None)));
         studio.write_stage("beta", StageKind::Discuss, &locked).unwrap();
         assert_eq!(ask(cx, places[2]), "", "the reason was used");
+        // Another person unlocks a stage, and it is locked again later.
+        for state in [&sdp_core::StageState { status: StageStatus::Active, ..locked.clone() }, &locked] {
+            studio.write_stage("acme-crm", StageKind::Discuss, state).unwrap();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        }
+        assert_eq!(ask(cx, places[0]), "", "the reason is old");
+        ask(cx, places[2]);
         // With no reason the question stays open, and the person can type at once.
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Unlock, window, cx)));
         cx.run_until_parked();
@@ -1260,6 +1285,26 @@ mod tests {
                 assert_eq!(gate == "Gate comes later", later, "{stage:?}: {gate}");
             });
         }
+    }
+
+    /// Next stage writes the line about the copied files, so a real chat there is never empty.
+    #[gpui_kit::test]
+    fn the_text_of_a_later_stage_stays_under_the_notes(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let ts = chrono::Utc::now();
+        let mut shown = |entry: ThreadEntry| {
+            studio.append_thread("acme-crm", StageKind::Prototype, &entry).unwrap();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+            cx.run_until_parked();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Prototype, cx));
+            cx.run_until_parked();
+            cx.debug_bounds("chat-hint").is_some()
+        };
+        assert!(shown(ThreadEntry::System { ts, text: "Inputs from Feature Lock copied: 22 files.".into() }));
+        let person =
+            ThreadEntry::Person { ts, author: "Me".into(), text: "Hello".into(), attachments: vec![], to_agent: None };
+        assert!(!shown(person), "a chat that is in use has no text in the way");
     }
 
     /// The reason box takes the focus, and it goes away with the question.

@@ -1,17 +1,17 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 15:52
+Last update: 2026-12-24 16:20
 
-**The work is not finished.** All 23 tasks of milestone 2 are on `main` since 15:05, checked, reviewed and pushed. The app shell, the office view and the release `.app` are not on `main`.
+**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). Not on `main`: Settings page, notifications, Agents page, the office view, and the stages from Prototype on.
 
-| Part | State at 15:52 |
+| Part | State at 16:20 |
 |---|---|
-| Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports. 416 tests pass. No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
-| App shell | In work on its branch. Joined with milestone 2 (15:19). **The Back button on every page is built** (15:33); its builder reports 576 tests pass, not checked by the governor. Built before: navigation, settings storage, first run, limits for agent runs, Home. The review of these parts found no critical fault, 3 important ones and 8 small ones; the fixes are in work. Not built: Settings page, notifications, agent tuning, Agents page, command palette. Not done: the review of the whole, the landing, the release `.app`. The missing "Not signed in" alert was an old picture of a hidden window; 1 start is not explained and stays open for the final check. |
+| Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
+| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 617 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **Not built:** Settings page (in work), notifications, agent tuning, Agents page, command palette. Until then, Office, Agents and Settings say in plain words that they are not in this build, and what works today. The empty stages from Prototype on say it too. |
 | Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
-| Milestone 3 | Spec written and reviewed. Plan written (`docs/superpowers/plans/2026-12-24-milestone-3.md`, 30 tasks); nobody except its author reviewed it. No code. |
+| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 and 2 of 30 are built. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
 
-**Usage of the account at 14:55 (read from the app):** the 5-hour allowance is 57% used and resets at 18:20. The pace line was 34% at that time. The weekly limits are 9% used and reset at 19:30. Extra usage stays off (the owner keeps the limit).
+**Usage of the account at 16:15 (read from the app):** the 5-hour allowance is 82% used and resets at 18:20. When it is used up, the work stops, and it goes on after the reset. The weekly limit is 13% used and resets at 19:30. Extra usage stays off (the owner keeps the limit).
 
 ## 1. Where the product stands
 
@@ -28,12 +28,13 @@ Last update: 2026-12-24 15:52
 | Feature Lock sets time, approach and order for each feature | Done | Milestone 2, phase C, on `main` |
 | XP, levels, streak, achievements; artifact viewer | Done | Milestone 2, phase D, on `main` |
 | The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
-| Home page, settings, notifications, agents page, logo, `.app` bundle | Spec and plan part 1 written; build started | Branch `claude/app-shell-design-8caf6c` |
-| Building follows by itself (Prototype, Prototype Lock, Build) | Spec written, plan next | Milestone 3 (section 4) |
-| Ship & Care, change requests, Sync stages, retainer increments | Not started | Milestone 4 |
+| Home page, first run, logo, script for the `.app` bundle | Done | App shell part 1, on `main` |
+| Settings page, notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
+| Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, task 1 of 30 built | Milestone 3 (section 4) |
+| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design follows milestone 3 | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
 | **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Map with own pixel art works with demo data; pointer, list, keys and real data are next | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); branch `office-view` |
-| **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Ordered. 1 Back button in the top bar, back to the exact place before, Home when there is no earlier place, no lost drafts. The office view gets it too | App shell, after its merge with milestone 2 and before the Settings page |
+| **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Done: it goes back to the exact place before, and to Home when there is no earlier place; text that is not sent stays. Tested by program; nobody pressed it with a real mouse yet. The office view gets it too | On `main` |
 | Productivity numbers and the 3D studio | Not started | Later. The events that they need are recorded since milestone 1. |
 | Signing and notarization | Left to the owner | Needs the owner's Apple Developer ID |
 
@@ -77,6 +78,8 @@ Last update: 2026-12-24 15:52
 | 15:15 | The owner asked for a way back from every page. The app shell builder has the order. |
 | 15:41 | Milestone 2 is complete: the last review fixes are on `main`. Its builder waits; milestone 3 starts after the review of its plan. |
 | 15:52 | **Security fix on `main`.** Before it, the error text of a failed run could hold a web address with a login in it; the app saved that text in the chat file, committed it, and "Push to team" could send it. Found by the review of the app shell. Now each error text is cleaned before it is shown or saved. Limits: a plain API key that stands alone is not found, and a secret that is already in the git history stays there. 1 test that failed on a busy computer is corrected too. |
+| 16:05 | The owner asked for all stages from Prototype to the end, in a new session. It started. |
+| 16:11 | Part 1 of the app shell is on `main`, before the Settings page, because the owner waits for the Back button. |
 
 Sessions that work now:
 
@@ -199,15 +202,15 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `bfa96ba` (all of milestone 2 and the security fix) |
+| Check | `main` at the code of `3cbdf96` (milestone 2, app shell part 1 and the fixes of its full review) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 416 passed, 0 failed, 5 ignored (live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 617 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 
-Known limits on `main`: a copied chat also remembers messages that came after the copy point (accepted; the chat says so); the Save button of the feature table can appear only after the open cell closes; 3 tests of the usage limit depend on time and can fail on a very slow computer. **Not tried by anyone:** the copy of a chat with the real CLI, the button "Cancel the waiting run" on screen, the Tab key on the file rows, and an edit of the feature table by hand.
+Known limits on `main`: a copied chat also remembers messages that came after the copy point (accepted; the chat says so); the Save button of the feature table can appear only after the open cell closes; 3 tests of the usage limit depend on time and can fail on a very slow computer. **Not tried by anyone:** the copy of a chat with the real CLI, the button "Cancel the waiting run" on screen, the Tab key on the file rows, and an edit of the feature table by hand. From the app shell: a chat file that cannot be read counts as no cost, so the money limit of a day can let too much through by that chat; 2 copies of the app that change settings in the same moment can lose 1 change.
 
 For the owner to decide later: events do not record who did an action, so after a sync the locks of a teammate also give you XP and badges.
 

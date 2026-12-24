@@ -9,6 +9,7 @@ use sdp_core::{
 };
 use serde_json::{Value, json};
 
+use super::limits::Why;
 use super::{Engine, EngineError, RunInfo, new_run_id};
 use crate::{SessionMode, ToolPolicy};
 
@@ -59,6 +60,7 @@ pub(super) fn after_score(
     status: RunStatus,
     text: &str,
     structured: Option<&Value>,
+    over_budget: bool,
 ) -> Result<(), EngineError> {
     let (project, stage) = (info.project.as_str(), info.stage);
     match status {
@@ -110,7 +112,6 @@ pub(super) fn after_score(
     update_gate(engine, project, stage, Some(&review))?;
 
     engine.forget_paused(project, stage);
-    let hold = engine.over_day_budget();
     let cfg = engine.studio.read_project(project)?;
     if review.total() >= cfg.score_bar {
         for f in &review.features {
@@ -120,13 +121,13 @@ pub(super) fn after_score(
                 continue;
             }
             let message = research_message(f, &review.summary);
-            if let Err(e) = start_research(engine, project, stage, purpose, message, None, Some(hold)) {
+            if let Err(e) = start_research(engine, project, stage, purpose, message, None, Some(over_budget)) {
                 engine.note(project, stage, None, format!("The research on {} could not start: {e}", f.name))?;
             }
         }
     }
-    start_question_research(engine, project, stage, &review, Some(hold))?;
-    if hold {
+    start_question_research(engine, project, stage, &review, Some(over_budget))?;
+    if over_budget {
         // A run that waits for a click writes no line: this tells the app about the new step.
         update_gate(engine, project, stage, Some(&review))?;
     }
@@ -171,8 +172,9 @@ fn start_research(
     hold: Option<bool>,
 ) -> Result<(), EngineError> {
     let cfg = engine.studio.read_project(project)?;
-    let waited = engine.pause_research(project, stage, &purpose, hold == Some(true));
-    if hold == Some(true) {
+    let budget = (hold == Some(true)).then_some(Why::Budget);
+    let waited = engine.pause_research(project, stage, &purpose, budget);
+    if budget.is_some() {
         return Ok(());
     }
     let (level, model, fallback) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
@@ -196,7 +198,7 @@ fn start_research(
     };
     let started = engine.start_run(run, message, ToolPolicy::WebSearch, None);
     if waited && started.is_err() {
-        engine.pause_research(project, stage, &purpose, true);
+        engine.pause_research(project, stage, &purpose, Some(Why::NotStarted));
     }
     started
 }

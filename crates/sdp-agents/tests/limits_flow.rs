@@ -47,7 +47,8 @@ async fn a_gate_run_has_no_fallback_model() {
     }
     assert_eq!(values(&h, "--model"), [some("opus"), some("sonnet"), some("haiku"), some("opus")]);
     assert_eq!(values(&h, "--fallback-model"), [None, some("haiku"), None, None]);
-    assert_eq!(values(&h, "--max-budget-usd"), vec![some("1.5"); 4], "the dollar limit is for every run");
+    let usd = [None, some("1.5"), some("1.5"), some("1.5")];
+    assert_eq!(values(&h, "--max-budget-usd"), usd, "a gate run that stops in the middle fails the round");
 
     // The CLI refuses a fallback that is the model itself.
     let level_models = ["sonnet", "sonnet", "opus"].map(String::from);
@@ -296,9 +297,41 @@ async fn research_that_cannot_start_stays_in_the_budget_list() {
     mode(0o644);
     let steps = h.engine.next_steps(SLUG, StageKind::Discuss).unwrap();
     let held = steps.into_iter().find(|s| s.action == StepAction::StartHeld).map(|s| s.label);
-    assert_eq!(held.as_deref(), Some("Start 2 research runs (paused by today's budget)"));
+    // The first failure stops the click, so the budget still holds the other run.
+    assert_eq!(held.as_deref(), Some("Start 2 research runs (1 could not start)"));
     h.engine.start_held(SLUG).unwrap();
     h.until_runs_end(2).await;
+    assert_eq!((h.calls().len(), holds(&h)), (3, false));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn research_that_cannot_start_at_the_reset_waits_for_a_click() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = with_a_limit_at_the_score(1.0).await;
+    let thread = h.stage_dir().join("thread.jsonl");
+    let mode = |mode| std::fs::set_permissions(&thread, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o444);
+    eventually(|| holds(&h) && waits_for_the_limit(&h) == 0).await;
+    mode(0o644);
+    let home = format!("{:?}", h.engine.home().unwrap().needs);
+    assert!(home.contains("Start 2 research runs (2 could not start)"), "{home}");
+    h.engine.start_held(SLUG).unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!((h.calls().len(), holds(&h)), (3, false));
+}
+
+/// A sync can bring a broken file. It must not pause the research of the other projects.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_project_does_not_use_up_the_day_budget() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.engine.create_project(ProjectConfig::new("Broken", "Client", Track::Fixed)).unwrap();
+    let studio = sdp_core::Studio::open(&h.root()).unwrap();
+    std::fs::write(h.root().join("projects/broken/project.toml"), "<<<<<<< HEAD\n").unwrap();
+    std::fs::write(studio.stage_dir("broken", StageKind::Discuss).join("thread.jsonl"), "<<<<<<< HEAD\n{}\n").unwrap();
+    h.engine.set_limits(RunLimits { day_pause_usd: Some(1.0), ..limits() });
+    h.send("the plan").unwrap();
+    h.until_runs_end(3).await;
     assert_eq!((h.calls().len(), holds(&h)), (3, false));
 }
 

@@ -154,13 +154,12 @@ pub fn unpushed_count(root: &Path) -> usize {
     count("@{u}..HEAD").or_else(|| count("HEAD")).unwrap_or(0)
 }
 
-/// `git push -u origin HEAD` when the branch has no upstream, else `git push`.
+/// Always to `origin`, the remote that Settings shows, also when the branch follows another one.
 pub fn push_checked(root: &Path, timeout: Duration) -> Result<(), PushProblem> {
-    let has_upstream = stdout(root, &["rev-parse", "--abbrev-ref", "@{u}"]).is_ok();
-    if !has_upstream && remote_url(root).map_err(problem)?.is_none() {
+    if remote_url(root).map_err(problem)?.is_none() {
         return Err(PushProblem::NoRemote);
     }
-    run_until(root, if has_upstream { &["push"] } else { &["push", "-u", "origin", "HEAD"] }, timeout)
+    run_until(root, &["push", "-u", "origin", "HEAD"], timeout)
 }
 
 /// Names the problem in the error text of a git call that talks to the remote.
@@ -446,6 +445,16 @@ mod tests {
         push_checked(d.path(), T).unwrap();
         assert_eq!(git(r.path(), &["log", "-1", "--format=%s"]), "two");
         assert_eq!(unpushed_count(tempfile::tempdir().unwrap().path()), 0); // not a repo
+
+        // The branch follows another remote.
+        let other = bare();
+        git(d.path(), &["remote", "add", "other", &other.path().to_string_lossy()]);
+        git(d.path(), &["push", "-q", "-u", "other", "HEAD"]);
+        std::fs::write(d.path().join("a.txt"), "3").unwrap();
+        git(d.path(), &["commit", "-q", "-am", "three"]);
+        push_checked(d.path(), T).unwrap();
+        assert_eq!(git(r.path(), &["log", "-1", "--format=%s"]), "three");
+        assert_eq!(git(other.path(), &["log", "-1", "--format=%s"]), "two");
     }
 
     #[test]
