@@ -10,16 +10,17 @@ fail() {
   exit 1
 }
 
+usage="usage: make-icon.sh [--style full|classic]"
 style=full
-case "$*" in
-  "") ;;
-  "--style full") style=full ;;
-  "--style classic") style=classic ;;
-  *) fail "usage: make-icon.sh [--style full|classic]" ;;
-esac
+if [ $# -gt 0 ]; then
+  [ $# -eq 2 ] && [ "$1" = --style ] || fail "$usage"
+  [ "$2" = full ] || [ "$2" = classic ] || fail "$usage"
+  style="$2"
+fi
 
 command -v rsvg-convert >/dev/null || fail "rsvg-convert is missing. Install it with: brew install librsvg"
 command -v iconutil >/dev/null || fail "iconutil is missing. It is a part of macOS."
+command -v sips >/dev/null || fail "sips is missing. It is a part of macOS."
 
 icon_dir="$(cd "$(dirname "$0")/.." && pwd)/crates/sdp-app/assets/icon"
 icns="$icon_dir/AppIcon.icns"
@@ -73,14 +74,16 @@ for picture in $pictures; do
   if [ "$px" -le 32 ]; then form=small; else form=large; fi
   rsvg-convert -w "$px" -h "$px" "$tmp/$form.svg" -o "$tmp/AppIcon.iconset/icon_${picture%:*}.png"
 done
-iconutil -c icns "$tmp/AppIcon.iconset" -o "$icns"
+iconutil -c icns "$tmp/AppIcon.iconset" -o "$tmp/AppIcon.icns"
 
 # Self-check: the new file unpacks to the 10 pictures, each with the right width.
-iconutil -c iconset "$icns" -o "$tmp/check.iconset" || fail "check failed: cannot unpack $icns"
+iconutil -c iconset "$tmp/AppIcon.icns" -o "$tmp/check.iconset" || fail "check failed: cannot unpack the new file"
 for picture in $pictures; do
   png="$tmp/check.iconset/icon_${picture%:*}.png"
   [ -f "$png" ] || fail "check failed: ${png##*/} is missing"
   width="$(sips -g pixelWidth "$png" | awk '/pixelWidth/ { print $2 }')"
   [ "$width" = "${picture#*:}" ] || fail "check failed: ${png##*/} is $width px wide, not ${picture#*:} px"
 done
+# Only a file that passed the check takes the place of the old one.
+mv "$tmp/AppIcon.icns" "$icns"
 echo "AppIcon.icns: 10 pictures, ok"
