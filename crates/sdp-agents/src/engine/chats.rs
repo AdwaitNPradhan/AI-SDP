@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sdp_core::{
-    ChatMeta, ChatSource, Memory, PlanReview, RunPurpose, RunState, RunStatus, RunView, StageKind, StageStatus,
-    ThreadEntry, ThreadItem, fold_thread, is_uuid,
+    ChatMeta, ChatSource, MAX_CHAT_TITLE, Memory, PlanReview, RowKey, RunPurpose, RunState, RunStatus, RunView,
+    StageKind, StageStatus, ThreadEntry, ThreadItem, fold_thread, is_uuid,
 };
 
 use super::{
@@ -14,17 +14,19 @@ use super::{
 use crate::{SessionMode, ToolPolicy};
 
 const BRIEF_WORDS: usize = 600;
+/// A chain of forks in a damaged file can be a circle.
+const MAX_FORK_DEPTH: usize = 20;
 /// What a brief run reads of each chat: the latest part, about 15,000 tokens.
 const SOURCE_CHARS: usize = 60_000;
 
-/// The start of a text, up to `n` words, with its line breaks.
+/// The start of a text, up to `n` words, with its line breaks. A script with no spaces counts by length.
 fn first_words(text: &str, n: usize) -> &str {
     let (mut words, mut in_word) = (0, false);
     for (i, c) in text.char_indices() {
         if c.is_whitespace() {
             in_word = false;
         } else if !in_word {
-            if words == n {
+            if words == n || i > n * 16 {
                 return text[..i].trim_end();
             }
             (words, in_word) = (words + 1, true);
@@ -40,8 +42,10 @@ fn last_chars(text: &str, n: usize) -> &str {
 
 /// "Fork of Main", "Fork of Main 2", …: the first one that no chat of the stage has.
 fn free_title(chats: &[ChatMeta], base: &str, first: usize) -> String {
+    // The store cuts a long title: the number must stay.
+    let base: String = base.chars().take(MAX_CHAT_TITLE - 5).collect();
     let taken = |t: &String| chats.iter().any(|c| c.title == *t);
-    let title = |n| if n == 1 { base.to_string() } else { format!("{base} {n}") };
+    let title = |n| if n == 1 { base.clone() } else { format!("{base} {n}") };
     (first..).map(title).find(|t| !taken(t)).unwrap_or_default()
 }
 
@@ -99,8 +103,21 @@ impl Engine {
         }
         let mut chat = ChatMeta::new(&free_title(&chats, &titles.join(" + "), 1), Memory::Separate);
         chat.from = [a, b].map(|chat| ChatSource { chat, items: None }).into();
+        self.make_with_brief(project, stage, chat)
+    }
+
+    /// Saves a new chat and starts the run of its brief. A run that cannot start leaves no chat behind.
+    fn make_with_brief(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        chat: ChatMeta,
+    ) -> Result<ChatMeta, EngineError> {
         self.studio.write_chat(project, stage, &chat)?;
-        self.start_brief(project, stage, &chat)?;
+        if let Err(e) = self.start_brief(project, stage, &chat) {
+            self.studio.remove_chat(project, stage, &chat.id)?;
+            return Err(e);
+        }
         Ok(chat)
     }
 
@@ -113,8 +130,8 @@ impl Engine {
         Ok(self.studio.list_chats(project, stage)?)
     }
 
-    /// A new separate chat that goes on from an item of a chat; `at_entry` counts the items that
-    /// `chat_items` gives. With `then_send` (an edit), that text replaces the item.
+    /// A new separate chat that goes on from a row of a chat. With `then_send` (an edit), that text
+    /// replaces the row.
     ///
     /// The CLI continues a conversation only from its end. From an earlier point, the chat opens with
     /// a brief of the part before it. Then `from` is not empty, and `then_send` is not sent: the
@@ -124,12 +141,17 @@ impl Engine {
         project: &str,
         stage: StageKind,
         chat: Option<String>,
-        at_entry: usize,
+        at: &RowKey,
         then_send: Option<PersonMessage>,
     ) -> Result<ChatMeta, EngineError> {
-        let fork = self.make_fork(project, stage, chat.as_deref(), at_entry, then_send.as_ref())?;
-        if let Some(msg) = then_send.filter(|_| fork.from.is_empty()) {
-            self.send_message(project, stage, PersonMessage { chat: Some(fork.id.clone()), ..msg })?;
+        let fork = self.make_fork(project, stage, chat.as_deref(), at, then_send.as_ref())?;
+        if let Some(msg) = then_send.filter(|_| fork.from.is_empty())
+            && let Err(e) = self.send_message(project, stage, PersonMessage { chat: Some(fork.id.clone()), ..msg })
+        {
+            // The text is still in the box of the person.
+            let _io = lock(&self.io);
+            self.studio.remove_chat(project, stage, &fork.id)?;
+            return Err(e);
         }
         Ok(fork)
     }
@@ -139,7 +161,7 @@ impl Engine {
         project: &str,
         stage: StageKind,
         chat: Option<&str>,
-        at_entry: usize,
+        at: &RowKey,
         then_send: Option<&PersonMessage>,
     ) -> Result<ChatMeta, EngineError> {
         let _io = lock(&self.io);
@@ -151,71 +173,111 @@ impl Engine {
             route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
         }
         let items = self.chat_items(project, stage, source.place())?;
-        let agent = match items.get(at_entry) {
-            Some(ThreadItem::Person { to_agent, .. }) => to_agent.clone(),
-            Some(ThreadItem::Run(run)) => Some(run.agent.clone()),
-            _ => return Err(EngineError::NotAllowed("This message is not in the chat.".into())),
+        let row = items.iter().position(|i| i.is(at));
+        let Some((row, agent)) = row.and_then(|i| match &items[i] {
+            ThreadItem::Person { to_agent, .. } => Some((i, to_agent.clone())),
+            ThreadItem::Run(run) => Some((i, Some(run.agent.clone()))),
+            ThreadItem::System { .. } => None,
+        }) else {
+            return Err(EngineError::NotAllowed("The chat changed. Open it again, then try once more.".into()));
         };
-        let keep = at_entry + usize::from(then_send.is_none());
+        let keep = row + usize::from(then_send.is_none());
+        let quiet = |part: &[ThreadItem]| part.iter().all(|i| matches!(i, ThreadItem::System { .. }));
         let mut fork = ChatMeta::new(&free_title(&chats, &format!("Fork of {}", source.title), 1), Memory::Separate);
-        if items[keep..].iter().all(|i| matches!(i, ThreadItem::System { .. }))
+
+        // An edit of the first message starts where its chat started.
+        if quiet(&items[..keep]) {
+            (fork.forks, fork.parent) = (source.forks.clone(), source.parent.clone());
+            self.studio.write_chat(project, stage, &fork)?;
+            if let Some(parent) = &fork.parent {
+                self.note_parent(project, stage, &fork, &parent.chat)?;
+            } else if source.keeper().is_none() && !source.is_main() {
+                let text = "The agents start fresh here. They do not know the other chats.";
+                self.note(project, stage, fork.place(), text.into())?;
+            }
+            return Ok(fork);
+        }
+        let part = ChatSource { chat: source.id.clone(), items: Some(keep) };
+        // The CLI can copy a conversation only up to its end.
+        if quiet(&items[keep..])
             && let Some(agent) = agent
         {
-            let key = SessionKey { project: project.to_string(), stage, keeper: source.keeper(), agent };
-            if self.session_busy(&key) {
-                let text = format!("{} is still working. Try again after that.", key.agent);
-                return Err(EngineError::NotAllowed(text));
-            }
             let mut known = source.forks.clone();
             known.extend(match source.keeper() {
                 Some(_) => source.sessions.clone(),
                 None => self.studio.read_stage(project, stage)?.sessions,
             });
             known.retain(|_, id| is_uuid(id));
-            if known.contains_key(&key.agent) {
-                fork.forks = known;
+            // A run still writes its conversation: the copy would end in the middle.
+            let keeper = source.keeper();
+            let busy = |a: &&String| self.agent_busy(project, stage, keeper.as_deref(), a);
+            if let Some(name) = known.keys().chain([&agent]).find(busy) {
+                return Err(EngineError::NotAllowed(format!("{name} is still working. Try again after that.")));
+            }
+            if known.contains_key(&agent) {
+                (fork.forks, fork.parent) = (known, Some(part));
                 self.studio.write_chat(project, stage, &fork)?;
-                let text = format!("Continues from {}. The agents remember it up to this point.", source.title);
-                self.note(project, stage, fork.place(), text)?;
+                self.note_parent(project, stage, &fork, &source.id)?;
                 return Ok(fork);
             }
         }
-        let part = ChatSource { chat: source.id.clone(), items: Some(keep) };
-        if !self.transcript(project, stage, &part)?.is_empty() {
-            fork.from = vec![part];
-        } else if then_send.is_none() {
+        if self.transcript(project, stage, &part)?.is_empty() {
             return Err(EngineError::NotAllowed(format!("{} has no messages yet.", source.title)));
         }
-        self.studio.write_chat(project, stage, &fork)?;
-        if !fork.from.is_empty() {
-            self.start_brief(project, stage, &fork)?;
-        }
-        Ok(fork)
+        fork.from = vec![part];
+        self.make_with_brief(project, stage, fork)
+    }
+
+    fn note_parent(&self, project: &str, stage: StageKind, fork: &ChatMeta, parent: &str) -> Result<(), EngineError> {
+        let title = self.studio.read_chat_meta(project, stage, Some(parent)).map(|c| c.title);
+        let title = title.unwrap_or_else(|_| "an earlier chat".into());
+        self.note(project, stage, fork.place(), format!("Continues from {title}. The agents remember that chat."))
+    }
+
+    /// True while a run of this conversation is live or waits for the usage limit. `keeper` is the
+    /// separate chat that has its own conversations; None: the ones that the shared chats share.
+    pub fn agent_busy(&self, project: &str, stage: StageKind, keeper: Option<&str>, agent: &str) -> bool {
+        let (project, agent, keeper) = (project.to_string(), agent.to_string(), keeper.map(str::to_string));
+        self.session_busy(&SessionKey { project, stage, keeper, agent })
     }
 
     /// The first run of an agent in a fork made its own conversation: the next message continues it.
     pub(super) fn keep_fork(&self, info: &RunInfo, id: &str) -> Result<(), EngineError> {
         let mut chat = self.studio.read_chat_meta(&info.project, info.stage, info.keeper.as_deref())?;
         if is_uuid(id) {
-            chat.forks.remove(&info.agent);
             chat.sessions.insert(info.agent.clone(), id.to_string());
             self.studio.write_chat(&info.project, info.stage, &chat)?;
         }
         Ok(())
     }
 
-    /// The messages and the replies of a chat as plain text, the latest part when it is long.
+    /// The messages and the replies of a chat as plain text, the latest part when it is long. A fork
+    /// starts with the part of its first chat that it knows.
     fn transcript(&self, project: &str, stage: StageKind, source: &ChatSource) -> Result<String, EngineError> {
-        let entries = self.studio.read_chat(project, stage, Some(&source.chat))?;
-        let items = fold_thread(&entries, &HashSet::new());
-        let line = |item: &ThreadItem| match item {
-            ThreadItem::Person { text, to_agent, .. } => {
-                Some(format!("Person to {}: {text}", to_agent.as_deref().unwrap_or("the agents")))
-            }
-            ThreadItem::Run(run) => said(run).map(|text| format!("{}: {text}", run.agent)),
-            ThreadItem::System { .. } => None,
-        };
-        let lines: Vec<String> = items.iter().take(source.items.unwrap_or(usize::MAX)).filter_map(line).collect();
+        let mut chain = vec![source.clone()];
+        while chain.len() < MAX_FORK_DEPTH
+            && let Ok(chat) = self.studio.read_chat_meta(project, stage, chain.last().map(|s| s.chat.as_str()))
+            && let Some(parent) = chat.parent
+        {
+            chain.push(parent);
+        }
+        let mut lines = vec![];
+        for (depth, part) in chain.iter().enumerate().rev() {
+            let entries = match self.studio.read_chat(project, stage, Some(&part.chat)) {
+                Ok(entries) => entries,
+                // A first chat that is damaged must not take the rest away.
+                Err(_) if depth > 0 => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let items = fold_thread(&entries, &HashSet::new());
+            lines.extend(items.iter().take(part.items.unwrap_or(usize::MAX)).filter_map(|item| match item {
+                ThreadItem::Person { text, to_agent, .. } => {
+                    Some(format!("Person to {}: {text}", to_agent.as_deref().unwrap_or("the agents")))
+                }
+                ThreadItem::Run(run) => said(run).map(|text| format!("{}: {text}", run.agent)),
+                ThreadItem::System { .. } => None,
+            }));
+        }
         Ok(last_chars(&lines.join("\n\n"), SOURCE_CHARS).to_string())
     }
 
@@ -227,10 +289,14 @@ impl Engine {
         chat: &ChatMeta,
     ) -> Result<(), EngineError> {
         let mut message = String::from("Write the brief for a new chat. The earlier chats:");
+        // The text of a chat cannot know this mark, so it cannot write an end line of its own.
+        let mark = uuid::Uuid::new_v4().simple().to_string();
         for source in &chat.from {
             let title = self.studio.read_chat_meta(project, stage, Some(&source.chat))?.title;
             let text = self.transcript(project, stage, source)?;
-            message.push_str(&format!("\n\n=== Start of chat {title:?} ===\n{text}\n=== End of chat {title:?} ==="));
+            message.push_str(&format!(
+                "\n\n=== Start of chat {title:?} ({mark}) ===\n{text}\n=== End of chat {title:?} ({mark}) ==="
+            ));
         }
         let cfg = self.studio.read_project(project)?;
         let (agent, purpose) = (lead(&cfg, stage)?, RunPurpose::ChatBrief);

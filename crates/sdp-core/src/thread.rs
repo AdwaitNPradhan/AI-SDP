@@ -152,6 +152,35 @@ impl RunView {
     }
 }
 
+/// The name of 1 row of a thread. It stays right when other rows come in between (a git pull).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKey {
+    Run(String),
+    Line { ts: DateTime<Utc>, text: String },
+}
+
+impl ThreadItem {
+    pub fn key(&self) -> RowKey {
+        match self {
+            ThreadItem::Run(r) => RowKey::Run(r.run_id.clone()),
+            ThreadItem::Person { ts, text, .. } | ThreadItem::System { ts, text } => {
+                RowKey::Line { ts: *ts, text: text.clone() }
+            }
+        }
+    }
+
+    pub fn is(&self, key: &RowKey) -> bool {
+        match (self, key) {
+            (ThreadItem::Run(r), RowKey::Run(id)) => r.run_id == *id,
+            (
+                ThreadItem::Person { ts, text, .. } | ThreadItem::System { ts, text },
+                RowKey::Line { ts: t, text: x },
+            ) => ts == t && text == x,
+            _ => false,
+        }
+    }
+}
+
 /// What the thread view draws: entries with each run's start and end merged.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadItem {

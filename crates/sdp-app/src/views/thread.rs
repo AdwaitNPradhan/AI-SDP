@@ -12,7 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
 use sdp_core::WebAnswer;
-use sdp_core::{Chapter, PlanReview, Question, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem};
+use sdp_core::{
+    Chapter, PlanReview, Question, RowKey, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem,
+};
 
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
 use super::rail::{Rail, render_rail};
@@ -32,6 +34,8 @@ pub struct ThreadView {
     research: (usize, usize),
     /// The shown chat; attachment paths are relative to the folder of its stage.
     place: Option<Place>,
+    /// The chat that keeps the conversations of its agents, when the shown one does.
+    keeper: Option<String>,
     /// Where the person stopped to read in the chats that are not on screen.
     tops: HashMap<Place, ListOffset>,
     /// What an empty chat says.
@@ -54,10 +58,10 @@ pub enum ThreadEvent {
     Retry(String),
     /// The person sends the same message again.
     Resend(String),
-    /// The person changes the message at this place; the new text goes to a new chat.
-    Edit { at: usize, text: String },
-    /// A new chat goes on from the message at this place.
-    Fork(usize),
+    /// The person changes this message; the new text goes to a new chat.
+    Edit { at: RowKey, text: String },
+    /// A new chat goes on from this message.
+    Fork(RowKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,7 @@ impl ThreadView {
             score_bar: 80,
             research: (0, 0),
             place: None,
+            keeper: None,
             tops: HashMap::new(),
             hint: None,
             cards,
@@ -146,8 +151,8 @@ impl ThreadView {
         }
     }
 
-    pub fn set_place(&mut self, place: Place, hint: Option<&'static str>, cx: &App) {
-        self.hint = hint;
+    pub fn set_place(&mut self, place: Place, keeper: Option<String>, hint: Option<&'static str>, cx: &App) {
+        (self.keeper, self.hint) = (keeper, hint);
         if self.place.as_ref() == Some(&place) {
             return;
         }
@@ -158,6 +163,10 @@ impl ThreadView {
                 self.tops.insert(left, scroller.logical_scroll_top());
             }
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     pub fn set_items(&mut self, items: Vec<ThreadItem>, cx: &mut Context<Self>) {
@@ -285,13 +294,30 @@ impl ThreadView {
 
     /// A failed or interrupted run, when no later run did the same work.
     pub fn can_retry(&self, run: &RunView) -> bool {
-        matches!(run.state, RunState::Ended(RunStatus::Failed | RunStatus::Interrupted)) && self.is_latest(run)
+        let RunState::Ended(status) = run.state else { return false };
+        let unfinished = match run.purpose {
+            // The brief is the first message of its chat: after that message it has no use.
+            RunPurpose::ChatBrief => {
+                (status != RunStatus::Done || run.text.trim().is_empty())
+                    && !self.items.iter().any(|i| matches!(i, ThreadItem::Person { .. }))
+            }
+            _ => matches!(status, RunStatus::Failed | RunStatus::Interrupted),
+        };
+        unfinished && self.is_latest(run)
     }
 
     /// The actions under a message, and whether each is on. A run that is not over has none.
     pub fn actions(&self, i: usize) -> Vec<(MessageAction, bool)> {
         use MessageAction::*;
-        let free = |agent: &str| self.open && !self.runs().any(|r| r.agent == agent && r.state == RunState::Running);
+        // The agent can also work for another chat that shares its conversation.
+        let busy = |agent: &str| {
+            self.runs().any(|r| r.agent == agent && r.state == RunState::Running)
+                || self
+                    .place
+                    .as_ref()
+                    .is_some_and(|p| self.engine.agent_busy(&p.project, p.stage, self.keeper.as_deref(), agent))
+        };
+        let free = |agent: &str| self.open && !busy(agent);
         match self.items.get(i) {
             Some(ThreadItem::Person { to_agent, .. }) => {
                 let free = to_agent.as_deref().map_or(self.open, free);
@@ -311,13 +337,14 @@ impl ThreadView {
     }
 
     fn act(&mut self, i: usize, action: MessageAction, cx: &mut Context<Self>) {
-        let (text, run_id) = match self.items.get(i) {
-            Some(ThreadItem::Person { text, .. }) => (text.clone(), None),
+        let Some(item) = self.items.get(i) else { return };
+        let (text, run_id) = match item {
+            ThreadItem::Person { text, .. } => (text.clone(), None),
             // The source text, not the drawn one.
-            Some(ThreadItem::Run(r)) => {
+            ThreadItem::Run(r) => {
                 (r.review().map_or_else(|| r.text.clone(), |v| v.to_markdown()), Some(r.run_id.clone()))
             }
-            _ => return,
+            ThreadItem::System { .. } => return,
         };
         match (action, run_id) {
             (MessageAction::Copy, _) => {
@@ -327,8 +354,8 @@ impl ThreadView {
             }
             (MessageAction::Retry, Some(id)) => cx.emit(ThreadEvent::Retry(id)),
             (MessageAction::Retry, None) => cx.emit(ThreadEvent::Resend(text)),
-            (MessageAction::Edit, _) => cx.emit(ThreadEvent::Edit { at: i, text }),
-            (MessageAction::Fork, _) => cx.emit(ThreadEvent::Fork(i)),
+            (MessageAction::Edit, _) => cx.emit(ThreadEvent::Edit { at: item.key(), text }),
+            (MessageAction::Fork, _) => cx.emit(ThreadEvent::Fork(item.key())),
         }
     }
 
@@ -344,7 +371,7 @@ impl ThreadView {
             .gap_1p5()
             .text_xs()
             .text_color(t.mute)
-            .child(shy(div()).child(time_label(ts, Utc::now())));
+            .child(shy(div()).font_family(MONO).child(time_label(ts, Utc::now())));
         for (action, on) in self.actions(i) {
             let me = me.clone();
             let label = match action {
@@ -356,6 +383,7 @@ impl ThreadView {
             };
             let button = div()
                 .id(SharedString::from(format!("act-{i}-{action:?}")))
+                .debug_selector(|| format!("act-{i}-{action:?}"))
                 .px_0p5()
                 .rounded_sm()
                 .opacity(if on { rest } else { rest * 0.45 })
@@ -376,9 +404,8 @@ impl ThreadView {
     }
 
     #[cfg(test)]
-    pub fn person_rows_for_test(&self) -> Vec<usize> {
-        let person = |(i, item): (usize, &ThreadItem)| matches!(item, ThreadItem::Person { .. }).then_some(i);
-        self.items.iter().enumerate().filter_map(person).collect()
+    pub fn items_for_test(&self) -> &[ThreadItem] {
+        &self.items
     }
 
     /// The latest run of each research.
@@ -398,7 +425,12 @@ impl ThreadView {
         self.scroller.update(cx, |s, cx| s.scroll_to_item(i, cx));
     }
 
+    /// Adds a row, unless the read of the file was later than this news and holds it already.
     fn push(&mut self, item: ThreadItem, cx: &mut Context<Self>) {
+        let key = item.key();
+        if self.items.iter().rev().any(|i| i.is(&key)) {
+            return;
+        }
         self.items.push(item);
         self.scroller.update(cx, |s, cx| {
             s.append(1, cx);

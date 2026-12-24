@@ -64,7 +64,6 @@ pub fn open_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
     flag.map(Into::into).into_iter().chain([path.as_os_str().to_owned()]).collect()
 }
 
-/// Which header buttons and inputs are on.
 /// 1 chat of 1 stage. What the person does in a chat stays with it. `chat`: None is Main.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -73,6 +72,7 @@ pub struct Place {
     pub chat: Option<String>,
 }
 
+/// Which header buttons and inputs are on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderActions {
     pub lock: bool,

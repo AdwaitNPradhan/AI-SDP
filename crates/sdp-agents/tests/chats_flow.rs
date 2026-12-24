@@ -5,8 +5,9 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use sdp_agents::AgentEvent;
 use sdp_agents::{EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{ChatMeta, Memory, RunPurpose, RunStatus, StageKind, StoreError, Studio, ThreadEntry};
+use sdp_core::{ChatMeta, Memory, RowKey, RunPurpose, RunStatus, StageKind, StoreError, Studio, ThreadEntry};
 
 const PM: &str = "product-manager";
 
@@ -384,7 +385,15 @@ async fn a_brief_needs_2_chats_with_messages() {
 
 const FORKED: &str = "0193f1d2-6c8e-7a00-8000-0000000000f0";
 
+fn row(h: &Harness, chat: Option<&ChatMeta>, i: usize) -> RowKey {
+    h.engine.chat_items(SLUG, StageKind::Discuss, chat.map(|c| c.id.as_str())).unwrap()[i].key()
+}
+
 fn fork(h: &Harness, chat: Option<&ChatMeta>, at: usize, text: Option<&str>) -> Result<ChatMeta, EngineError> {
+    fork_at(h, chat, &row(h, chat, at), text)
+}
+
+fn fork_at(h: &Harness, chat: Option<&ChatMeta>, at: &RowKey, text: Option<&str>) -> Result<ChatMeta, EngineError> {
     let then_send = text.map(|t| PersonMessage { text: t.into(), ..Default::default() });
     h.engine.fork_chat(SLUG, StageKind::Discuss, chat.map(|c| c.id.clone()), at, then_send)
 }
@@ -407,7 +416,7 @@ async fn fork_makes_separate_chat_from_session() {
     let (id, before) = (h.state().sessions[PM].clone(), main_file(&h));
     let c = fork(&h, None, 1, None).unwrap();
     assert_eq!((c.title.as_str(), c.memory), ("Fork of Main", Memory::Separate));
-    assert_eq!(notes(&h.lines(&c)), ["Continues from Main. The agents remember it up to this point."]);
+    assert_eq!(notes(&h.lines(&c)), ["Continues from Main. The agents remember that chat."]);
     // The first message forks; from then on the chat has a conversation of its own.
     h.send_in(&c, "@product-manager two").unwrap();
     h.until_runs_end(1).await;
@@ -470,7 +479,8 @@ async fn a_fork_waits_for_its_agent_and_an_open_stage() {
     let err = fork(&h, None, 1, None).unwrap_err();
     assert!(err.to_string().contains("still working"), "{err}");
     h.until_runs_end(1).await;
-    assert!(fork(&h, None, 99, None).is_err());
+    let err = fork_at(&h, None, &RowKey::Run("gone".into()), None).unwrap_err();
+    assert!(err.to_string().contains("The chat changed"), "{err}");
     h.pass_gate().await;
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
     let err = fork(&h, None, 1, None).unwrap_err();
@@ -484,14 +494,182 @@ async fn a_fork_that_fails_is_tried_again() {
     h.send("@product-manager one").unwrap();
     h.until_runs_end(1).await;
     let c = fork(&h, None, 1, None).unwrap();
-    for _ in 0..2 {
+    for call in [1, 2] {
         h.send_in(&c, "@product-manager two").unwrap();
         h.until_runs_end(1).await;
-        assert!(h.calls().iter().rev().take(2).any(|call| call.contains(&"--fork-session".to_string())));
+        assert!(h.calls()[call].contains(&"--fork-session".to_string()), "call {call}");
     }
     h.until_runs_end(1).await;
     assert_eq!(last_session(&h).0, "new", "the message went out again without the lost conversation");
     assert!(h.meta(&c.id).forks.is_empty());
+}
+
+/// A fork knows the chat that it comes from. What starts from the fork must know it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_starts_from_a_fork_knows_the_first_chat() {
+    let seq = ["text.jsonl", "fork.jsonl", "text.jsonl", "text.jsonl", "brief.jsonl", "brief.jsonl"];
+    let mut h = Harness::new(&seq, &[]);
+    h.send("@product-manager alpha").unwrap();
+    h.until_runs_end(1).await;
+    let main = h.state().sessions[PM].clone();
+    let c = fork(&h, None, 1, None).unwrap();
+    for text in ["@product-manager beta", "@product-manager gamma"] {
+        h.send_in(&c, text).unwrap();
+        h.until_runs_end(1).await;
+    }
+    // Rows of the fork: the note, beta, its reply, gamma, its reply.
+    let first = fork(&h, Some(&c), 1, Some("@product-manager beta 2")).unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(last_session(&h), ("resume", main, true), "the first message goes on from Main again");
+    assert!(first.from.is_empty());
+    assert_eq!(notes(&h.lines(&first)), ["Continues from Main. The agents remember that chat."]);
+    fork(&h, Some(&c), 3, Some("@product-manager gamma 2")).unwrap();
+    h.until_runs_end(1).await;
+    let brief = messages(&h).pop().unwrap();
+    assert!(brief.contains("alpha") && brief.contains("beta") && !brief.contains("gamma"), "{brief}");
+    // A fork with no message of its own is not empty for a brief of 2 chats.
+    let empty = fork(&h, None, 1, None).unwrap();
+    let from = Some((empty.id.clone(), c.id.clone()));
+    h.engine.new_chat(SLUG, StageKind::Discuss, Memory::Separate, from).unwrap();
+    h.until_runs_end(1).await;
+    let brief = messages(&h).pop().unwrap();
+    assert!(brief.matches("alpha").count() == 2 && brief.contains("gamma"), "{brief}");
+}
+
+/// The CLI may not keep a conversation that was cancelled at its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_first_run_keeps_the_fork() {
+    let seq = ["text.jsonl", "fork.jsonl", "no-session.jsonl", "fork.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.3"]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let main = h.state().sessions[PM].clone();
+    let c = fork(&h, None, 1, None).unwrap();
+    h.send_in(&c, "@product-manager two").unwrap();
+    let run = loop {
+        let up = tokio::time::timeout(Duration::from_secs(20), h.rx.recv()).await.unwrap().unwrap();
+        if let EngineUpdate::Run { run_id, event: AgentEvent::Init { .. }, .. } = up {
+            break run_id;
+        }
+    };
+    h.engine.cancel_run(&run);
+    h.until_runs_end(1).await;
+    h.send_in(&c, "@product-manager three").unwrap();
+    h.until_runs_end(2).await;
+    assert_eq!(last_session(&h), ("resume", main, true), "it forks again");
+    eventually(|| h.meta(&c.id).sessions.get(PM).is_some_and(|s| s == FORKED)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_fast_messages_in_a_fork_are_1_conversation() {
+    let mut h = Harness::new(&["text.jsonl", "fork.jsonl", "text.jsonl"], &["FAKE_DELAY=0.1"]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let c = fork(&h, None, 1, None).unwrap();
+    h.send_in(&c, "@product-manager two").unwrap();
+    h.send_in(&c, "@product-manager three").unwrap();
+    h.until_runs_end(2).await;
+    let forks = h.calls().iter().filter(|c| c.contains(&"--fork-session".to_string())).count();
+    assert_eq!((forks, last_session(&h)), (1, ("resume", FORKED.into(), false)));
+}
+
+/// A fork takes the conversations of every agent of the chat, so it waits for each of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_a_separate_chat_takes_all_its_agents() {
+    let mut h = Harness::new(&["text.jsonl"; 4], &["FAKE_DELAY=0.1"]);
+    let a = h.chat("Pricing", Memory::Separate);
+    for agent in ["product-manager", "product-trend-researcher"] {
+        h.send_in(&a, &format!("@{agent} hello")).unwrap();
+        h.until_runs_end(1).await;
+    }
+    let c = fork(&h, Some(&a), 3, None).unwrap();
+    assert_eq!(c.title, "Fork of Pricing");
+    assert_eq!(c.forks, h.meta(&a.id).sessions);
+    assert_eq!(c.forks.len(), 2);
+    h.send_in(&a, "@product-manager more").unwrap();
+    assert!(h.engine.agent_busy(SLUG, StageKind::Discuss, Some(&a.id), PM));
+    assert!(!h.engine.agent_busy(SLUG, StageKind::Discuss, None, PM), "Main has its own conversation");
+    h.until_runs_end(1).await;
+    h.send_in(&a, "@product-trend-researcher more").unwrap();
+    let err = fork_at(&h, Some(&a), &row(&h, Some(&a), 5), None);
+    // Rows after the point: the message to the other agent. That is a brief, and it needs no waiting.
+    assert!(err.is_ok_and(|c| !c.from.is_empty()));
+    h.until_runs_end(2).await;
+}
+
+/// The files are shared: a sync can put lines before the message that the person sees.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_finds_its_message_after_a_sync() {
+    let mut h = Harness::new(&["text.jsonl", "text.jsonl", "brief.jsonl"], &[]);
+    for text in ["@product-manager alpha", "@product-manager beta"] {
+        h.send(text).unwrap();
+        h.until_runs_end(1).await;
+    }
+    let beta = row(&h, None, 2);
+    let path = h.stage_dir().join("thread.jsonl");
+    let early = ThreadEntry::System { ts: chrono::Utc::now(), text: "A line of a teammate.".into() };
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{}\n{old}", serde_json::to_string(&early).unwrap())).unwrap();
+    fork_at(&h, None, &beta, Some("@product-manager gamma")).unwrap();
+    h.until_runs_end(1).await;
+    let brief = messages(&h).pop().unwrap();
+    assert!(brief.contains("alpha") && !brief.contains("beta"), "{brief}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_that_is_not_sent_leaves_no_chat() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    h.send("@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let gone = PersonMessage {
+        text: "@product-manager 1".into(),
+        attachments: vec![h.dir.path().join("no-such-file.png")],
+        ..Default::default()
+    };
+    assert!(h.engine.fork_chat(SLUG, StageKind::Discuss, None, &row(&h, None, 0), Some(gone)).is_err());
+    assert_eq!(h.engine.chats(SLUG, StageKind::Discuss).unwrap().len(), 1);
+}
+
+/// In a shared chat the agents knew the other shared chats. An edit cannot bring that back, so it says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_the_first_message_of_a_shared_chat_says_what_is_lost() {
+    let mut h = Harness::new(&["text.jsonl"; 2], &[]);
+    let a = h.chat("Pricing", Memory::Shared);
+    h.send_in(&a, "@product-manager one").unwrap();
+    h.until_runs_end(1).await;
+    let c = fork(&h, Some(&a), 0, Some("@product-manager 1")).unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(notes(&h.lines(&c)), ["The agents start fresh here. They do not know the other chats."]);
+}
+
+/// The critic reads the files in inputs/ as the plan. Only a shared chat adds to the plan.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_message_of_a_separate_chat_is_no_input_file() {
+    let mut h = Harness::new(&["text.jsonl"; 2], &[]);
+    let long = format!("@product-manager {}", "word ".repeat(1000));
+    let c = h.chat("Brief", Memory::Separate);
+    h.send_in(&c, &long).unwrap();
+    h.until_runs_end(1).await;
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+    let a = h.chat("Shared", Memory::Shared);
+    h.send_in(&a, &long).unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(h.inputs().len(), 1);
+}
+
+/// The chat of a waiting message is gone: the message behind it still goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_chat_does_not_stop_the_queue() {
+    let mut h = Harness::new(&["text.jsonl"; 2], &["FAKE_DELAY=0.1"]);
+    let a = h.chat("Pricing", Memory::Shared);
+    h.send("@product-manager one").unwrap();
+    h.send_in(&a, "@product-manager lost").unwrap();
+    h.send("@product-manager last").unwrap();
+    let dir = h.stage_dir().join("chats").join(&a.id);
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.until_runs_end(2).await;
+    assert!(messages(&h).pop().unwrap().contains("last"));
+    assert!(!dir.exists(), "no line makes the folder again");
 }
 
 #[tokio::test(flavor = "multi_thread")]

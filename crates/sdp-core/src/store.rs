@@ -136,6 +136,10 @@ impl Studio {
     ) -> Result<(), StoreError> {
         let dir = self.chat_dir(slug, stage, chat)?;
         self.checked(slug, &dir.join("thread.jsonl"))?;
+        // A line must not bring back a chat that a sync removed: without `chat.toml` nobody sees it.
+        if let Some(id) = chat.filter(|id| *id != MAIN_CHAT && !dir.join("chat.toml").is_file()) {
+            return Err(StoreError::NoChat(id.to_string()));
+        }
         fs::create_dir_all(&dir)?;
         let mut line = serde_json::to_string(e).map_err(|e| StoreError::Json(e.to_string()))?;
         line.push('\n');
@@ -230,6 +234,16 @@ impl Studio {
         let meta = ChatMeta::new(title, memory);
         self.write_chat(slug, stage, &meta)?;
         Ok(meta)
+    }
+
+    /// Takes back a chat that was made a moment ago and did not start.
+    pub fn remove_chat(&self, slug: &str, stage: StageKind, id: &str) -> Result<(), StoreError> {
+        if id == MAIN_CHAT {
+            return Err(StoreError::NoChat(id.to_string()));
+        }
+        let dir = self.chat_dir(slug, stage, Some(id))?;
+        self.checked(slug, &dir)?;
+        Ok(fs::remove_dir_all(dir)?)
     }
 
     /// Main has no `chat.toml`.
@@ -530,6 +544,22 @@ mod tests {
         let toml = fs::read_to_string(s.stage_dir(slug, stage).join("chats").join(&chat.id).join("chat.toml")).unwrap();
         assert!(toml.contains("memory = \"separate\""), "{toml}");
         assert_eq!(s.list_chats(slug, stage).unwrap(), [ChatMeta::main(), chat]);
+    }
+
+    #[test]
+    fn a_removed_chat_takes_no_lines() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let (slug, stage) = ("acme-crm", StageKind::Discuss);
+        let chat = s.create_chat(slug, stage, "Pricing", Memory::Separate).unwrap();
+        s.append_chat(slug, stage, Some(&chat.id), &note("a")).unwrap();
+        s.remove_chat(slug, stage, &chat.id).unwrap();
+        let dir = s.stage_dir(slug, stage).join("chats").join(&chat.id);
+        assert!(!dir.exists());
+        assert!(matches!(s.append_chat(slug, stage, Some(&chat.id), &note("b")), Err(StoreError::NoChat(_))));
+        assert!(!dir.exists());
+        assert!(s.remove_chat(slug, stage, "main").is_err() && s.remove_chat(slug, stage, "../x").is_err());
+        assert!(s.stage_dir(slug, stage).exists());
     }
 
     #[test]

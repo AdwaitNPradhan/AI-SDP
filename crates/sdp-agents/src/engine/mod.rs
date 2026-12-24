@@ -427,8 +427,9 @@ impl Engine {
             return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to send messages.", stage.label())));
         }
         let mut chat = self.studio.read_chat_meta(project, stage, msg.chat.as_deref())?;
-        // The brief of a new chat is no plan: as an input file, the critic would read it.
-        let paste = paste && chat.brief.is_none();
+        // The critic reads the input files as the plan. The text of a separate chat (a brief, for
+        // example) is no part of the plan, so it stays a message.
+        let paste = paste && chat.memory == Memory::Shared;
         let (agent, mut agent_text) = route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
 
         let mut thread_text = msg.text.clone();
@@ -1118,9 +1119,7 @@ impl Engine {
         {
             self.notice(format!("Could not send the message to {} again: {e}", info.agent));
         }
-        if let Err(e) = self.start_queued(&info.key()) {
-            self.notice(format!("Could not start the next message for {}: {e}", info.agent));
-        }
+        self.start_queued(&info.key());
     }
 
     fn finish_inner(
@@ -1182,17 +1181,22 @@ impl Engine {
         }
     }
 
-    fn start_queued(self: &Arc<Self>, key: &SessionKey) -> Result<(), EngineError> {
+    fn start_queued(self: &Arc<Self>, key: &SessionKey) {
         if self.session_busy(key) {
-            return Ok(());
+            return;
         }
-        let next = lock(&self.inner).queues.get_mut(key).and_then(VecDeque::pop_front);
-        match next {
-            Some(q) => {
-                self.note(&key.project, key.stage, q.chat.as_deref(), notes::sending(&key.agent))?;
-                self.start_person_run(&key.project, key.stage, q.chat.as_deref(), &key.agent, q.text, q.model)
+        loop {
+            let next = lock(&self.inner).queues.get_mut(key).and_then(VecDeque::pop_front);
+            let Some(q) = next else { return };
+            let chat = q.chat.as_deref();
+            let started = self
+                .note(&key.project, key.stage, chat, notes::sending(&key.agent))
+                .and_then(|()| self.start_person_run(&key.project, key.stage, chat, &key.agent, q.text, q.model));
+            match started {
+                Ok(()) => return,
+                // This message must not hold the ones behind it.
+                Err(e) => self.notice(format!("Could not start the next message for {}: {e}", key.agent)),
             }
-            None => Ok(()),
         }
     }
 

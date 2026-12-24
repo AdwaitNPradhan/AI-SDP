@@ -11,7 +11,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
-use sdp_core::{Level, ModelChoice};
+use sdp_core::{Level, ModelChoice, RowKey};
 
 use crate::state::{Place, is_image, save_pasted_image};
 use crate::theme::Tokens;
@@ -46,8 +46,7 @@ struct Draft {
 
 /// The box holds an earlier message. Send puts the new text in a new chat; the old chat stays.
 struct Edit {
-    /// The place of that message in the thread.
-    at: usize,
+    at: RowKey,
     before: Draft,
 }
 
@@ -66,7 +65,8 @@ pub struct Composer {
     load: Option<String>,
     /// The chats whose brief is already in the box or in a draft.
     briefed: HashSet<Place>,
-    enabled: bool,
+    /// Why the box takes no text. None: it is open.
+    closed: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
@@ -94,7 +94,7 @@ impl Composer {
             drafts: HashMap::new(),
             load: None,
             briefed: HashSet::new(),
-            enabled: true,
+            closed: None,
             _subs: vec![sub],
         }
     }
@@ -127,8 +127,8 @@ impl Composer {
         }
     }
 
-    /// The person changes the message at a place in the thread. Their draft waits.
-    pub fn begin_edit(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
+    /// The person changes a message of the thread. Their draft waits.
+    pub fn begin_edit(&mut self, at: RowKey, text: String, cx: &mut Context<Self>) {
         self.cancel_edit(cx);
         let before = self.swap(Draft { text, ..Default::default() }, cx);
         self.edit = Some(Box::new(Edit { at, before }));
@@ -197,7 +197,7 @@ impl Composer {
         }
     }
 
-    pub fn set_target(&mut self, target: Option<Place>, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_target(&mut self, target: Option<Place>, closed: Option<&'static str>, cx: &mut Context<Self>) {
         if self.target != target {
             let next = target.as_ref().and_then(|t| self.drafts.remove(t)).unwrap_or_default();
             let left = self.swap(next, cx);
@@ -205,14 +205,14 @@ impl Composer {
                 self.drafts.insert(place, left);
             }
         }
-        (self.target, self.enabled) = (target, enabled);
+        (self.target, self.closed) = (target, closed);
         self.update_fixed(cx);
         cx.notify();
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle(window, cx);
-        let Some(place) = self.target.clone().filter(|_| self.enabled) else { return };
+        let Some(place) = self.target.clone().filter(|_| self.closed.is_none()) else { return };
         let mut text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
@@ -227,7 +227,7 @@ impl Composer {
         let (project, stage) = (place.project.as_str(), place.stage);
         let done = match &self.edit {
             None => self.engine.send_message(project, stage, msg).map(|()| None),
-            Some(edit) => self.engine.fork_chat(project, stage, place.chat.clone(), edit.at, Some(msg)).map(Some),
+            Some(edit) => self.engine.fork_chat(project, stage, place.chat.clone(), &edit.at, Some(msg)).map(Some),
         };
         match done {
             Ok(fork) => {
@@ -261,7 +261,7 @@ impl Composer {
 
     #[cfg(test)]
     pub fn enabled_for_test(&self) -> bool {
-        self.enabled && self.target.is_some()
+        self.closed.is_none() && self.target.is_some()
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -334,7 +334,7 @@ impl Render for Composer {
                     ),
             );
         }
-        let enabled = self.enabled && self.target.is_some();
+        let enabled = self.closed.is_none() && self.target.is_some();
         let model_button = Button::new("model").xsmall().ghost().label(self.model_label());
         let models = if self.fixed.is_some() || !enabled {
             model_button.disabled(true).into_any_element()
@@ -418,7 +418,7 @@ impl Render for Composer {
                     .justify_center()
                     .text_sm()
                     .text_color(t.mute)
-                    .child("This stage is locked.")
+                    .children(self.closed)
             })
             .child(bar);
         h_flex().flex_none().justify_center().px_6().pt_2().pb_4().child(field)

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub const MAIN_CHAT: &str = "main";
-const MAX_TITLE: usize = 60;
+pub const MAX_CHAT_TITLE: usize = 60;
 
 /// Whose memory a chat uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +18,7 @@ pub enum Memory {
     Separate,
 }
 
-/// A chat that a brief sums up.
+/// A chat, or its first part, that another chat comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSource {
     pub chat: String,
@@ -37,9 +37,13 @@ pub struct ChatMeta {
     /// The text that the first message starts from, until the person sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
-    /// The conversations that the agents of a fork continue, by agent, until their first run here.
+    /// The conversations that the agents of a fork continue, by agent. An agent with an entry in
+    /// `sessions` has its own copy by now; the entry here is the way back when the CLI lost that copy.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forks: BTreeMap<String, String>,
+    /// The part of the first chat that a fork knows. Its lines are not in the thread of the fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ChatSource>,
     /// The chats that the brief sums up, so that its run can start again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ChatSource>,
@@ -57,13 +61,15 @@ impl ChatMeta {
             created: DateTime::UNIX_EPOCH,
             brief: None,
             forks: BTreeMap::new(),
+            parent: None,
             from: vec![],
             sessions: BTreeMap::new(),
         }
     }
 
     pub fn new(title: &str, memory: Memory) -> ChatMeta {
-        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect();
+        let title: String =
+            title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_CHAT_TITLE).collect();
         ChatMeta {
             id: format!("c-{}", uuid::Uuid::now_v7()),
             title: if title.is_empty() { "Chat".into() } else { title },
