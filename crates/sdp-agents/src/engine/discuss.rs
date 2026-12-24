@@ -36,7 +36,7 @@ fn parse_reply<T: serde::de::DeserializeOwned>(text: &str, structured: Option<&V
 
 fn parse_review(text: &str, structured: Option<&Value>) -> Result<PlanReview, String> {
     let review: PlanReview = parse_reply(text, structured)?;
-    review.validate().map_err(|e| e.to_string())?;
+    review.validate_new().map_err(|e| e.to_string())?;
     Ok(review)
 }
 

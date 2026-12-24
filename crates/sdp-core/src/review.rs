@@ -117,6 +117,15 @@ pub enum ReviewError {
 }
 
 impl PlanReview {
+    /// The check for a new reply of the critic. A stored review from before the cap still loads,
+    /// because `validate` does not count the features.
+    pub fn validate_new(&self) -> Result<(), ReviewError> {
+        if self.features.len() > MAX_FEATURES {
+            return Err(ReviewError::TooManyFeatures);
+        }
+        self.validate()
+    }
+
     pub fn validate(&self) -> Result<(), ReviewError> {
         let mut seen = BTreeSet::new();
         for c in &self.criteria {
@@ -135,9 +144,6 @@ impl PlanReview {
         }
         if self.features.is_empty() {
             return Err(ReviewError::NoFeatures);
-        }
-        if self.features.len() > MAX_FEATURES {
-            return Err(ReviewError::TooManyFeatures);
         }
         let mut ids = BTreeSet::new();
         for q in &self.questions {
@@ -437,10 +443,11 @@ mod tests {
             r.features = (0..n).map(|i| FeatureBrief { name: format!("Feature {i}"), summary: "s".into() }).collect();
             r
         };
-        assert_eq!(with(60).validate(), Ok(()));
-        let refused = with(61).validate().unwrap_err();
+        assert_eq!(with(60).validate_new(), Ok(()));
+        let refused = with(61).validate_new().unwrap_err();
         assert_eq!(refused.to_string(), "more than 60 features; group small items");
         assert_eq!(plan_review_schema()["properties"]["features"]["maxItems"], 60);
+        assert_eq!(with(61).validate(), Ok(()), "a stored review from before the cap still loads");
     }
 
     #[test]
