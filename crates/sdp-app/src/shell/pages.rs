@@ -317,14 +317,14 @@ mod tests {
         let (te, ws, chat, cx) = office(cx);
         let office = page_of(&ws, cx);
         let state = |cx: &mut VisualTestContext| {
-            office.read_with(cx, |o, _| (o.project().map(str::to_string), o.mode(), o.camera()))
+            office.read_with(cx, |o, _| (o.project().map(str::to_string), o.mode(), o.camera(), o.you()))
         };
         assert_eq!(state(cx).0.as_deref(), Some("acme-crm"), "the first time, the last open project");
         select_beta(&ws, cx);
         assert_eq!(at(&ws, cx).1.unwrap().0, "acme-crm", "the office has a project of its own");
         // The keys of the office work at once.
         let fit = state(cx).2;
-        cx.simulate_keystrokes("=");
+        cx.simulate_keystrokes("= right up");
         let person = office.read_with(cx, |o, _| {
             let working = o.scene().people.iter().find(|p| p.live.is_some()).unwrap();
             o.person_point(&working.id).unwrap()

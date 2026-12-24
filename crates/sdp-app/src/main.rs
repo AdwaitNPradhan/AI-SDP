@@ -558,19 +558,21 @@ mod tests {
             })
         };
         assert_eq!(office(cx), (Some("acme-crm".to_string()), None));
-        // The project, the camera and the list of the office come over each restart.
+        // The project, the camera, the list and "You" of the office come over each restart.
         let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
         page.update(cx, |_, cx| cx.emit(views::office::OfficeEvent::SelectProject("north".into())));
         cx.run_until_parked();
         let fit = page.read_with(cx, |o, _| o.camera());
-        cx.simulate_keystrokes("= = l");
+        let door = page.read_with(cx, |o, _| o.you());
+        cx.simulate_keystrokes("= = right l");
         let look = |cx: &mut gpui_kit::VisualTestContext| {
             let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
-            page.read_with(cx, |o, _| (o.mode(), o.camera()))
+            page.read_with(cx, |o, _| (o.mode(), o.camera(), o.you()))
         };
         let before = look(cx);
         assert_eq!(before.0, views::office::Mode::List);
         assert_ne!(before.1, fit);
+        assert_ne!(before.2, door);
         let north = (Some("north".to_string()), None);
         // A change in the app needs no notice.
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("agents-2")))).unwrap();

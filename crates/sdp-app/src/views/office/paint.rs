@@ -1,9 +1,9 @@
 //! Draws the map: the pictures of the rooms and the people, and the text on top of them.
 
 use gpui_kit::*;
-use sdp_core::StageStatus;
 use sdp_core::office::map::{self, Rect};
 use sdp_core::office::{Person, PersonState, RoomView};
+use sdp_core::{StageKind, StageStatus};
 
 use super::art::{self, ArtSet};
 use super::camera::Camera;
@@ -29,6 +29,8 @@ pub struct Frame {
     pub time: f32,
     pub rooms: Vec<RoomView>,
     pub people: Vec<Walker>,
+    /// The place and the frame of "You". None: there is no project.
+    pub you: Option<((f32, f32), usize)>,
     /// The id of the person with the ring: under the pointer, or with the keyboard focus.
     pub marked: Option<String>,
 }
@@ -41,6 +43,13 @@ pub fn paint(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
             if p.shows(map::room(room.stage)) || p.shows(map::plate(room.stage)) {
                 p.room(room);
             }
+        }
+        // Between the rooms.
+        if let Some((at, _)) = frame.you
+            && !StageKind::ALL.iter().any(|s| map::room(*s).contains(at))
+        {
+            p.you();
+            p.you_tag();
         }
         p.shapes
     })
@@ -59,6 +68,16 @@ fn short(text: &str, max: usize) -> String {
 /// runs have no place in it. `held` of them wait for the usage limit. At a small zoom only a count that the map does not draw stays.
 fn tag_text(drawn: u32, more: u32, held: u32, zoom: f32) -> Option<String> {
     (drawn > 0 && (more > 0 || zoom >= TEXT_ZOOM)).then(|| queue_text(drawn + more, held))
+}
+
+/// The place of a whole sheet of frames, when 1 of its frames is in `cell`.
+fn sheet(cell: Rect, column: usize, row: usize, rows: usize) -> Rect {
+    Rect {
+        x: cell.x - column as f32 * cell.w,
+        y: cell.y - row as f32 * cell.h,
+        w: art::COLUMNS as f32 * cell.w,
+        h: rows as f32 * cell.h,
+    }
 }
 
 struct Painter<'a> {
@@ -141,13 +160,25 @@ impl Painter<'_> {
         // From the back to the front, so a person in front covers a person behind.
         let mut people: Vec<&Walker> = frame.people.iter().filter(|w| w.person.stage == room.stage).collect();
         people.sort_by(|a, b| a.at.1.total_cmp(&b.at.1).then(a.at.0.total_cmp(&b.at.0)));
-        for w in &people {
+        let you = frame.you.map(|(at, _)| at).filter(|at| map::room(room.stage).contains(*at));
+        let behind = people.partition_point(|w| you.is_none_or(|you| w.at.1 <= you.1));
+        for w in &people[..behind] {
+            self.person(w, block, index);
+        }
+        if you.is_some() {
+            self.you();
+        }
+        for w in &people[behind..] {
             self.person(w, block, index);
         }
         let asleep = people.iter().all(|w| w.person.state == PersonState::Idle);
         if room.status == StageStatus::NotStarted && asleep {
             // The lights are off in a room that waits for the stages before it.
             self.quad(block, px(0.0), t.bg.opacity(0.5), 0.0, t.bg);
+        }
+        if you.is_some() {
+            // Below the ring and the texts of the people.
+            self.you_tag();
         }
         if let Some(w) = people.iter().find(|w| Some(&w.person.id) == frame.marked.as_ref()) {
             self.ring(w);
@@ -169,21 +200,28 @@ impl Painter<'_> {
 
     fn person(&mut self, w: &Walker, room: Bounds<Pixels>, index: usize) {
         let frame = self.frame;
-        let cell = w.body();
-        let (x, y) = (cell.x, cell.y);
-        let (column, row) = (art::column(w, frame.time), art::row(w.person.hue));
-        let sheet = Rect {
-            x: x - column as f32 * map::PERSON_W,
-            y: y - row as f32 * map::PERSON_H,
-            w: art::COLUMNS as f32 * map::PERSON_W,
-            h: art::ROWS as f32 * map::PERSON_H,
-        };
+        let sheet = sheet(w.body(), art::column(w, frame.time), art::row(w.person.hue), art::ROWS);
         // A person at the door is outside the room in part. That part is not visible.
-        let part = self.area(cell).intersect(&room);
+        let part = self.area(w.body()).intersect(&room);
         self.picture(&frame.art.people, art::look(&w.person.name), self.area(sheet), part);
         if let (None, Some(cover)) = (w.heading(), w.spot.cover) {
             self.picture(&frame.art.rooms, index, room, self.area(cover));
         }
+    }
+
+    fn you(&mut self) {
+        let frame = self.frame;
+        let Some((at, column)) = frame.you else { return };
+        let body = map::body(at);
+        self.picture(&frame.art.people, art::YOU, self.area(sheet(body, column, 0, 1)), self.area(body));
+    }
+
+    /// The name of "You". It shows at each zoom, so the user finds the character.
+    fn you_tag(&mut self) {
+        let t = self.frame.tokens;
+        let Some(((x, y), _)) = self.frame.you else { return };
+        let name = self.line("You", t.bg, false);
+        self.label(&name, self.at(x, y + 2.0), t.ink, t.ink);
     }
 
     /// The ring of the marked person. The accent line has a line in the card colour on each side,

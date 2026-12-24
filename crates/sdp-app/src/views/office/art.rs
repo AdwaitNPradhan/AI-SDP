@@ -31,10 +31,19 @@ const NIGHT: [&[u8]; 6] = [
     art!("build-night"),
     art!("ship-night"),
 ];
-const PEOPLE: [&[u8]; LOOKS] =
-    [art!("people-0"), art!("people-1"), art!("people-2"), art!("people-3"), art!("people-4"), art!("people-5")];
+const PEOPLE: [&[u8]; LOOKS + 1] = [
+    art!("people-0"),
+    art!("people-1"),
+    art!("people-2"),
+    art!("people-3"),
+    art!("people-4"),
+    art!("people-5"),
+    art!("you"),
+];
 
 const LOOKS: usize = 6;
+/// The sheet of "You". It has 1 row.
+pub const YOU: usize = LOOKS;
 /// A sheet of people has 1 column for each frame and 1 row for each hue.
 pub const COLUMNS: usize = 18;
 pub const ROWS: usize = 10;
@@ -98,19 +107,29 @@ pub fn row(hue: Hue) -> usize {
     }
 }
 
+fn turn(time: f32, per_second: f32, frames: &[usize]) -> usize {
+    frames[(time * per_second) as usize % frames.len()]
+}
+
+/// The column of the frame for a walk in a direction.
+pub fn walk_column((dx, dy): (f32, f32), time: f32) -> usize {
+    let frames = match (dx.abs() >= dy.abs(), dx > 0.0, dy > 0.0) {
+        (true, true, _) => [13, 12, 14, 12],
+        (true, false, _) => [16, 15, 17, 15],
+        (false, _, true) => [1, 0, 2, 0],
+        (false, _, false) => [8, 7, 9, 7],
+    };
+    turn(time, 8.0, &frames)
+}
+
 /// The column of the frame for a person at this time in seconds.
 pub fn column(w: &Walker, time: f32) -> usize {
     // Each person has its own phase, so 2 people do not type in step.
     let time = time + look(&w.person.id) as f32 * 0.37;
-    let turn = |per_second: f32, frames: &[usize]| frames[(time * per_second) as usize % frames.len()];
-    if let Some((dx, dy)) = w.heading() {
-        return match (dx.abs() >= dy.abs(), dx > 0.0, dy > 0.0) {
-            (true, true, _) => turn(8.0, &[13, 12, 14, 12]),
-            (true, false, _) => turn(8.0, &[16, 15, 17, 15]),
-            (false, _, true) => turn(8.0, &[1, 0, 2, 0]),
-            (false, _, false) => turn(8.0, &[8, 7, 9, 7]),
-        };
+    if let Some(heading) = w.heading() {
+        return walk_column(heading, time);
     }
+    let turn = |per_second: f32, frames: &[usize]| turn(time, per_second, frames);
     let works = w.person.state == PersonState::Working;
     match (w.spot.pose, works) {
         (Pose::SitBack, true) => turn(5.0, &[10, 11]),
@@ -132,7 +151,7 @@ mod tests {
     use sdp_core::office::map::Pose;
     use sdp_core::office::{PersonState, map, scene};
 
-    use super::{Art, COLUMNS, ROWS, Walker, column};
+    use super::{Art, COLUMNS, ROWS, Walker, YOU, column};
     use crate::views::office::demo;
 
     #[gpui_kit::test]
@@ -144,9 +163,10 @@ mod tests {
                 for room in set.rooms.iter() {
                     assert_eq!((room.size(0).width.0, room.size(0).height.0), (322 * 4, 160 * 4));
                 }
-                for sheet in set.people.iter() {
+                for (i, sheet) in set.people.iter().enumerate() {
                     let size = (sheet.size(0).width.0, sheet.size(0).height.0);
-                    assert_eq!(size, (COLUMNS as i32 * 20 * 3, ROWS as i32 * 32 * 3));
+                    let rows = if i == YOU { 1 } else { ROWS };
+                    assert_eq!(size, (COLUMNS as i32 * 20 * 3, rows as i32 * 32 * 3));
                 }
             }
         });

@@ -521,6 +521,8 @@ LOOKS = [  # Skin, hair, style.
     ((190, 132, 94), (60, 42, 44), "beard"),
     ((240, 194, 156), (178, 182, 196), "sweep"),
 ]
+# The character of the user: the only one with a cap, and with a shirt in the ink colour.
+YOU, YOU_SHIRT, CAP = ((240, 194, 156), (92, 62, 48), "cap"), (62, 56, 82), (238, 98, 74)
 
 
 def person(look, shirt, view, step=0, sit=False, arms=0, paper=False):
@@ -596,7 +598,7 @@ def person(look, shirt, view, step=0, sit=False, arms=0, paper=False):
         p.blob(3, y + 2, [(3, 8), (2, 10), (1, 12), (1, 12)], top)
         p.box(6, y + 3, 5, 1, shine)
         fringe = {"short": [(4, 5, 4), (9, 2, 7)], "bob": [(4, 9, 2), (14, 9, 2), (6, 1, 8)], "puff": [(4, 3, 2), (14, 3, 2)],
-                  "bun": [(4, 4, 2), (14, 4, 2), (6, 1, 3)], "beard": [(4, 2, 2), (14, 2, 2)], "sweep": [(4, 7, 2), (6, 2, 7), (14, 3, 2)]}[style]
+                  "bun": [(4, 4, 2), (14, 4, 2), (6, 1, 3)], "beard": [(4, 2, 2), (14, 2, 2)], "cap": [(4, 4, 2), (14, 4, 2)], "sweep": [(4, 7, 2), (6, 2, 7), (14, 3, 2)]}[style]
         for x, h, w in fringe:
             p.box(x, y + 6, w, h, top)
         for x in (7, 12):
@@ -608,6 +610,11 @@ def person(look, shirt, view, step=0, sit=False, arms=0, paper=False):
             p.box(8, y + 12, 4, 1, skin)
         else:
             p.box(9, y + 12, 2, 1, lit(skin, -0.4))
+    if style == "cap":
+        p.blob(3, y + 2, [(3, 8), (2, 10), (1, 12), (1, 12)] + [(1, 12)] * (view == "back"), CAP)
+        p.box(6, y + 3, 5, 1, lit(CAP, 0.4))
+        brim = {"front": (4, 6, 12), "back": (4, 7, 12), "side": (9, 6, 9)}[view]
+        p.box(brim[0], y + brim[1], brim[2], 1, lit(CAP, -0.35))
     if style == "bun":
         p.box(7, y - 1, 6, 4, INK)
         p.box(8, y, 4, 3, top)
@@ -629,10 +636,10 @@ FRAMES = [
 ]
 
 
-def people(look):
-    """1 row for each hue. The frames of the view to the left are the mirrored side frames at the end."""
-    sheet = Image.new("RGBA", (FW * (len(FRAMES) + 3), FH * len(HUES)))
-    for j, shirt in enumerate(HUES):
+def people(look, shirts=HUES):
+    """1 row for each shirt. The frames of the view to the left are the mirrored side frames at the end."""
+    sheet = Image.new("RGBA", (FW * (len(FRAMES) + 3), FH * len(shirts)))
+    for j, shirt in enumerate(shirts):
         for i, f in enumerate(FRAMES):
             sheet.paste(person(look, shirt, **f), (i * FW, j * FH))
         for k in range(3):
@@ -653,3 +660,4 @@ if __name__ == "__main__":
         save(room(name, True, n), f"{name}-night.png", 4)
     for n, look in enumerate(LOOKS):
         save(people(look), f"people-{n}.png", 3)
+    save(people(YOU, [YOU_SHIRT]), "you.png", 3)
