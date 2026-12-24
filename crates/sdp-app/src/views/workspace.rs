@@ -272,7 +272,7 @@ impl Workspace {
                 let brief = meta.and_then(|c| c.brief.clone());
                 let bar = self.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
-                let researched = view.artifacts.iter().filter(|a| a.starts_with("research/")).count();
+                let researched = view.researched;
                 let items = with_thread.then(|| view.thread.clone());
                 let open = view.review.iter().flat_map(|r| &r.questions).filter(|q| !view.answered.contains(&q.id));
                 let (questions, web) = (open.cloned().collect(), view.web_answers.clone());
@@ -281,7 +281,7 @@ impl Workspace {
                     if let Some(items) = items {
                         th.set_items(items, cx);
                     }
-                    th.set_context(bar, (researched.min(features), features), cx);
+                    th.set_context(bar, (researched, features), cx);
                     th.set_questions(questions, web, enabled, cx);
                     if stage == StageKind::FeatureLock {
                         let list = view.estimate.clone().unwrap_or_default();
@@ -550,6 +550,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The runs of this stage that wait for the usage limit do not start.
+    pub fn cancel_held(&mut self, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = &self.selected else { return };
+        if let Err(e) = self.engine.cancel_held(slug, *stage) {
+            self.notice = Some(format!("Could not cancel the waiting runs: {e}"));
+        }
+        cx.notify();
+    }
+
     /// The same text goes to the same agent in the same chat.
     fn resend(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some((slug, stage)) = &self.selected else { return };
@@ -664,7 +673,8 @@ impl Workspace {
                 EngineUpdate::Thread { project, stage, chat, entry } => {
                     steps |= open.as_ref() == Some(&project) && !matches!(entry, ThreadEntry::Person { .. });
                     let here = self.is_selected(&project, stage);
-                    refresh |= here && matches!(entry, ThreadEntry::RunEnded { .. });
+                    // A note or a start can change how many runs wait for the usage limit.
+                    refresh |= here && !matches!(entry, ThreadEntry::Person { .. });
                     if here && chat == self.chat {
                         self.thread.update(cx, |th, cx| th.on_entry(entry, cx));
                     } else if let ThreadEntry::RunEnded { run_id, status, text, .. } = entry {
@@ -1930,6 +1940,40 @@ mod tests {
             assert_eq!(on, [MessageAction::Copy, MessageAction::Edit]);
         });
         te.engine.cancel_all();
+    }
+
+    #[gpui_kit::test]
+    fn runs_that_wait_for_the_limit_can_be_cancelled(cx: &mut TestAppContext) {
+        let (mut te, ws, cx) = with_engine(crate::test_util::limit_engine(), cx);
+        open(&ws, cx, None);
+        // Gives the window what the engine says, until the view shows this many waiting runs.
+        let mut until = |cx: &mut gpui_kit::VisualTestContext, held: usize| {
+            for _ in 0..200 {
+                while let Ok(update) = te.rx.try_recv() {
+                    ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+                }
+                if ws.read_with(cx, |ws, _| ws.view.as_ref().is_some_and(|v| v.held == held)) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("the view never showed {held} waiting runs");
+        };
+        let say = |text: &str| {
+            let msg = PersonMessage { text: text.into(), ..Default::default() };
+            te.engine.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        };
+        say("@product-manager one");
+        for _ in 0..200 {
+            if te.engine.limit().is_some() && te.engine.live_run_ids().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        say("@product-manager two");
+        until(cx, 1);
+        ws.update(cx, |ws, cx| ws.cancel_held(cx));
+        until(cx, 0);
     }
 
     #[gpui_kit::test]

@@ -70,6 +70,8 @@ pub fn parse_command(text: &str) -> Option<Result<Command, String>> {
         "/lock" => Command::Lock,
         "/pass" => Command::Pass,
         "/help" => Command::Help,
+        // "/api/v1 must stay" is a sentence, not a command.
+        _ if !rest.is_empty() => return None,
         _ => {
             let names = COMMANDS.map(|(name, _)| name).join(" ");
             return Some(Err(format!("There is no command {name}. Commands: {names}")));
@@ -106,12 +108,13 @@ pub enum Trigger {
     Commands,
 }
 
-/// The list that the word before the cursor opens, and the place of that word.
+/// The list that the word before the cursor opens, and the place of that word. Only the first word
+/// of a message chooses an agent or a command.
 pub fn trigger(text: &str, cursor: usize) -> Option<(Trigger, Range<usize>)> {
     let before = text.get(..cursor)?;
     let start = before.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
     match before[start..].chars().next()? {
-        '@' => Some((Trigger::Agents, start..cursor)),
+        '@' if before[..start].trim().is_empty() => Some((Trigger::Agents, start..cursor)),
         '/' if start == 0 => Some((Trigger::Commands, 0..cursor)),
         _ => None,
     }
@@ -263,6 +266,7 @@ mod tests {
         assert_eq!(parse_command("/research failed"), Some(Ok(Command::Research(None))));
         assert_eq!(parse_command("/research  Log in "), Some(Ok(Command::Research(Some("Log in".into())))));
         assert!(matches!(parse_command("/nope"), Some(Err(help)) if help.contains("/score")));
+        assert_eq!(parse_command("/api/v1 must stay"), None, "an unknown name with more text is a message");
         assert_eq!(parse_command("hello"), None);
         for (name, _) in COMMANDS {
             let text = if name == "/model" { "/model deep" } else { name };
@@ -274,13 +278,13 @@ mod tests {
     fn the_word_at_the_cursor_opens_a_list() {
         use Trigger::*;
         assert_eq!(trigger("@", 1), Some((Agents, 0..1)));
-        assert_eq!(trigger("ask @pro now", 8), Some((Agents, 4..8)));
-        assert_eq!(trigger("mail me@home", 12), None, "not at the start of a word");
+        assert_eq!(trigger("@pro now", 4), Some((Agents, 0..4)));
+        assert_eq!(trigger("ask @pro now", 8), None, "a name inside the text does not choose the agent");
         assert_eq!(trigger("@pro ", 5), None);
         assert_eq!(trigger("/", 1), Some((Commands, 0..1)));
         assert_eq!(trigger("/mod", 4), Some((Commands, 0..4)));
         assert_eq!(trigger("/model f", 8), None);
         assert_eq!(trigger("a /mod", 6), None, "only the first character");
-        assert_eq!(trigger("é @ü", 6), Some((Agents, 3..6)));
+        assert_eq!(trigger(" @ü", 4), Some((Agents, 1..4)), "the message is sent without the space");
     }
 }

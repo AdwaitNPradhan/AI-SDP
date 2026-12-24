@@ -239,7 +239,7 @@ pub fn readout(level: Option<Level>, model: Option<&str>, usage: Option<&RunUsag
 pub fn usage_note(limit: Option<&LimitStatus>, today_cost: f64) -> Option<(String, bool)> {
     match limit {
         Some(l) if l.status == LimitState::Rejected => {
-            let reset = l.resets_at.map(|at| format!(", resets {}", at.with_timezone(&chrono::Local).format("%H:%M")));
+            let reset = l.resets_at.map(|at| format!(", resets {}", sdp_core::reset_text(at, &chrono::Local::now())));
             Some((format!("Limit reached{}", reset.unwrap_or_default()), true))
         }
         Some(LimitStatus { status, used_pct: Some(pct), .. }) => {
@@ -449,7 +449,6 @@ mod tests {
 
     #[test]
     fn usage_note_prefers_the_limit() {
-        use chrono::TimeZone as _;
         use sdp_core::{LimitState, LimitStatus};
         let limit = |status, used_pct| LimitStatus { status, resets_at: None, used_pct };
         assert_eq!(usage_note(Some(&limit(LimitState::Ok, Some(38))), 4.2), Some(("5h 38%".to_string(), false)));
@@ -457,10 +456,10 @@ mod tests {
         // No share from the CLI: the cost of today, and nothing at all when that is 0.
         assert_eq!(usage_note(Some(&limit(LimitState::Ok, None)), 1.5), Some(("Today $1.50".to_string(), false)));
         assert_eq!(usage_note(None, 0.0), None);
-        let reset = chrono::Utc.with_ymd_and_hms(2026, 12, 24, 14, 5, 0).unwrap();
+        let reset = chrono::Utc::now();
         let rejected = LimitStatus { status: LimitState::Rejected, resets_at: Some(reset), used_pct: Some(100) };
         let time = reset.with_timezone(&chrono::Local).format("%H:%M");
-        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets {time}"), true)));
+        assert_eq!(usage_note(Some(&rejected), 0.0), Some((format!("Limit reached, resets at {time}"), true)));
         let no_time = limit(LimitState::Rejected, None);
         assert_eq!(usage_note(Some(&no_time), 0.0), Some(("Limit reached".to_string(), true)));
     }

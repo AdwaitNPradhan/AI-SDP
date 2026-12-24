@@ -336,7 +336,7 @@ impl QuestionCards {
                 h.child(div().px_2().rounded_md().bg(bg).text_color(fg).text_xs().whitespace_nowrap().child(label))
             })
             .when(q.gain > 0, |h| {
-                h.child(div().font_family(MONO).text_xs().text_color(t.accent).child(format!("+{}", q.gain)))
+                h.child(div().font_family(MONO).text_xs().text_color(t.accent).child(format!("about +{}", q.gain)))
             });
 
         let skip = |label: &'static str| {

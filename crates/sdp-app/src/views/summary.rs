@@ -16,7 +16,7 @@ const MAX_CHIPS: usize = 3;
 
 fn step_text(step: &Step) -> String {
     match step.gain {
-        Some(gain) => format!("{} · +{gain}", step.label),
+        Some(gain) => format!("{} · about +{gain}", step.label),
         None => step.label.clone(),
     }
 }
@@ -44,7 +44,8 @@ fn dot_name(state: RunDot) -> &'static str {
 
 /// The first steps of the shown stage. A step with no action is plain text, not a chip.
 pub fn render_chips(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> Option<Div> {
-    if ws.steps.is_empty() {
+    let held = ws.view.as_ref().map_or(0, |v| v.held);
+    if ws.steps.is_empty() && held == 0 {
         return None;
     }
     let mut row = h_flex().w_full().max_w(px(760.)).gap_2().flex_wrap().items_center();
@@ -59,6 +60,10 @@ pub fn render_chips(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> O
                     .on_click(cx.listener(move |this, _, _, cx| this.run_step(action.clone(), cx))),
             )
         };
+    }
+    if held > 0 {
+        let text = if held == 1 { "Cancel the waiting run".to_string() } else { format!("Cancel {held} waiting runs") };
+        row = row.child(chip("cancel-held", &text, t).on_click(cx.listener(|this, _, _, cx| this.cancel_held(cx))));
     }
     Some(h_flex().flex_none().justify_center().px_6().pt_2().child(row))
 }
@@ -213,7 +218,7 @@ mod tests {
         assert_eq!(stage_text(&low, 80), "Active · 72 of 80");
         assert_eq!(stage_text(&line(StageStatus::NotStarted, None, Some("score 80")), 80), "Not started");
         let step = |gain| Step { label: "Answer 2 questions".into(), gain, action: StepAction::AnswerQuestions };
-        assert_eq!(step_text(&step(Some(9))), "Answer 2 questions · +9");
+        assert_eq!(step_text(&step(Some(9))), "Answer 2 questions · about +9");
         assert_eq!(step_text(&step(None)), "Answer 2 questions");
     }
 }
