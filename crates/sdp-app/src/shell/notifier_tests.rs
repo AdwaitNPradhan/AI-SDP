@@ -270,6 +270,28 @@ fn a_muted_project_is_quiet(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_menu_of_a_project_row_mutes_it(cx: &mut TestAppContext) {
+    let (_te, ws, _fake, cx) = start(cx);
+    let button = cx.debug_bounds("project-menu-beta-shop").expect("the menu button");
+    cx.simulate_click(button.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, _| ws.page.clone()), Page::Home, "the row below does not open");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(prefs(cx).muted_projects.contains("beta-shop")));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.page.clone()), Page::Home);
+}
+
+#[gpui_kit::test]
+fn muted_in_the_top_bar_names_the_time(cx: &mut TestAppContext) {
+    let (_te, ws, _fake, cx) = start(cx);
+    let t = cx.update(|_, cx| crate::theme::Tokens::get(cx));
+    assert!(cx.update(|_, cx| super::render_muted(&ws, t, cx).is_none()));
+    ws.update(cx, |ws, cx| ws.set_mute(MuteChoice::Hour.mute(), cx));
+    assert!(cx.update(|_, cx| super::render_muted(&ws, t, cx).is_some()));
+}
+
+#[gpui_kit::test]
 fn the_toast_queue_holds_three(cx: &mut TestAppContext) {
     let (_te, ws, _fake, cx) = start(cx);
     for stage in &StageKind::ALL[..5] {

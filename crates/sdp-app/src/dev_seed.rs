@@ -200,7 +200,7 @@ pub fn show_stage(
 }
 
 /// `SDP_SEED_PAGE=home|office|agents|settings` opens that page, `=prototype` that stage, and
-/// `=settings-look|studio|models|limits` that section.
+/// `=settings-look|studio|models|limits|notifications` that section.
 pub fn show_page(
     ws: &mut crate::views::workspace::Workspace,
     cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
