@@ -530,7 +530,7 @@ A row that fails has its fix on the same row (§9.30). "Check again" runs all ch
 
 ```
 <data dir>/AI-SDP/settings.toml         this Mac. New keys, all with defaults:
-                                        theme, home_view, new_project_score_bar, claude_program, level_models,
+                                        theme, home_view, office_motion, new_project_score_bar, claude_program, level_models,
                                         busy_fallback, run_minutes, run_usd, day_warn_usd, day_pause_usd,
                                         question_research_max, lower_level_near_limit,
                                         [notifications] (in_app_off, system_off, muted_projects, dock_badge, mute),

@@ -218,7 +218,7 @@ Static things (plants, a rug, a board on a wall) are part of the layout. They ne
 - `office/hues.rs`: the 10 hues for light and dark.
 - `office/card.rs`: the hover card, placed next to the character and kept inside the window.
 - `office/list.rs`: the list view (§9.6).
-- **Reduced motion** (`cx.reduce_motion()` from macOS, or the app setting "Office motion: Full or Reduced"): no walks (the character shows in the new place) and a still dot for Working. The view then asks for no frames at all.
+- **Reduced motion** (`cx.reduce_motion()` from macOS, or the setting `office_motion`: system, reduced or full): no walks (the character shows in the new place) and a still dot for Working. The view then asks for no frames at all.
 - The office page is its own view entity, so a frame of the map does not render the chat. The builder measures a full office (60 people, 20 walking) inside the app window before the paint code is final.
 - Text sizes follow the zoom in a few fixed steps, because each new size makes new glyph images.
 - The map is not painted when the page is not on screen, so it costs nothing then.

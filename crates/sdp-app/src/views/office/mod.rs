@@ -22,6 +22,8 @@ use sdp_core::office::{Capacity, Counts, Dot, OfficeInput, Open, Person, PersonS
 use sdp_core::{RunDot, StageKind};
 
 use crate::shell::actions::CloseSheet;
+use crate::shell::prefs::OfficeMotion;
+use crate::shell::store::SettingsStore;
 use crate::theme::Tokens;
 use crate::views::parts::run_dot;
 use art::Art;
@@ -199,7 +201,7 @@ impl OfficePage {
         }
         // The people of a new project, and of the first picture, are in their places. Later people come in
         // through the door.
-        let still = new_project || fresh || self.clock.is_none() || cx.reduce_motion();
+        let still = new_project || fresh || self.clock.is_none() || reduced(cx);
         self.walkers.update(&self.scene.people, still);
         self.project = Some(project.to_string());
         if new_project {
@@ -831,7 +833,7 @@ impl OfficePage {
 
     /// Moves the people and asks for the next frame when 1 is necessary. Returns the animation time in seconds.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        if cx.reduce_motion() {
+        if reduced(cx) {
             self.walkers.settle();
             return 0.0;
         }
@@ -856,6 +858,16 @@ impl OfficePage {
             }));
         }
         now.duration_since(start).as_secs_f32()
+    }
+}
+
+/// True for no walks and no typing: the setting of the app, or else of the computer.
+fn reduced(cx: &App) -> bool {
+    let choice = cx.try_global::<SettingsStore>().map(|store| store.settings.prefs.office_motion);
+    match choice.unwrap_or_default() {
+        OfficeMotion::System => cx.reduce_motion(),
+        OfficeMotion::Reduced => true,
+        OfficeMotion::Full => false,
     }
 }
 
@@ -918,7 +930,10 @@ mod tests {
     use sdp_core::StageKind;
     use sdp_core::office::{AgentFace, Counts, Dot, OfficeInput, OfficeRun, Open, PersonState, Place, map};
 
-    use super::{CloseSheet, CountKind, Mode, OfficeEvent, OfficePage, Walkers, bind_keys, camera, count_texts, demo};
+    use super::{
+        CloseSheet, CountKind, Mode, OfficeEvent, OfficeMotion, OfficePage, SettingsStore, Walkers, bind_keys, camera,
+        count_texts, demo,
+    };
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
 
@@ -1347,6 +1362,30 @@ mod tests {
             assert!(!p.walkers.moving() && p.scene().counts.working > 0);
             assert!(p.calm.is_none() && p.clock.is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_setting_of_the_app_wins_over_the_motion_of_the_system(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        cx.update(|cx| cx.set_global(SettingsStore::open(file).0));
+        let (page, _events, cx) = open(cx, demo::small(false, &[]));
+        for (choice, system, walks) in [
+            (OfficeMotion::System, false, true),
+            (OfficeMotion::System, true, false),
+            (OfficeMotion::Reduced, false, false),
+            (OfficeMotion::Full, true, true),
+        ] {
+            cx.update(|_, cx| {
+                cx.set_reduce_motion(system);
+                SettingsStore::change(cx, |s| s.prefs.office_motion = choice).unwrap();
+            });
+            page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
+            page.update(cx, |p, _| p.walkers.settle());
+            cx.run_until_parked();
+            page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
+            page.read_with(cx, |p, _| assert_eq!(p.walkers.moving(), walks, "{choice:?}, system {system}"));
+        }
     }
 
     #[gpui_kit::test]
