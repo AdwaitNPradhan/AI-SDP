@@ -563,6 +563,8 @@ impl Engine {
     /// the thread then offers to start it again. Call it off the async runtime.
     pub fn cancel_all(&self) {
         {
+            // Every start holds `io`, so no run is between its check of `closing` and the live list.
+            let _io = lock(&self.io);
             let mut inner = lock(&self.inner);
             inner.closing = true;
             inner.live.values().for_each(|r| r.canceller.cancel());
@@ -901,7 +903,7 @@ impl Engine {
             chat: None,
             asked: info.person.as_ref().map(|(text, _)| text.clone()),
         };
-        self.append(&info.project, info.stage, started)?;
+        self.studio.append_thread(&info.project, info.stage, &started)?;
         let data = json!({ "agent": info.agent, "purpose": info.purpose });
         self.event(&info.project, info.stage, Some(&info.run_id), EventKind::RunStarted, data);
 
@@ -911,6 +913,8 @@ impl Engine {
         };
         let live = LiveRun { info: info.clone(), spawned: false, canceller: handle.canceller() };
         lock(&self.inner).live.insert(info.run_id.clone(), live);
+        // After the live list: who reads the thread on this update must not see an interrupted run.
+        self.tell(&info.project, info.stage, started);
         let engine = self.clone();
         self.cfg.rt.spawn(async move { engine.pump(info, handle).await });
         Ok(())
@@ -1142,8 +1146,12 @@ impl Engine {
 
     fn append(&self, project: &str, stage: StageKind, entry: ThreadEntry) -> Result<(), EngineError> {
         self.studio.append_thread(project, stage, &entry)?;
-        let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, entry });
+        self.tell(project, stage, entry);
         Ok(())
+    }
+
+    fn tell(&self, project: &str, stage: StageKind, entry: ThreadEntry) {
+        let _ = self.updates.send(EngineUpdate::Thread { project: project.to_string(), stage, entry });
     }
 
     fn set_stage(&self, project: &str, stage: StageKind, state: &StageState) -> Result<(), EngineError> {

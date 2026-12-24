@@ -1,206 +1,19 @@
 //! Engine flow in the Discuss stage, against the fake CLI: no tokens spent.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod common;
+
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
 use sdp_core::{
     Level, LimitState, ModelChoice, ProjectConfig, RunDot, RunPurpose, RunStatus, StageKind, StageStatus, StepAction,
-    ThreadEntry, Track,
+    ThreadEntry,
 };
 use sdp_core::{Refusal, ThreadItem, research_file};
-use tokio::sync::mpsc::UnboundedReceiver;
 
-const SLUG: &str = "acme-crm";
-const LEAD: &str = "specialized-master-plan-architect";
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude").join(name)
-}
-
-fn git(root: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-struct Harness {
-    dir: tempfile::TempDir,
-    engine: Arc<Engine>,
-    rx: UnboundedReceiver<EngineUpdate>,
-}
-
-impl Harness {
-    /// `seq`: fixtures the fake CLI hands out one per run, in order. `env`: extra lines for the wrapper.
-    fn new(seq: &[&str], env: &[&str]) -> Harness {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("studio");
-        std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["config", "user.name", "Test Person"]);
-        git(&root, &["config", "user.email", "test@example.invalid"]);
-        git(&root, &["config", "commit.gpgsign", "false"]);
-
-        let agents = dir.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        for id in [LEAD, "product-trend-researcher", "research-synthesist", "product-manager"] {
-            std::fs::write(
-                agents.join(format!("{id}.md")),
-                format!("---\nname: {id}\ndescription: Test.\n---\nYou are {id}.\n"),
-            )
-            .unwrap();
-        }
-
-        let seq_dir = dir.path().join("seq");
-        std::fs::create_dir_all(&seq_dir).unwrap();
-        for (i, f) in seq.iter().enumerate() {
-            std::fs::copy(fixture(f), seq_dir.join(format!("{i:02}-{f}"))).unwrap();
-        }
-        // A per-test wrapper sets the fake's env, so parallel tests never share process env.
-        let wrapper = dir.path().join("claude");
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.sh");
-        let mut script = format!(
-            "#!/bin/sh\nexport FAKE_SEQ_DIR='{}'\nexport FAKE_ARGS_OUT='{}'\nexport FAKE_STDIN_OUT='{}'\nexport FAKE_CWD_OUT='{}'\n",
-            seq_dir.display(),
-            dir.path().join("args.txt").display(),
-            dir.path().join("stdin.txt").display(),
-            dir.path().join("cwd.txt").display()
-        );
-        for line in env {
-            script.push_str(&format!("export {line}\n"));
-        }
-        script.push_str(&format!("exec '{}' \"$@\"\n", fake.display()));
-        std::fs::write(&wrapper, script).unwrap();
-        Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
-
-        let _ = (root, agents, wrapper);
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let engine = Engine::new(Harness::config(dir.path()), tx).unwrap();
-        engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
-        Harness { dir, engine, rx }
-    }
-
-    fn config(dir: &Path) -> EngineConfig {
-        EngineConfig {
-            studio_root: dir.join("studio"),
-            agents_dir: dir.join("agents"),
-            max_parallel: 4,
-            default_model: ModelChoice::Auto,
-            purpose_levels: Default::default(),
-            claude_program: dir.join("claude"),
-            run_timeout: Duration::from_secs(20),
-            rt: tokio::runtime::Handle::current(),
-        }
-    }
-
-    /// A second engine on the same studio: what the app sees after it is closed and opened again.
-    fn restart(&self) -> Arc<Engine> {
-        Engine::new(Harness::config(self.dir.path()), tokio::sync::mpsc::unbounded_channel().0).unwrap()
-    }
-
-    fn root(&self) -> PathBuf {
-        self.dir.path().join("studio")
-    }
-
-    fn stage_dir(&self) -> PathBuf {
-        self.root().join("projects").join(SLUG).join("stages").join(StageKind::Discuss.dir_name())
-    }
-
-    /// Score, research both features, and wait until the gate has passed. Leaves inputs/plan.md.
-    async fn pass_gate(&mut self) {
-        let plan = self.dir.path().join("plan.md");
-        std::fs::write(&plan, "# Plan\n\nA CRM.").unwrap();
-        let msg = PersonMessage { text: "Here is the plan".into(), attachments: vec![plan], model: None };
-        self.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
-        self.until_runs_end(3).await;
-        eventually(|| self.state().status == StageStatus::GatePassed).await;
-    }
-
-    fn send(&self, text: &str) -> Result<(), EngineError> {
-        self.engine.send_message(
-            SLUG,
-            StageKind::Discuss,
-            PersonMessage { text: text.into(), attachments: vec![], model: None },
-        )
-    }
-
-    /// Collects thread entries until `n` runs have ended.
-    async fn until_runs_end(&mut self, n: usize) -> Vec<ThreadEntry> {
-        let mut out = Vec::new();
-        let mut ended = 0;
-        while ended < n {
-            let up = tokio::time::timeout(Duration::from_secs(20), self.rx.recv()).await.expect("timed out").unwrap();
-            if let EngineUpdate::Thread { entry, .. } = up {
-                if matches!(entry, ThreadEntry::RunEnded { .. }) {
-                    ended += 1;
-                }
-                out.push(entry);
-            }
-        }
-        out
-    }
-
-    fn submit(&self, answers: Vec<sdp_core::Answer>) -> Result<(), EngineError> {
-        self.engine.submit_answers(SLUG, StageKind::Discuss, answers)
-    }
-
-    fn thread(&self) -> Vec<ThreadEntry> {
-        let text = std::fs::read_to_string(self.stage_dir().join("thread.jsonl")).unwrap();
-        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
-    }
-
-    fn state(&self) -> sdp_core::StageState {
-        toml::from_str(&std::fs::read_to_string(self.stage_dir().join("state.toml")).unwrap()).unwrap()
-    }
-
-    /// One Vec of args per CLI call, in call order.
-    fn calls(&self) -> Vec<Vec<String>> {
-        let text = std::fs::read_to_string(self.dir.path().join("args.txt")).unwrap_or_default();
-        text.split("---\n").filter(|c| !c.is_empty()).map(|c| c.lines().map(str::to_string).collect()).collect()
-    }
-
-    /// The working folder of each CLI call, in call order.
-    fn cwds(&self) -> Vec<String> {
-        let text = std::fs::read_to_string(self.dir.path().join("cwd.txt")).unwrap_or_default();
-        text.lines().map(str::to_string).collect()
-    }
-
-    fn stdin(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("stdin.txt")).unwrap_or_default()
-    }
-
-    /// The names of the files in `inputs/`, sorted.
-    fn inputs(&self) -> Vec<String> {
-        self.engine.stage_view(SLUG, StageKind::Discuss).unwrap().inputs
-    }
-
-    fn run_commits(&self) -> usize {
-        git(&self.root(), &["log", "--format=%s"]).lines().filter(|l| l.starts_with("Run ")).count()
-    }
-}
-
-/// Background work (commits, gate updates) finishes after the last update; poll for it.
-async fn eventually(mut check: impl FnMut() -> bool) {
-    for _ in 0..100 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("condition not met in 5s");
-}
-
-fn started(entries: &[ThreadEntry]) -> Vec<(String, RunPurpose)> {
-    entries
-        .iter()
-        .filter_map(|e| match e {
-            ThreadEntry::RunStarted { agent, purpose, .. } => Some((agent.clone(), purpose.clone())),
-            _ => None,
-        })
-        .collect()
-}
+use common::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn score_then_research_then_gate_passes() {
@@ -306,20 +119,6 @@ async fn a_run_cut_by_quit_is_a_retry_step() {
     std::fs::write(h.stage_dir().join("thread.jsonl"), format!("{}\n", serde_json::to_string(&cut).unwrap())).unwrap();
     let next = h.restart().summary(SLUG).unwrap().next;
     assert_eq!(next.iter().map(|s| &s.action).collect::<Vec<_>>(), [&StepAction::RetryRun("r-cut".into())]);
-}
-
-/// What each run read, in start order.
-fn messages(h: &Harness) -> Vec<String> {
-    h.stdin().split("\n---\n").filter(|m| !m.is_empty()).map(Into::into).collect()
-}
-
-/// The ids of the runs that ended with `status`, in order.
-fn ended(h: &Harness, status: RunStatus) -> Vec<String> {
-    let of = |e: ThreadEntry| match e {
-        ThreadEntry::RunEnded { run_id, status: s, .. } if s == status => Some(run_id),
-        _ => None,
-    };
-    h.thread().into_iter().filter_map(of).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -449,6 +248,22 @@ async fn a_retry_looks_in_its_own_stage_and_refuses_a_double_id() {
     std::fs::write(&path, &raw).unwrap();
     h.engine.retry_run(SLUG, StageKind::Discuss, &id).unwrap();
     h.until_runs_end(1).await;
+}
+
+/// The app reads the chips when it hears of a new run: the run must be live by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_run_is_live_when_the_app_hears_of_it() {
+    let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    let mut heard = 0;
+    while heard < 3 {
+        let up = tokio::time::timeout(Duration::from_secs(20), h.rx.recv()).await.unwrap().unwrap();
+        if let EngineUpdate::Thread { entry: ThreadEntry::RunStarted { run_id, .. }, .. } = up {
+            heard += 1;
+            let steps = h.engine.next_steps(SLUG, StageKind::Discuss).unwrap();
+            assert!(!steps.iter().any(|s| s.action == StepAction::RetryRun(run_id.clone())), "{steps:?}");
+        }
+    }
 }
 
 /// The app closes: each live run is stopped and ends as interrupted, and nothing new starts.

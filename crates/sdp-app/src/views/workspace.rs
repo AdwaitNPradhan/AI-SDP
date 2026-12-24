@@ -273,6 +273,7 @@ impl Workspace {
                 EngineUpdate::ProjectsChanged => reload = true,
                 EngineUpdate::Stage { project, stage, .. } => {
                     reload = true;
+                    steps |= open.as_ref() == Some(&project);
                     refresh |= self.is_selected(&project, stage);
                 }
                 EngineUpdate::Notice(text) => self.notice = Some(text),
@@ -621,6 +622,23 @@ mod tests {
         // The run is not on disk, so the engine refuses, and the person reads why.
         ws.update(cx, |ws, cx| ws.run_step(StepAction::RetryRun("r2".into()), cx));
         ws.read_with(cx, |ws, _| assert!(ws.notice.as_ref().unwrap().contains("did not start again")));
+    }
+
+    #[gpui_kit::test]
+    fn the_open_summary_follows_a_stage_that_is_not_on_screen(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        cx.dispatch_action(super::NextStage);
+        ws.update(cx, |ws, cx| ws.set_summary_open(true, cx));
+        let state = sdp_core::StageState { status: StageStatus::Locked, ..Default::default() };
+        sdp_core::Studio::open(&te.dir.path().join("studio"))
+            .unwrap()
+            .write_stage("acme-crm", StageKind::Discuss, &state)
+            .unwrap();
+        let update = sdp_agents::EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.summary.as_ref().unwrap().stages[0].status, StageStatus::Locked);
+        });
     }
 
     #[gpui_kit::test]

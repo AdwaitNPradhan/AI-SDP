@@ -152,16 +152,21 @@ pub fn render_sheet(
             step_line(format!("sum-next-{i}"), text, step.action.clone(), t, cx)
         });
     }
-    // The top bar shows the cost of today, or the usage limit when it is known: then the cost stands here.
-    let cost = usage_note(summary.limit.as_ref(), 0.0).map(|_| {
-        div().text_xs().font_family(MONO).text_color(t.mute).child(format!("Today ${:.2}", summary.cost_today))
+    // The top bar has room for the limit or the cost of today; here both stand.
+    let limit = usage_note(summary.limit.as_ref(), 0.0);
+    let mut usage: Vec<(String, bool)> = limit.into_iter().collect();
+    if summary.cost_today > 0.0 {
+        usage.push((format!("Today ${:.2}", summary.cost_today), false));
+    }
+    let usage = usage.into_iter().map(|(text, warn)| {
+        div().text_xs().font_family(MONO).text_color(if warn { t.warn } else { t.mute }).child(text)
     });
     let head = h_flex()
         .px_2()
         .gap_3()
         .items_center()
         .child(div().flex_1().text_lg().font_weight(FontWeight::SEMIBOLD).child("Summary"))
-        .children(cost)
+        .children(usage)
         .child(
             Button::new("summary-close")
                 .small()

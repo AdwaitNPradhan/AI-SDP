@@ -202,10 +202,14 @@ fn discuss_steps(input: &FlowInput) -> Vec<Step> {
         steps.push(Step::new(label, StepAction::None));
     }
 
+    // The engine refuses a retry that the latest review does not need any more.
+    let in_review = |f: &String| input.review.iter().flat_map(|r| &r.features).any(|x| x.name == *f);
     for r in &jobs {
         let label = match &r.purpose {
-            RunPurpose::Research { feature } => format!("Retry research: {feature}"),
-            RunPurpose::QuestionResearch { .. } => "Retry the web research".to_string(),
+            RunPurpose::Research { feature } if in_review(feature) => format!("Retry research: {feature}"),
+            RunPurpose::QuestionResearch { question_id } if open.iter().any(|q| q.web && q.id == *question_id) => {
+                "Retry the web research".to_string()
+            }
             RunPurpose::Score if r.state == RunDot::Interrupted => "Retry the score".to_string(),
             _ => continue,
         };
@@ -551,6 +555,23 @@ mod tests {
         let s = next_steps(StageKind::Discuss, &fx.input());
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].label.as_str(), &s[0].action), ("Retry research: F1", &StepAction::RetryRun("b".into())));
+    }
+
+    /// The engine refuses these retries, so a chip for one would stay forever and hide the lock.
+    #[test]
+    fn a_research_that_nobody_needs_is_not_a_step() {
+        let web = |id: &str| RunPurpose::QuestionResearch { question_id: id.into() };
+        let mut fx = Fx::new(Some(review(90, 2)), 1, false);
+        fx.runs = vec![run("a", research("Old feature"), RunDot::Failed), run("b", web("r0-q1"), RunDot::Failed)];
+        assert_eq!(labels(&fx), Vec::<String>::new(), "not in the latest review");
+        fx.review.as_mut().unwrap().questions = vec![question("q1", 5, true)];
+        fx.runs = vec![run("c", web("q1"), RunDot::Failed)];
+        assert!(labels(&fx).contains(&"Retry the web research".to_string()), "still open");
+        fx.answered = ["q1".to_string()].into();
+        assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "answered");
+        fx.answered.clear();
+        fx.web_answers.insert("q1".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "an answer is there");
     }
 
     #[test]
