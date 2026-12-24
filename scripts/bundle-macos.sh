@@ -114,7 +114,7 @@ codesign "${sign[@]}" "$app"
 codesign --verify --strict "$app" || fail "check failed: the signature of $app is not valid"
 
 echo "Built: $app"
-echo "To open it the first time: right-click the app in Finder, choose Open, then Open."
+echo "To open it: double-click the app. If macOS blocks it: System Settings, Privacy & Security, Open Anyway."
 echo "To install it: drag AI-SDP.app into the Applications folder."
 echo "To sign and notarize it later (needs an Apple Developer ID):" \
   "SDP_SIGN_ID=\"Developer ID Application: <name>\" scripts/bundle-macos.sh, then xcrun notarytool submit."
