@@ -82,6 +82,10 @@ impl Alerts {
         self.open.first()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
     pub fn len(&self) -> usize {
         self.open.len()
     }
@@ -136,7 +140,9 @@ pub fn push_alert(problem: &PushProblem, studio: &Path) -> Alert {
     let run = |text: &str, command: String| (format!("{text}: `{command}`"), AlertAction::Copy(command));
     let (text, action) = match problem {
         PushProblem::NoRemote => ("The studio repo has no remote.".to_string(), AlertAction::AddRemote),
-        PushProblem::SignIn => run("Git could not sign in to the remote. Run this once in a terminal", command("push")),
+        PushProblem::SignIn => {
+            run("Git could not sign in to the remote. Run this once in a terminal", command("push -u origin HEAD"))
+        }
         PushProblem::Behind => {
             run("The remote has changes that you do not have. Run this in a terminal", command("pull --rebase"))
         }
@@ -198,7 +204,7 @@ pub fn needs_more(text: &str) -> bool {
 
 /// A text of at most 3 lines with "Show more". `full` is the text that the person opened.
 pub fn capped_text(
-    id: &'static str,
+    id: impl Into<ElementId>,
     text: &str,
     details: Option<&str>,
     full: Option<&str>,
@@ -224,35 +230,58 @@ pub fn capped_text(
 }
 
 /// The "✕" of a line. Its click must set `refocus`, because the button goes away with the line.
-pub fn close_button(id: &'static str) -> Button {
+pub fn close_button(id: impl Into<ElementId>) -> Button {
     Button::new(id).xsmall().ghost().label("✕").accessibility_label("Close").tooltip("Close")
+}
+
+/// The text of an alert. A command in it has its own Copy button.
+pub fn alert_text(alert: &Alert, full: Option<&str>, t: Tokens, cx: &mut Context<Workspace>) -> Div {
+    let id = format!("alert-{:?}", alert.id);
+    if alert.text.contains('`') {
+        with_commands(&id, &alert.text, t.warn, t)
+    } else {
+        capped_text(SharedString::from(id), &alert.text, alert.details.as_deref(), full, cx)
+    }
+}
+
+/// The button that helps with an alert, when there is one.
+pub fn alert_button(alert: &Alert, cx: &mut Context<Workspace>) -> Option<Button> {
+    let action = alert.action.clone();
+    let label = match &action {
+        AlertAction::AddRemote => "Add remote",
+        AlertAction::Copy(text) if text.contains('\n') => "Copy commands",
+        AlertAction::Copy(_) => "Copy command",
+        AlertAction::ShowFile(_) => "Show the file",
+        AlertAction::OpenSettings(_) => "Open settings",
+        AlertAction::CheckAgain => "Check again",
+        AlertAction::None => return None,
+    };
+    let id = SharedString::from(format!("alert-action-{:?}", alert.id));
+    Some(Button::new(id).xsmall().label(label).on_click(cx.listener(move |ws, _, _, cx| match &action {
+        AlertAction::AddRemote => ws.open_page(Page::Settings(SettingsSection::Studio), cx),
+        AlertAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
+        AlertAction::ShowFile(path) => cx.reveal_path(path),
+        AlertAction::OpenSettings(section) => ws.open_page(Page::Settings(*section), cx),
+        AlertAction::CheckAgain => {
+            ws.refocus = true; // a good answer takes this button away
+            ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx);
+        }
+        AlertAction::None => {}
+    })))
+}
+
+/// The "✕" of an alert.
+pub fn alert_close(id: AlertId, cx: &mut Context<Workspace>) -> Button {
+    close_button(SharedString::from(format!("alert-close-{id:?}"))).on_click(cx.listener(move |ws, _, _, cx| {
+        ws.alerts.close(id);
+        ws.refocus = true;
+        cx.notify();
+    }))
 }
 
 /// The most important alert, with its action and a close button. None: there is no alert.
 pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mut Context<Workspace>) -> Option<Div> {
     let alert = alerts.first()?;
-    let (id, action) = (alert.id, alert.action.clone());
-    let label = match &action {
-        AlertAction::AddRemote => Some("Add remote"),
-        AlertAction::Copy(text) => Some(if text.contains('\n') { "Copy commands" } else { "Copy command" }),
-        AlertAction::ShowFile(_) => Some("Show the file"),
-        AlertAction::OpenSettings(_) => Some("Open settings"),
-        AlertAction::CheckAgain => Some("Check again"),
-        AlertAction::None => None,
-    };
-    let button = label.map(|label| {
-        Button::new("alert-action").xsmall().label(label).on_click(cx.listener(move |ws, _, _, cx| match &action {
-            AlertAction::AddRemote => ws.open_page(Page::Settings(SettingsSection::Studio), cx),
-            AlertAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
-            AlertAction::ShowFile(path) => cx.reveal_path(path),
-            AlertAction::OpenSettings(section) => ws.open_page(Page::Settings(*section), cx),
-            AlertAction::CheckAgain => {
-                ws.refocus = true; // a good answer takes this button away
-                ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx);
-            }
-            AlertAction::None => {}
-        }))
-    });
     let others = alerts.len() - 1;
     Some(
         h_flex()
@@ -264,12 +293,8 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
             .bg(t.warn_bg)
             .text_xs()
             .text_color(t.warn)
-            .child(if alert.text.contains('`') {
-                with_commands("alert", &alert.text, t.warn, t)
-            } else {
-                capped_text("alert-more", &alert.text, alert.details.as_deref(), full, cx)
-            })
-            .children(button)
+            .child(alert_text(alert, full, t, cx))
+            .children(alert_button(alert, cx))
             .when(others > 0, |d| {
                 d.child(
                     Button::new("alert-others")
@@ -279,11 +304,7 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
                         .on_click(cx.listener(|ws, _, _, cx| ws.open_page(Page::Home, cx))),
                 )
             })
-            .child(close_button("alert-close").on_click(cx.listener(move |ws, _, _, cx| {
-                ws.alerts.close(id);
-                ws.refocus = true;
-                cx.notify();
-            }))),
+            .child(alert_close(alert.id, cx)),
     )
 }
 
@@ -308,9 +329,9 @@ mod tests {
         assert_eq!(
             shown(PushProblem::SignIn),
             (
-                "Git could not sign in to the remote. Run this once in a terminal: `git -C /Users/me/studio push`"
+                "Git could not sign in to the remote. Run this once in a terminal: `git -C /Users/me/studio push -u origin HEAD`"
                     .into(),
-                copy("git -C /Users/me/studio push")
+                copy("git -C /Users/me/studio push -u origin HEAD")
             )
         );
         assert_eq!(
@@ -335,7 +356,7 @@ mod tests {
     #[test]
     fn a_command_works_for_every_folder_name() {
         let alert = push_alert(&PushProblem::SignIn, Path::new("/Users/me/Ann's studio"));
-        assert_eq!(alert.action, AlertAction::Copy(r"git -C '/Users/me/Ann'\''s studio' push".into()));
+        assert_eq!(alert.action, AlertAction::Copy(r"git -C '/Users/me/Ann'\''s studio' push -u origin HEAD".into()));
     }
 
     #[test]

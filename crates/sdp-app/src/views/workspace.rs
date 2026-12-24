@@ -7,7 +7,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
-use sdp_core::{ChatMeta, Memory, RowKey, StageKind, Step, StepAction, Summary, ThreadEntry};
+use sdp_core::{ChatMeta, Memory, NeedItem, RowKey, StageKind, Step, StepAction, Summary, ThreadEntry};
 
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
@@ -22,6 +22,7 @@ use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
+use crate::shell::home_model::HomeModel;
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
@@ -65,6 +66,7 @@ pub struct Workspace {
     pub summary: Option<Summary>,
     pub page: Page,
     pub alerts: Alerts,
+    pub home: Entity<HomeModel>,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
     /// The newest check of the Claude CLI.
@@ -114,6 +116,8 @@ impl Workspace {
             ThreadEvent::Fork(at) => this.fork(at, cx),
         });
         let focus = cx.focus_handle();
+        let home = cx.new(|_| HomeModel::new(engine.clone()));
+        let home_sub = cx.observe(&home, |_, _, cx| cx.notify());
         window.focus(&focus, cx);
         let mut ws = Workspace {
             engine,
@@ -139,6 +143,7 @@ impl Workspace {
             summary: None,
             page: Page::Home,
             alerts: Alerts::default(),
+            home,
             checks: None,
             claude_check: None,
             sheet_open: false,
@@ -147,7 +152,7 @@ impl Workspace {
             refocus: false,
             focus,
             me: cx.weak_entity(),
-            _subs: vec![sub, cards_sub, thread_sub],
+            _subs: vec![sub, cards_sub, thread_sub, home_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -155,6 +160,7 @@ impl Workspace {
         }
         // The project is ready behind Home.
         ws.open_page(Page::Home, cx);
+        ws.home.update(cx, |home, cx| home.refresh(cx));
         ws
     }
 
@@ -353,6 +359,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A click on a row of "Needs you": the stage opens and the step runs.
+    pub fn open_need(&mut self, need: NeedItem, cx: &mut Context<Self>) {
+        self.select(need.project, need.stage, cx);
+        self.run_step(need.action, cx);
+    }
+
     /// The person typed a command. Lock and Pass ask first, as their buttons do.
     fn run_command(&mut self, command: &Command, slug: &str, stage: StageKind, cx: &mut Context<Self>) {
         let refused = |e: sdp_agents::EngineError| Some(format!("Not done: {e}"));
@@ -512,6 +524,11 @@ impl Workspace {
     pub fn apply_updates(&mut self, updates: Vec<EngineUpdate>, cx: &mut Context<Self>) {
         let (mut reload, mut refresh, mut steps) = (false, false, false);
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
+        // Text of a reply changes nothing on Home.
+        let only_text = |u: &EngineUpdate| matches!(u, EngineUpdate::Run { event: AgentEvent::Text(_), .. });
+        if !updates.iter().all(only_text) {
+            self.home.update(cx, |home, cx| home.refresh(cx));
+        }
         for u in updates {
             match u {
                 EngineUpdate::ProjectsChanged => reload = true,
@@ -715,7 +732,9 @@ impl Render for Workspace {
         }
         let t = Tokens::get(cx);
         let main = render_page(self, t, window, cx);
-        let alert = render_alert_line(&self.alerts, self.shown_in_full.as_deref(), t, cx);
+        // Home lists every alert in "Needs you", so it has no alert line.
+        let line = self.page != Page::Home || self.new_project.is_some();
+        let alert = line.then(|| render_alert_line(&self.alerts, self.shown_in_full.as_deref(), t, cx)).flatten();
         let notice = self.notice.clone().map(|n| {
             h_flex()
                 .px_6()

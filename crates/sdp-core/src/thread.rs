@@ -103,6 +103,15 @@ pub struct RunUsage {
 }
 
 impl ThreadEntry {
+    pub fn ts(&self) -> DateTime<Utc> {
+        match self {
+            ThreadEntry::Person { ts, .. }
+            | ThreadEntry::RunStarted { ts, .. }
+            | ThreadEntry::RunEnded { ts, .. }
+            | ThreadEntry::System { ts, .. } => *ts,
+        }
+    }
+
     /// A run start with no level, model or chat recorded.
     pub fn run_started(ts: DateTime<Utc>, run_id: &str, agent: &str, purpose: RunPurpose) -> ThreadEntry {
         let (run_id, agent) = (run_id.to_string(), agent.to_string());

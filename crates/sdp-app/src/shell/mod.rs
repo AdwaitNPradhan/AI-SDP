@@ -6,6 +6,7 @@ pub mod agents_model;
 pub mod alerts;
 pub mod checks;
 pub mod dock_badge;
+pub mod home_model;
 pub mod pages;
 pub mod prefs;
 pub mod programs;

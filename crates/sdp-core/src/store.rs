@@ -24,6 +24,9 @@ pub enum StoreError {
     NoChat(String),
 }
 
+/// The folder of a project, and its `project.toml` when it can be read.
+pub type ProjectRead = (String, Result<ProjectConfig, StoreError>);
+
 /// File store over the studio repo: `<root>/projects/<slug>/…`. Text files only.
 #[derive(Debug, Clone)]
 pub struct Studio {
@@ -77,6 +80,13 @@ impl Studio {
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectConfig>, StoreError> {
+        let mut out = self.each_project()?.into_iter().map(|(_, cfg)| cfg).collect::<Result<Vec<_>, _>>()?;
+        out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Each project folder with what its `project.toml` says, so that 1 broken project does not hide the others.
+    pub fn each_project(&self) -> Result<Vec<ProjectRead>, StoreError> {
         let mut out = Vec::new();
         for entry in fs::read_dir(self.root.join("projects"))? {
             let entry = entry?;
@@ -85,13 +95,14 @@ impl Studio {
             if check_slug(&dir_name).is_err() || self.guard(&path).is_err() || !path.is_file() {
                 continue;
             }
-            let cfg: ProjectConfig = from_toml(&fs::read_to_string(path)?)?;
+            let cfg = fs::read_to_string(path).map_err(StoreError::from).and_then(|s| from_toml::<ProjectConfig>(&s));
             // A project.toml whose slug names another folder could steer writes elsewhere: skip it.
-            if cfg.slug == dir_name {
-                out.push(cfg);
+            if cfg.as_ref().is_ok_and(|c| c.slug != dir_name) {
+                continue;
             }
+            out.push((dir_name, cfg));
         }
-        out.sort_by(|a: &ProjectConfig, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
 

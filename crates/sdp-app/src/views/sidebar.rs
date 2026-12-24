@@ -87,7 +87,13 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         .bg(t.side)
         .p_3()
         .gap_3()
-        .child(v_flex().gap_px().child(page_row(ws, Page::Home, t, cx)).child(page_row(ws, Page::Office, t, cx)))
+        .child(v_flex().gap_px().child(page_row(ws, Page::Home, waits_on_you(ws, cx), t, cx)).child(page_row(
+            ws,
+            Page::Office,
+            0,
+            t,
+            cx,
+        )))
         .child(
             h_flex().justify_between().px_2().child(div().text_xs().text_color(t.mute).child("Projects")).child(
                 Button::new("new-project")
@@ -100,23 +106,34 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
             ),
         )
         .child(div().id("project-list").flex_1().overflow_y_scroll().child(list))
-        .child(v_flex().gap_px().child(page_row(ws, Page::Agents, t, cx)).child(page_row(
+        .child(v_flex().gap_px().child(page_row(ws, Page::Agents, 0, t, cx)).child(page_row(
             ws,
             Page::Settings(SettingsSection::General),
+            0,
             t,
             cx,
         )))
 }
 
-/// A row that opens a page; the open page looks like the open chat.
-fn page_row(ws: &Workspace, page: Page, t: Tokens, cx: &mut Context<Workspace>) -> Stateful<Div> {
+/// The things that need the person: the rows of "Needs you" on Home.
+fn waits_on_you(ws: &Workspace, cx: &App) -> usize {
+    ws.alerts.len() + ws.home.read(cx).data.as_ref().map_or(0, |d| d.needs.len())
+}
+
+/// A row that opens a page; the open page looks like the open chat. `count`: a number at its right, not for 0.
+fn page_row(ws: &Workspace, page: Page, count: usize, t: Tokens, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let label = page_title(&page);
     let open = ws.new_project.is_none() && std::mem::discriminant(&ws.page) == std::mem::discriminant(&page);
     h_flex()
         .id(label)
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(match count {
+            0 => label.to_string(),
+            1 => format!("{label}, 1 thing needs you"),
+            n => format!("{label}, {n} things need you"),
+        })
         .tab_index(0)
+        .justify_between()
         .px_2()
         .py_1p5()
         .rounded(t.radius_btn)
@@ -127,6 +144,7 @@ fn page_row(ws: &Workspace, page: Page, t: Tokens, cx: &mut Context<Workspace>) 
         .focus_visible(move |s| s.bg(t.wash))
         .when(open, |d| d.bg(t.card).shadow_xs().font_weight(FontWeight::MEDIUM))
         .child(label)
+        .children((count > 0).then(|| div().font_family(MONO).text_xs().text_color(t.mute).child(count.to_string())))
         .on_click(cx.listener(move |this, _, _, cx| this.open_page(page.clone(), cx)))
 }
 

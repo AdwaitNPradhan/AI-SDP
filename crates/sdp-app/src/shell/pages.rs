@@ -101,7 +101,7 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
     match ws.page {
         Page::Stage => ws.render_main(t, cx),
         Page::Office => crate::pages::office::render_office(t),
-        Page::Home => placeholder("What waits on you comes here."),
+        Page::Home => crate::pages::home::render_home(ws, t, cx),
         Page::Agents => placeholder("Your agents come here."),
         Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
         Page::Settings(_) => placeholder("The settings come here."),

@@ -91,14 +91,7 @@ pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: 
     }
 }
 
-/// The stage a project is at: the first one that is not locked (the last one when all are).
-pub fn current_stage(stages: &[(StageKind, StageState)]) -> StageKind {
-    stages
-        .iter()
-        .find(|(_, s)| s.status != StageStatus::Locked)
-        .or(stages.last())
-        .map_or(StageKind::Discuss, |(k, _)| *k)
-}
+pub use sdp_core::current_stage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CardStatus {

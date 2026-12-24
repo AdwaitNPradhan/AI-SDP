@@ -281,11 +281,14 @@ pub fn next_steps(stage: StageKind, input: &FlowInput) -> Vec<Step> {
 /// The stage where the work is: the first started stage that is not locked. When every started
 /// stage is locked, it is the last of them, because it still has to be passed on.
 pub fn active_stage(stages: &BTreeMap<StageKind, StageState>) -> StageKind {
-    let started = || stages.iter().filter(|(_, s)| s.status != StageStatus::NotStarted);
-    started()
-        .find(|(_, s)| s.status != StageStatus::Locked)
-        .or_else(|| started().next_back())
-        .map_or(StageKind::Discuss, |(k, _)| *k)
+    stage_of_work(stages.iter().map(|(kind, state)| (*kind, state.status)))
+}
+
+/// `active_stage` for stages in any list that is in stage order.
+pub(crate) fn stage_of_work(stages: impl DoubleEndedIterator<Item = (StageKind, StageStatus)> + Clone) -> StageKind {
+    let mut started = stages.filter(|(_, status)| *status != StageStatus::NotStarted);
+    let last = started.clone().next_back();
+    started.find(|(_, status)| *status != StageStatus::Locked).or(last).map_or(StageKind::Discuss, |(kind, _)| kind)
 }
 
 /// One stage in the Summary.

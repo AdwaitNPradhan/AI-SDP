@@ -44,6 +44,22 @@ pub struct Event {
     pub data: Value,
 }
 
+/// Every event of a project, file by file. A line that cannot be read is left out. Symlinks are not followed:
+/// the studio repo comes from git.
+pub fn read_events(project_dir: &Path) -> Vec<Event> {
+    let dir = project_dir.join("events");
+    if fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return vec![];
+    }
+    let Ok(files) = fs::read_dir(dir) else { return vec![] };
+    files
+        .flatten()
+        .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|f| fs::read_to_string(f.path()).ok())
+        .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<_>>())
+        .collect()
+}
+
 /// Appends events to `<project>/events/`: one file per run and one per app session,
 /// so two people never write the same file and git never conflicts.
 #[derive(Debug, Clone)]

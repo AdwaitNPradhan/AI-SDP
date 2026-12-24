@@ -37,6 +37,9 @@ pub struct ProjectConfig {
     pub client: String,
     pub track: Track,
     pub score_bar: u8,
+    /// Home and the sidebar do not show an archived project.
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default)]
     pub stack_brief: String,
     /// Stage dir name -> agents; the first agent of each list is the stage lead.
@@ -97,6 +100,7 @@ impl ProjectConfig {
             client: client.to_string(),
             track,
             score_bar: 80,
+            archived: false,
             stack_brief: String::new(),
             agents,
             check_commands: Vec::new(),

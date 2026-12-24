@@ -3,7 +3,10 @@
 
 mod chats;
 mod discuss;
+mod home;
 mod limits;
+
+pub use home::{HomeData, HomeProject, RecentLine, WorkingRun};
 
 pub use limits::{EngineProblem, RunLimits};
 
@@ -1203,7 +1206,7 @@ impl Engine {
         };
         self.append(&info.project, info.stage, info.chat.as_deref(), ended)?;
         let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
-        let data = json!({ "agent": info.agent, "status": status });
+        let data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
         self.event(&info.project, info.stage, Some(&info.run_id), kind, data);
 
         // A new session that never finished may not exist in the CLI; start fresh next time.
