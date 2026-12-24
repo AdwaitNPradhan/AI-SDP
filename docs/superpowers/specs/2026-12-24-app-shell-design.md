@@ -157,7 +157,7 @@ The owner was away. The owner asked a governor session to decide in the owner's 
 36. **Rows, cards, switches and buttons have a role and a label for a screen reader,** and each one works with the keyboard. Motion follows the macOS "Reduce motion" setting.
 37. **A settings file that the app cannot read in full is not a first run** (§10.3). One bad key gets its default and the other keys stay. The app says so in 1 alert, and it keeps a copy of the old file before it writes a new one. Without this rule, 1 unknown word in the file would send the person back to the first-run page.
 38. **The bundle script writes only inside the repo.** It does not copy the app to `/Applications`. The owner drags the app there. A build script that changes the Mac outside its folder is a surprise.
-39. **A thing named `agents` in the studio that is not a real folder gives 1 problem, and the bundled agents still load.** The same holds for a `studio.toml` that cannot be read: the app uses the default studio settings, shows 1 alert, and does not write the file without a click. A file from git must never stop the app.
+39. **A thing named `agents` in the studio that is not a real folder gives 1 problem, and the bundled agents still load.** The same holds for a `studio.toml` that cannot be read: the app uses the default studio settings, shows 1 alert, and does not write the file without a click. A `studio.toml` that is a link or is larger than 1 MB counts as not readable. A file from git must never stop the app.
 40. **The Settings field "Claude CLI" wins over the search** (a decision of the governor). The search covers a fixed list of folders, and an install with nvm, volta, asdf or an own prefix can be outside it. "Check setup" shows the path that was found.
 
 ## 10. Design
@@ -312,7 +312,7 @@ New limits apply to the next run (`Engine::set_limits`). A change of the studio 
 
 ### 10.4 Studio remote and push
 
-- **Save** runs `git remote add origin <url>`, or `git remote set-url origin <url>` when `origin` exists. The app accepts only these forms: `https://…`, `ssh://…`, `user@host:path`, and an absolute folder path. It refuses a URL that starts with `-` or contains `::`, because git can run a program for such a URL.
+- **Save** runs `git remote add origin <url>`. When `origin` has another URL, the app removes that remote first. `git remote set-url` would keep the old tracking refs, and the app would say that everything is pushed to a new, empty repo. No text of the app shows the URL or a login name from it, because a URL can hold a token. The app accepts only these forms: `https://…`, `ssh://…`, `user@host:path`, and an absolute folder path. It refuses a URL that starts with `-` or contains `::`, because git can run a program for such a URL.
 - **Test** runs `git ls-remote --heads origin` with a 15-second limit and shows "Connected" or the reason.
 - **Push** stays a click (M1 spec §8). When the branch has no upstream, the push is `git push -u origin HEAD`. Later pushes are a plain `git push`. A push has a 60-second limit.
 - The app never asks for a password and never stores one. Git uses the person's own key or credential helper. `GIT_TERMINAL_PROMPT=0` stays, so git fails and does not wait.
@@ -588,7 +588,7 @@ This work adds 1 variant to the M2 type `StepAction`: `StartHeld`, for the resea
 ### 10.14 Testing
 
 - **`sdp-core`:** unit tests for `tuning::resolve` (each rule of §10.6, the gate-run rule, "tools never grow"); for `home` (which steps need the person, the order with alerts first, the current stage, each activity line, 1 column for each project on the Board); for `notify::decide` (each rule of §10.7, mute until a time, a muted project) and the burst rule; for `studio.toml` (round trip, a missing file, unknown agents); for the agent groups; and for the load of an old `project.toml` and an old `settings.toml`.
-- **`sdp-agents`:** tests through the fake CLI that a tuned run passes `--effort` and `--max-budget-usd`, that a gate run ignores the agent and stage tunings, that the budget pause holds research runs and a click starts them; git tests with a local bare repo for: remote add, set-url, test, first push with upstream, a refused URL, and each push problem of §10.4; the agent loader skips a symbolic link.
+- **`sdp-agents`:** tests through the fake CLI that a tuned run passes `--effort` and `--max-budget-usd`, that a gate run ignores the agent and stage tunings, that the budget pause holds research runs and a click starts them; git tests with a local bare repo for: remote add, a change to another remote, test, first push with upstream, a refused URL, and each push problem of §10.4; the agent loader skips a symbolic link.
 - **`sdp-app`:** GPUI tests for: the app opens on Home; a Home row opens its stage; the Agents filter and the switch of an agent in use; a save of a tuning writes the right file; the settings round trip; the toast queue; the program search with a short PATH; and the shortcuts table has no key twice.
 - **By hand, in the bundled app:** a macOS notification shows and its click opens the stage; the Dock badge counts; the icon looks right in the Dock in light and dark.
 
