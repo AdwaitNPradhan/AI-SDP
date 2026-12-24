@@ -241,6 +241,16 @@ pub fn next_steps(stage: StageKind, input: &FlowInput) -> Vec<Step> {
     steps
 }
 
+/// The stage where the work is: the first started stage that is not locked. When every started
+/// stage is locked, it is the last of them, because it still has to be passed on.
+pub fn active_stage(stages: &BTreeMap<StageKind, StageState>) -> StageKind {
+    let started = || stages.iter().filter(|(_, s)| s.status != StageStatus::NotStarted);
+    started()
+        .find(|(_, s)| s.status != StageStatus::Locked)
+        .or(started().last())
+        .map_or(StageKind::Discuss, |(k, _)| *k)
+}
+
 /// One stage in the Summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageLine {
@@ -634,6 +644,20 @@ mod tests {
         let mut fx = Fx::new(Some(review(90, 2)), 0, false);
         fx.stages.get_mut(&StageKind::Discuss).unwrap().status = StageStatus::Locked;
         assert_eq!(summary(&fx.input(), StageKind::Discuss, 0.0).stages[0].first_missing, None);
+    }
+
+    #[test]
+    fn the_active_stage_is_where_the_work_is() {
+        use StageStatus::*;
+        let active = |list: &[StageStatus]| {
+            let stages = StageKind::ALL.iter().zip(list.iter().chain(std::iter::repeat(&NotStarted)));
+            active_stage(&stages.map(|(k, s)| (*k, StageState { status: *s, ..Default::default() })).collect())
+        };
+        assert_eq!(active(&[NotStarted]), StageKind::Discuss);
+        assert_eq!(active(&[Active]), StageKind::Discuss);
+        assert_eq!(active(&[Locked]), StageKind::Discuss, "it still has to be passed on");
+        assert_eq!(active(&[Locked, Active]), StageKind::FeatureLock);
+        assert_eq!(active(&[Active, Stale]), StageKind::Discuss, "a reopened stage comes first");
     }
 
     #[test]

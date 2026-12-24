@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
-use sdp_core::{Level, LimitState, ModelChoice, ProjectConfig, RunPurpose, StageKind, StageStatus, ThreadEntry, Track};
+use sdp_core::{
+    Level, LimitState, ModelChoice, ProjectConfig, RunDot, RunPurpose, StageKind, StageStatus, StepAction, ThreadEntry,
+    Track,
+};
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -277,6 +280,43 @@ async fn answers_during_live_score_are_queued() {
     h.submit(vec![ans("r1-q1", "Both")]).unwrap();
     h.until_runs_end(2).await;
     assert_eq!(score_runs(&h), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn summary_follows_the_runs() {
+    let mut h = Harness::new(&["low.jsonl"], &["FAKE_DELAY=0.3"]);
+    h.send("plan").unwrap();
+    let during = h.engine.summary(SLUG).unwrap();
+    assert_eq!(during.runs.len(), 1);
+    assert_eq!((during.runs[0].agent.as_str(), &during.runs[0].purpose), (LEAD, &RunPurpose::Score));
+    assert!(during.waiting_on_you.is_empty());
+
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score.is_some()).await;
+    let after = h.engine.summary(SLUG).unwrap();
+    assert!(after.runs.is_empty());
+    assert_eq!(after.next[0].action, StepAction::AnswerQuestions);
+    assert_eq!(after.waiting_on_you.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_cut_by_quit_is_a_retry_step() {
+    let h = Harness::new(&["low.jsonl"], &[]);
+    let cut = ThreadEntry::run_started(chrono::Utc::now(), "r-cut", LEAD, RunPurpose::Score);
+    std::fs::write(h.stage_dir().join("thread.jsonl"), format!("{}\n", serde_json::to_string(&cut).unwrap())).unwrap();
+    let next = h.restart().summary(SLUG).unwrap().next;
+    assert_eq!(next.iter().map(|s| &s.action).collect::<Vec<_>>(), [&StepAction::RetryRun("r-cut".into())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rescore_starts_a_score_run() {
+    let mut h = Harness::new(&["low.jsonl", "low.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    h.engine.rescore(SLUG, StageKind::Discuss).unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(score_runs(&h), 2);
+    assert!(h.engine.rescore(SLUG, StageKind::FeatureLock).is_err(), "only Discuss has a score");
 }
 
 /// Puts a review on disk as an earlier score left it, with no round file. `key` is "questions", or
@@ -590,6 +630,10 @@ async fn rejected_limit_holds_runs_until_reset() {
         h.thread().iter().filter(|e| held(e)).count()
     };
     assert_eq!(notes(&h), 2);
+    let summary = h.engine.summary(SLUG).unwrap();
+    let waiting: Vec<_> = summary.runs.iter().map(|r| (r.agent.as_str(), r.state)).collect();
+    assert_eq!(waiting, [("product-manager", RunDot::Waiting), ("research-synthesist", RunDot::Waiting)]);
+    assert_eq!(summary.limit.map(|l| l.status), Some(LimitState::Rejected));
 
     h.until_runs_end(2).await;
     let thread = h.thread();

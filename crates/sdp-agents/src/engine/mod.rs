@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use sdp_core::{
     AgentLibrary, AgentRef, Event, EventKind, EventLog, GateReport, Level, LimitState, LimitStatus, MachineCtx,
-    ModelChoice, PlanReview, ProjectConfig, Refusal, RunPurpose, RunStatus, RunUsage, StageAction, StageKind,
-    StageState, StageStatus, StoreError, Studio, ThreadEntry, ThreadItem, apply, auto_level, compose_system_prompt,
-    docx_to_markdown, fold_thread, hash_file, is_gate_run, sanitize_file_name, stages_to_mark_stale,
+    ModelChoice, PlanReview, ProjectConfig, Refusal, RunBrief, RunDot, RunPurpose, RunState, RunStatus, RunUsage,
+    StageAction, StageKind, StageState, StageStatus, Step, StoreError, Studio, Summary, ThreadEntry, ThreadItem,
+    active_stage, apply, auto_level, compose_system_prompt, docx_to_markdown, fold_thread, hash_file, is_gate_run,
+    sanitize_file_name, stages_to_mark_stale,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -152,6 +153,8 @@ fn lost_session(info: &RunInfo, status: RunStatus, text: &str) -> bool {
 
 struct LiveRun {
     info: RunInfo,
+    /// The CLI process has started. Before that, the run waits for a free place.
+    spawned: bool,
     canceller: RunCanceller,
 }
 
@@ -306,6 +309,15 @@ impl Engine {
             discuss::save_answers(self, project, stage, &answers)?
         };
         self.send(project, stage, PersonMessage { text: message, attachments: vec![], model: None }, false)
+    }
+
+    /// Asks the critic to score the plan again with the files as they are now.
+    pub fn rescore(self: &Arc<Self>, project: &str, stage: StageKind) -> Result<(), EngineError> {
+        if stage != StageKind::Discuss {
+            return Err(EngineError::NotAllowed(format!("{} has no score.", stage.label())));
+        }
+        let text = "Score the plan again. Read the latest answers and files in inputs/.".to_string();
+        self.send(project, stage, PersonMessage { text, attachments: vec![], model: None }, false)
     }
 
     pub fn send_message(
@@ -506,9 +518,50 @@ impl Engine {
             estimate: None,
             answered: discuss::answered(self, project, StageKind::Discuss)?,
             web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
-            runs: vec![],
-            limit: None,
+            runs: self.run_briefs(project)?,
+            limit: self.limit(),
         })
+    }
+
+    /// Every run of a project, stage by stage in start order; the held runs come last.
+    fn run_briefs(&self, project: &str) -> Result<Vec<RunBrief>, EngineError> {
+        let live: HashMap<String, bool> =
+            lock(&self.inner).live.iter().map(|(id, r)| (id.clone(), r.spawned)).collect();
+        let ids: HashSet<String> = live.keys().cloned().collect();
+        let mut out = vec![];
+        for stage in StageKind::ALL {
+            for item in fold_thread(&self.studio.read_thread(project, stage)?, &ids) {
+                let ThreadItem::Run(run) = item else { continue };
+                let state = match run.state {
+                    RunState::Running if live.get(&run.run_id) == Some(&false) => RunDot::Waiting,
+                    RunState::Running => RunDot::Running,
+                    RunState::Ended(RunStatus::Done) => RunDot::Done,
+                    RunState::Ended(RunStatus::Failed) => RunDot::Failed,
+                    RunState::Ended(RunStatus::Cancelled) => RunDot::Cancelled,
+                    RunState::Ended(RunStatus::Interrupted) => RunDot::Interrupted,
+                };
+                out.push(RunBrief { run_id: run.run_id, stage, agent: run.agent, purpose: run.purpose, state });
+            }
+        }
+        out.extend(lock(&self.inner).held.iter().filter(|h| h.info.project == project).map(|h| RunBrief {
+            run_id: h.info.run_id.clone(),
+            stage: h.info.stage,
+            agent: h.info.agent.clone(),
+            purpose: h.info.purpose.clone(),
+            state: RunDot::Waiting,
+        }));
+        Ok(out)
+    }
+
+    /// What to do next in a stage.
+    pub fn next_steps(&self, project: &str, stage: StageKind) -> Result<Vec<Step>, EngineError> {
+        Ok(sdp_core::next_steps(stage, &self.flow_data(project)?.input()))
+    }
+
+    /// Where a project stands: its stages, its live runs, and what waits for the person.
+    pub fn summary(&self, project: &str) -> Result<Summary, EngineError> {
+        let flow = self.flow_data(project)?;
+        Ok(sdp_core::summary(&flow.input(), active_stage(&flow.stages), self.cost_today(project)?))
     }
 
     pub fn stage_view(&self, project: &str, stage: StageKind) -> Result<StageView, EngineError> {
@@ -749,7 +802,7 @@ impl Engine {
             let _rt = self.cfg.rt.enter();
             self.supervisor.start(self.backend.clone(), spec)
         };
-        let live = LiveRun { info: info.clone(), canceller: handle.canceller() };
+        let live = LiveRun { info: info.clone(), spawned: false, canceller: handle.canceller() };
         lock(&self.inner).live.insert(info.run_id.clone(), live);
         let engine = self.clone();
         self.cfg.rt.spawn(async move { engine.pump(info, handle).await });
@@ -763,7 +816,12 @@ impl Engine {
         while let Some(ev) = handle.events.recv().await {
             let run = Some(info.run_id.as_str());
             match &ev {
-                AgentEvent::Spawned { .. } => began = Instant::now(),
+                AgentEvent::Spawned { .. } => {
+                    began = Instant::now();
+                    if let Some(live) = lock(&self.inner).live.get_mut(&info.run_id) {
+                        live.spawned = true;
+                    }
+                }
                 AgentEvent::Init { model } => facts.model = Some(model.clone()),
                 AgentEvent::Limit(limit) => lock(&self.inner).limit = Some(limit.clone()),
                 AgentEvent::Text(t) => {
