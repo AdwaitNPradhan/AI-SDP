@@ -322,7 +322,7 @@ New limits apply to the next run (`Engine::set_limits`). A change of the studio 
   | Problem | Alert text | Action |
   |---|---|---|
   | No remote | The studio repo has no remote. | Add remote (opens Settings › Studio) |
-  | Sign-in failed | Git could not sign in to the remote. Run this once in a terminal: `git -C <studio> push` | Copy command |
+  | Sign-in failed | Git could not sign in to the remote. Run this once in a terminal: `git -C <studio> push -u origin HEAD` | Copy command |
   | The remote has newer commits | The remote has changes that you do not have. Run this in a terminal: `git -C <studio> pull --rebase` | Copy command |
   | Other | Push failed: {first line of the git error} | Show details |
 
