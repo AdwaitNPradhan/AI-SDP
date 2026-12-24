@@ -3,6 +3,7 @@
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
+use super::notifier::MuteChoice;
 use super::pages::{Page, SettingsSection};
 use super::shortcuts::{SHORTCUTS, ShortcutId, shortcut};
 use crate::views::workspace::Workspace;
@@ -18,6 +19,9 @@ actions!(
         OpenSettings,
         OpenAbout,
         MuteNotifications,
+        MuteForOneHour,
+        MuteUntilTomorrow,
+        Unmute,
         Hide,
         Quit,
         NewProject,
@@ -60,7 +64,7 @@ pub fn bind_keys(cx: &mut App) {
 
 /// False for a command that no task has built yet: no menu and no sheet shows it.
 pub fn has_feature(id: ShortcutId) -> bool {
-    !matches!(id, ShortcutId::MuteNotifications | ShortcutId::CommandPalette)
+    id != ShortcutId::CommandPalette
 }
 
 fn menus() -> Vec<Menu> {
@@ -79,6 +83,16 @@ fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action("About AI-SDP", OpenAbout),
                 item(S::Settings, &OpenSettings),
+                MenuItem::submenu(menu(
+                    shortcut(S::MuteNotifications).label,
+                    vec![
+                        MenuItem::action(MuteChoice::Hour.label(), MuteForOneHour),
+                        MenuItem::action(MuteChoice::Tomorrow.label(), MuteUntilTomorrow),
+                        MenuItem::action(MuteChoice::On.label(), MuteNotifications),
+                        MenuItem::separator(),
+                        MenuItem::action("Turn notifications on", Unmute),
+                    ],
+                )),
                 MenuItem::separator(),
                 item(S::Hide, &Hide),
                 item(S::Quit, &Quit),
@@ -131,6 +145,10 @@ pub fn on_page_actions(root: Div, cx: &mut Context<Workspace>) -> Div {
         .on_action(cx.listener(move |ws, _: &OpenAbout, _, cx| go(Page::Settings(SettingsSection::About), ws, cx)))
         .on_action(cx.listener(|ws, _: &NewProject, window, cx| ws.open_new_project(window, cx)))
         .on_action(cx.listener(|ws, _: &PushToTeam, _, cx| ws.push_to_team(cx)))
+        .on_action(cx.listener(|ws, _: &MuteNotifications, _, cx| ws.toggle_mute(cx)))
+        .on_action(cx.listener(|ws, _: &MuteForOneHour, _, cx| ws.set_mute(MuteChoice::Hour.mute(), cx)))
+        .on_action(cx.listener(|ws, _: &MuteUntilTomorrow, _, cx| ws.set_mute(MuteChoice::Tomorrow.mute(), cx)))
+        .on_action(cx.listener(|ws, _: &Unmute, _, cx| ws.set_mute(MuteChoice::Off.mute(), cx)))
         .on_action(cx.listener(|ws, _: &GoBack, _, cx| ws.go_back(cx)))
         .on_action(cx.listener(|ws, _: &ShowShortcuts, _, cx| ws.set_sheet_open(!ws.sheet_open, cx)))
 }

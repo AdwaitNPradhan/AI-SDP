@@ -7,23 +7,25 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_core::{Level, ModelChoice};
+use sdp_core::{Level, ModelChoice, Mute, NoteKind};
 
 use super::fields::{Control, Field, Folder, Row, SECTIONS, key_text, shown};
 use super::{ADD_REMOTE, SettingsPage, push_label};
 use crate::pages::about::{render_about, with_commands};
 use crate::settings::Settings;
 use crate::shell::checks::{self, CheckState};
+use crate::shell::deliver::{Permission, SYSTEM_SETTINGS};
+use crate::shell::notifier::{MuteChoice, mute_text};
 use crate::shell::pages::{Page, SettingsSection};
 use crate::shell::prefs::{OfficeMotion, ThemeChoice};
 use crate::shell::store::SettingsStore;
 use crate::theme::{MONO, Tokens};
 use crate::views::workspace::Workspace;
 
-/// The section on the screen. The rows of Notifications are not there yet.
+/// The section on the screen.
 fn section_of(page: &Page) -> SettingsSection {
     match page {
-        Page::Settings(s) if SECTIONS.contains(s) => *s,
+        Page::Settings(s) => *s,
         _ => SettingsSection::General,
     }
 }
@@ -51,6 +53,7 @@ impl Render for SettingsPage {
             self.load(cx);
         }
         self.sync(window, cx);
+        self.save_left_box(window, cx);
         let t = Tokens::get(cx);
         let section = self.ws.upgrade().map_or(SettingsSection::General, |ws| section_of(&ws.read(cx).page));
         let search = self.search.read(cx).value().trim().to_string();
@@ -158,6 +161,7 @@ impl SettingsPage {
                 1 => format!("1 commit is not pushed. {}", row.help),
                 n => format!("{n} commits are not pushed. {}", row.help),
             },
+            Control::MacOs => self.macos_text(row.help, cx),
             _ => row.help.to_string(),
         };
         let control = self.control(row, t, cx);
@@ -253,6 +257,41 @@ impl SettingsPage {
                     }));
                 div().debug_selector(|| "switch-lower-level".to_string()).child(switch).into_any_element()
             }
+            Control::MacOs => return self.macos_control(cx),
+            Control::Mute => {
+                let mute = settings.prefs.notifications.mute;
+                // A time counts from the click, so the time of now is a row of its own.
+                let now = match mute {
+                    Mute::Until(_) => mute_text(mute),
+                    _ => None,
+                };
+                let mut options: Vec<_> = MuteChoice::ALL.iter().map(|m| (Some(*m), m.label())).collect();
+                if let Some(now) = &now {
+                    options.push((None, now));
+                }
+                let current = match mute {
+                    Mute::UntilTurnedOn => Some(MuteChoice::On),
+                    _ if now.is_some() => None,
+                    _ => Some(MuteChoice::Off),
+                };
+                let set = |choice: Option<MuteChoice>, s: &mut Settings| {
+                    if let Some(choice) = choice {
+                        s.prefs.notifications.mute = choice.mute();
+                    }
+                };
+                choice(label, &options, current, set, cx)
+            }
+            Control::DockBadge => {
+                let switch = Switch::new("dock-badge")
+                    .checked(settings.prefs.notifications.dock_badge)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.save(label, |s| s.prefs.notifications.dock_badge = on, cx);
+                    }));
+                div().debug_selector(|| "switch-dock-badge".to_string()).child(switch).into_any_element()
+            }
+            Control::Note(kind) => self.note_control(kind, cx),
             Control::Folder(folder) => self.folder_control(folder, cx),
             Control::CommitsAs => from_git(self.studio.as_ref().map(|s| &s.name), "Not set in git"),
             Control::Branch => from_git(self.studio.as_ref().map(|s| &s.branch), "No branch"),
@@ -272,6 +311,83 @@ impl SettingsPage {
             Control::Cost => return None,
             Control::Keys(keys) => div().font_family(MONO).text_color(t.mute).child(key_text(keys)).into_any_element(),
         })
+    }
+
+    fn macos(&self, cx: &App) -> (bool, Permission) {
+        self.ws.upgrade().map_or((false, Permission::Unknown), |ws| {
+            let notifier = &ws.read(cx).notifier;
+            (notifier.deliver.bundled(), notifier.permission)
+        })
+    }
+
+    pub(super) fn macos_text(&self, help: &str, cx: &App) -> String {
+        match self.macos(cx) {
+            (false, _) => "macOS notifications need the installed app, AI-SDP.app in Applications.".to_string(),
+            (_, Permission::Unknown) => "Checking…".to_string(),
+            (_, Permission::NotAsked) => format!("macOS asks you 1 time. {help}"),
+            (_, Permission::Refused) => {
+                "macOS does not allow notifications of AI-SDP. Turn them on in System Settings › \
+                Notifications › AI-SDP. The notes in the app still work."
+                    .to_string()
+            }
+            (_, Permission::Allowed) => help.to_string(),
+        }
+    }
+
+    fn macos_control(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (bundled, permission) = self.macos(cx);
+        if !bundled {
+            return None;
+        }
+        let first = match permission {
+            Permission::NotAsked => Some(
+                small("allow-notes", "Allow notifications", "Allow notifications")
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_macos(cx))),
+            ),
+            Permission::Allowed => {
+                Some(small("test-note", "Send a test notification", "Send a test notification").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        let _ = this.ws.update(cx, |ws, cx| ws.send_test_note(window, cx));
+                    },
+                )))
+            }
+            _ => None,
+        };
+        let open = small("system-settings", "Open System Settings", "Open the notifications in System Settings")
+            .on_click(|_, _, cx| cx.open_url(SYSTEM_SETTINGS));
+        Some(h_flex().flex_wrap().gap_2().children(first).child(open).into_any_element())
+    }
+
+    /// macOS opens its dialog only when it has no answer yet.
+    fn ask_macos(&mut self, cx: &mut Context<Self>) {
+        let _ = self.ws.update(cx, |ws, cx| ws.read_permission(true, cx));
+    }
+
+    fn note_control(&mut self, kind: NoteKind, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = &SettingsStore::settings(cx).prefs.notifications;
+        let in_app = kind.has_in_app().then(|| ("In app", !prefs.in_app_off.contains(&kind)));
+        let macos = kind.has_system().then(|| ("macOS", !prefs.system_off.contains(&kind)));
+        let switch = |(place, on): (&'static str, bool)| {
+            let id = SharedString::from(format!("note-{kind:?}-{place}"));
+            let selector = id.to_string();
+            let name = format!("{}: {place}", kind.label());
+            let switch = Switch::new(id).checked(on).label(place).accessibility_label(name).on_click(cx.listener(
+                move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    let system = place == "macOS";
+                    let change = |s: &mut Settings| {
+                        let prefs = &mut s.prefs.notifications;
+                        let off = if system { &mut prefs.system_off } else { &mut prefs.in_app_off };
+                        _ = if on { off.remove(&kind) } else { off.insert(kind) };
+                    };
+                    if this.save(kind.label(), change, cx) && on && system {
+                        this.ask_macos(cx);
+                    }
+                },
+            ));
+            div().debug_selector(move || selector).child(switch)
+        };
+        h_flex().gap_4().children(in_app.map(&switch)).children(macos.map(&switch)).into_any_element()
     }
 
     fn text_control(&mut self, field: Field, cx: &mut Context<Self>) -> AnyElement {

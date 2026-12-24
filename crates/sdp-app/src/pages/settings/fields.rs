@@ -1,6 +1,6 @@
 //! The rows of the Settings page, and the rules of its text fields.
 
-use sdp_core::{MAX_RUN_MINUTES, MAX_RUN_USD, MIN_RUN_MINUTES, MIN_RUN_USD, valid_model_name};
+use sdp_core::{MAX_RUN_MINUTES, MAX_RUN_USD, MIN_RUN_MINUTES, MIN_RUN_USD, NoteKind, valid_model_name};
 
 use crate::settings::Settings;
 use crate::shell::actions::has_feature;
@@ -8,13 +8,14 @@ use crate::shell::pages::SettingsSection;
 use crate::shell::prefs::LevelModels;
 use crate::shell::shortcuts::{SHORTCUTS, display_keys};
 
-/// The sections of the list. Notifications joins when it has its rows.
-pub const SECTIONS: [SettingsSection; 7] = [
+/// The sections of the list.
+pub const SECTIONS: [SettingsSection; 8] = [
     SettingsSection::General,
     SettingsSection::Look,
     SettingsSection::Studio,
     SettingsSection::Models,
     SettingsSection::Limits,
+    SettingsSection::Notifications,
     SettingsSection::Shortcuts,
     SettingsSection::About,
 ];
@@ -175,6 +176,12 @@ pub enum Control {
     Busy,
     Cost,
     LowerLevel,
+    /// The permission of macOS.
+    MacOs,
+    Mute,
+    DockBadge,
+    /// The switches "In app" and "macOS" of 1 kind.
+    Note(NoteKind),
     Keys(&'static str),
 }
 
@@ -239,7 +246,7 @@ pub fn rows() -> Vec<Row> {
         text(S::Limits, "", Field::Minutes, "5 to 120 minutes."),
         text(S::Limits, "", Field::RunUsd, "$0.10 to $50, or Off. A score and a feature list have a time limit only."),
         row(S::Limits, "", "Today and the last 7 days", "", C::Cost),
-        // `Field::DayWarn` gets its row with the notifications. Until then nothing sends the warning.
+        text(S::Limits, "", Field::DayWarn, "$0.01 or more, or Off. An alert and a notification, once a day."),
         text(
             S::Limits,
             "",
@@ -254,7 +261,26 @@ pub fn rows() -> Vec<Row> {
             "The limit is the usage limit of your Claude plan.",
             C::LowerLevel,
         ),
+        row(S::Notifications, "", "macOS notifications", "They show while another app is in front.", C::MacOs),
+        row(
+            S::Notifications,
+            "",
+            "Mute notifications",
+            "Alerts, Home and the Dock badge stay. To mute 1 project, use its menu in the sidebar.",
+            C::Mute,
+        ),
+        row(S::Notifications, "", "Number on the Dock icon", "It counts the things that wait on you.", C::DockBadge),
     ];
+    let help = |kind: NoteKind| match kind {
+        NoteKind::RunFailed | NoteKind::RunsDone => "1 for each stage, when its last run ends.",
+        NoteKind::GatePassed => "The stage is ready to lock.",
+        NoteKind::WaitsOnYou => "A new row in \"Needs you\" on Home.",
+        NoteKind::PushFailed | NoteKind::Limit => "In the app, this is an alert under the top bar.",
+        NoteKind::Badge => "In the app only.",
+    };
+    rows.extend(
+        NoteKind::ALL.map(|kind| row(S::Notifications, "Tell me about", kind.label(), help(kind), C::Note(kind))),
+    );
     let keys = SHORTCUTS.iter().filter(|s| has_feature(s.id));
     rows.extend(keys.map(|s| row(S::Shortcuts, "", s.label, "", C::Keys(s.keys.unwrap_or_default()))));
     rows

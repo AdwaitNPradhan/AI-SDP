@@ -6,6 +6,7 @@ use sdp_core::{
 
 use super::{Field, Folder, SettingsPage, push_label};
 use crate::shell::checks::{CommandRunner, RunOutput};
+use crate::shell::deliver::{Permission, fake::Fake};
 use crate::shell::pages::{Page, SettingsSection};
 use crate::shell::store::SettingsStore;
 use crate::test_util::TestEngine;
@@ -111,11 +112,88 @@ fn a_wrong_number_is_not_saved(cx: &mut TestAppContext) {
     let rule = "Use an amount of $0.01 or more, or Off.";
     enter(&page, Field::DayPause, "0.001", cx);
     assert_eq!(error(&page, Field::DayPause.label(), cx).as_deref(), Some(rule));
-    // This one has no row yet.
-    let mut settings = crate::settings::Settings::new("/s".into());
-    assert_eq!(Field::DayWarn.set("0.001", &mut settings), Err(rule));
-    assert_eq!(Field::DayWarn.set("0.01", &mut settings), Ok(()));
+    enter(&page, Field::DayWarn, "0.001", cx);
+    assert_eq!(error(&page, Field::DayWarn.label(), cx).as_deref(), Some(rule));
     assert!(!saved(&te).contains("run_") && !saved(&te).contains("day_") && !saved(&te).contains("question"));
+}
+
+#[gpui_kit::test]
+fn the_warning_about_the_cost_has_a_row(cx: &mut TestAppContext) {
+    let (te, _ws, page, cx) = start(SettingsSection::Limits, cx);
+    assert!(cx.debug_bounds("row-Warn me when today's cost passes").is_some());
+    assert_eq!(text(&page, Field::DayWarn, cx), "Off");
+    enter(&page, Field::DayWarn, "5", cx);
+    assert_eq!(text(&page, Field::DayWarn, cx), "$5.00");
+    assert!(saved(&te).contains("day_warn_usd = 5.0"), "{}", saved(&te));
+}
+
+/// The Notifications section on a macOS of the test.
+fn with_macos(fake: &std::rc::Rc<Fake>, cx: &mut TestAppContext, check: impl FnOnce(Shown)) {
+    let (te, ws, page, cx) = start(SettingsSection::Notifications, cx);
+    ws.update(cx, |ws, cx| {
+        ws.notifier.deliver = fake.clone();
+        ws.read_permission(false, cx);
+    });
+    cx.run_until_parked();
+    check((te, ws, page, cx));
+}
+
+#[gpui_kit::test]
+fn each_kind_has_its_switches(cx: &mut TestAppContext) {
+    let fake = Fake::new(true, Permission::NotAsked, Permission::Allowed);
+    with_macos(&fake, cx, |(te, _ws, _page, cx)| {
+        assert!(cx.debug_bounds("note-Badge-In app").is_some() && cx.debug_bounds("note-Badge-macOS").is_none());
+        assert!(cx.debug_bounds("note-Limit-In app").is_none() && cx.debug_bounds("note-Limit-macOS").is_some());
+        click("note-RunsDone-In app", cx);
+        assert!(saved(&te).contains("in_app_off = [\"runs_done\"]"), "{}", saved(&te));
+        click("note-RunsDone-macOS", cx);
+        assert!(saved(&te).contains("system_off = [\"runs_done\"]"), "{}", saved(&te));
+        click("note-RunsDone-In app", cx);
+        assert_eq!(fake.asked.get(), 0, "only a macOS switch that goes on asks");
+        click("note-RunsDone-macOS", cx);
+        assert_eq!(fake.asked.get(), 1);
+        assert!(!saved(&te).contains("runs_done"), "{}", saved(&te));
+        click("switch-dock-badge", cx);
+        assert!(saved(&te).contains("dock_badge = false"), "{}", saved(&te));
+        pick("menu-Mute notifications", "down down down down enter", cx);
+        assert!(saved(&te).contains("until_turned_on"), "{}", saved(&te));
+        pick("menu-Mute notifications", "down down enter", cx);
+        cx.update(|_, cx| {
+            let mute = SettingsStore::settings(cx).prefs.notifications.mute;
+            assert!(matches!(mute, sdp_core::Mute::Until(_)), "{mute:?}");
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn the_section_asks_macos_and_sends_a_test(cx: &mut TestAppContext) {
+    let fake = Fake::new(true, Permission::NotAsked, Permission::Allowed);
+    with_macos(&fake, cx, |(_te, _ws, _page, cx)| {
+        assert_eq!(fake.asked.get(), 0);
+        assert!(cx.debug_bounds("test-note").is_none());
+        click("allow-notes", cx);
+        assert_eq!(fake.asked.get(), 1);
+        click("test-note", cx);
+        assert_eq!(fake.lines(), ["AI-SDP — This is a test notification."]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_refused_permission_says_where_to_change_it(cx: &mut TestAppContext) {
+    let fake = Fake::new(true, Permission::Refused, Permission::Refused);
+    with_macos(&fake, cx, |(_te, ws, page, cx)| {
+        let text = |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.macos_text("help", cx));
+        assert!(text(cx).contains("System Settings › Notifications › AI-SDP"), "{}", text(cx));
+        assert!(cx.debug_bounds("allow-notes").is_none() && cx.debug_bounds("test-note").is_none());
+        assert!(cx.debug_bounds("system-settings").is_some());
+        ws.update(cx, |ws, cx| {
+            ws.notifier.deliver = Fake::new(false, Permission::Unknown, Permission::Unknown);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(text(cx), "macOS notifications need the installed app, AI-SDP.app in Applications.");
+        assert!(cx.debug_bounds("system-settings").is_none());
+    });
 }
 
 #[gpui_kit::test]
@@ -322,15 +400,12 @@ fn each_section_shows_its_rows_and_the_arrows_move_between_them(cx: &mut TestApp
         (SettingsSection::Studio, "row-Remote"),
         (SettingsSection::Models, "row-Score and Feature list"),
         (SettingsSection::Limits, "row-Runs at the same time"),
+        (SettingsSection::Notifications, "row-Work waits on you"),
         (SettingsSection::Shortcuts, "row-Keyboard shortcuts"),
         (SettingsSection::About, "about"),
-        // Its rows come with the notifications. Until then it is General.
-        (SettingsSection::Notifications, "row-Theme"),
     ] {
         ws.update(cx, |ws, cx| ws.open_page(Page::Settings(section), cx));
         cx.run_until_parked();
-        let row =
-            if section == SettingsSection::Notifications { "row-Score needed to pass, for new projects" } else { row };
         assert!(cx.debug_bounds(row).is_some(), "{section:?}");
     }
     // A search on About shows the rows that it finds, in place of About.
@@ -381,6 +456,29 @@ fn a_window_that_becomes_inactive_saves_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // Now the focus goes to another box.
     put(&page, Field::Questions, "5", cx);
+    assert!(saved(&te).contains("max_parallel = 2"), "{}", saved(&te));
+}
+
+/// The person comes back with a click on another control, before the window draws again.
+#[gpui_kit::test]
+fn a_click_that_also_activates_the_window_saves_the_box(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let (te, _ws, page, cx) = start(SettingsSection::Limits, cx);
+    put(&page, Field::Parallel, "2", cx);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(!saved(&te).contains("max_parallel"), "{}", saved(&te));
+    let position = cx.debug_bounds("switch-lower-level").unwrap().center();
+    cx.update(|window, cx| {
+        window.activate_window();
+        let button = MouseButton::Left;
+        let down = MouseDownEvent { button, position, click_count: 1, first_mouse: false, ..Default::default() };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent { button, position, click_count: 1, ..Default::default() };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    cx.run_until_parked();
+    assert!(saved(&te).contains("lower_level_near_limit = false"), "the click works: {}", saved(&te));
     assert!(saved(&te).contains("max_parallel = 2"), "{}", saved(&te));
 }
 

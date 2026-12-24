@@ -200,7 +200,7 @@ pub fn show_stage(
 }
 
 /// `SDP_SEED_PAGE=home|office|agents|settings` opens that page, `=prototype` that stage, and
-/// `=settings-look|studio|models|limits` that section.
+/// `=settings-look|studio|models|limits|notifications` that section.
 pub fn show_page(
     ws: &mut crate::views::workspace::Workspace,
     cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
@@ -218,9 +218,20 @@ pub fn show_page(
         Ok("settings-studio") => Page::Settings(SettingsSection::Studio),
         Ok("settings-models") => Page::Settings(SettingsSection::Models),
         Ok("settings-limits") => Page::Settings(SettingsSection::Limits),
+        Ok("settings-notifications") => Page::Settings(SettingsSection::Notifications),
         _ => return,
     };
     ws.open_page(page, cx);
+}
+
+/// `SDP_SEED_TOAST=1` shows a toast 2 seconds after the start, when the window is in front.
+pub fn show_toast(
+    ws: &mut crate::views::workspace::Workspace,
+    cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
+) {
+    if std::env::var_os("SDP_SEED_TOAST").is_some() {
+        ws.add_note(crate::shell::notifier::badge_note("Badge unlocked: First Lock".into()), cx);
+    }
 }
 
 /// Look checks: `SDP_SEED_CHAT=1` opens the second chat (0 is Main), `SDP_SEED_PICK=1` opens the picker.

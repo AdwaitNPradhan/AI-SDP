@@ -1,12 +1,14 @@
 //! First run: choose the studio repo and pass the setup checks. The agents ship with the app.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::pages::about::{Checks, Runner, mark};
+use crate::shell::deliver::{Deliver, MacOs, Permission};
 use crate::shell::store::SettingsStore;
 use crate::theme::{MONO, Tokens};
 
@@ -16,6 +18,8 @@ pub struct SetupDone;
 pub struct SetupView {
     checks: Entity<Checks>,
     error: Option<String>,
+    deliver: Rc<dyn Deliver>,
+    permission: Permission,
     _sub: Subscription,
 }
 
@@ -35,7 +39,34 @@ impl SetupView {
             }
             cx.notify();
         });
-        SetupView { checks, error, _sub: sub }
+        let deliver = Rc::new(MacOs);
+        let mut view = SetupView { checks, error, deliver, permission: Permission::Unknown, _sub: sub };
+        view.read_permission(false, cx);
+        view
+    }
+
+    /// `ask`: the person clicked "Allow notifications". Only then macOS can open its dialog.
+    fn read_permission(&mut self, ask: bool, cx: &mut Context<Self>) {
+        let answer = self.deliver.permission(ask, cx);
+        cx.spawn(async move |this, cx| {
+            let permission = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.permission = permission;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the row of the notifications says. None: it has the button.
+    fn notes_text(&self) -> Option<&'static str> {
+        match self.permission {
+            _ if !self.deliver.bundled() => Some("Needs the installed app."),
+            Permission::Unknown => Some("Checking…"),
+            Permission::NotAsked => None,
+            Permission::Refused => Some("Off. Turn them on in System Settings › Notifications › AI-SDP."),
+            Permission::Allowed => Some("Notifications are on."),
+        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -111,6 +142,18 @@ impl Render for SetupView {
                     .label("Choose folder…")
                     .on_click(cx.listener(|this, _, _, cx| this.checks.update(cx, |c, cx| c.pick_studio(cx)))),
             );
+        let notes = match self.notes_text() {
+            Some(text) => div().text_xs().text_color(t.mute).child(text).into_any_element(),
+            None => Button::new("allow-notes")
+                .debug_selector(|| "allow-notes".to_string())
+                .small()
+                .outline()
+                .label("Allow notifications")
+                .on_click(cx.listener(|this, _, _, cx| this.read_permission(true, cx)))
+                .into_any_element(),
+        };
+        let notes =
+            h_flex().gap_3().child(div().flex_1().min_w_0().child("Tell me when work waits on me")).child(notes);
         let card = v_flex()
             .w(px(560.))
             .m_auto()
@@ -130,6 +173,7 @@ impl Render for SetupView {
             .child(folder)
             .child(self.checks.clone())
             .children(way_out)
+            .child(notes)
             .children(self.error.clone().map(|e| div().text_color(t.danger).child(e)))
             .child(
                 v_flex().items_end().child(
@@ -239,6 +283,30 @@ mod tests {
         cx.run_until_parked();
         assert!(ready(&view, cx));
         assert_eq!(check(&view, CheckId::Agents, cx).text, "1 agents, 0 yours");
+    }
+
+    #[gpui_kit::test]
+    fn macos_asks_only_after_the_click(cx: &mut TestAppContext) {
+        use crate::shell::deliver::{Permission, fake::Fake as MacOs};
+        let (d, _) = settings(cx);
+        let (view, cx) = view(&Fake::good(), d.path(), cx);
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.notes_text(), Some("Needs the installed app.")));
+        assert!(cx.debug_bounds("allow-notes").is_none());
+        for (answer, text) in [(Permission::Allowed, "are on"), (Permission::Refused, "System Settings")] {
+            let macos = MacOs::new(true, Permission::NotAsked, answer);
+            view.update(cx, |v, cx| {
+                v.deliver = macos.clone();
+                v.read_permission(false, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(macos.asked.get(), 0);
+            let button = cx.debug_bounds("allow-notes").expect("the button");
+            cx.simulate_click(button.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(macos.asked.get(), 1);
+            view.read_with(cx, |v, _| assert!(v.notes_text().unwrap().contains(text)));
+        }
     }
 
     #[gpui_kit::test]

@@ -12,12 +12,14 @@ use sdp_core::{Memory, StageKind};
 use super::achievements::render_xp;
 use super::parts::stage_dots;
 use super::workspace::Workspace;
+use crate::shell::notifier::prefs;
 use crate::shell::pages::{Page, SettingsSection, page_title};
 use crate::state::{current_stage, stage_mark, status_name};
 use crate::theme::{MONO, Tokens};
 
 pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) -> impl IntoElement {
     let on_stage = ws.page == Page::Stage;
+    let muted = prefs(cx).muted_projects;
     let mut list = v_flex().gap_2();
     for p in &ws.projects {
         let slug = p.config.slug.clone();
@@ -45,7 +47,9 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                         .text_color(if shown.is_some() { t.ink } else { t.mute })
                         .child(p.config.name.clone()),
                 )
-                .child(stage_dots(&dots, active, t)),
+                .children(muted.contains(&slug).then(|| div().text_xs().text_color(t.mute).child("Muted")))
+                .child(stage_dots(&dots, active, t))
+                .child(row_menu(&slug, &p.config.name, muted.contains(&slug), cx)),
         );
         if shown.is_some() {
             for (stage, state) in &p.stages {
@@ -117,8 +121,31 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         .children(render_xp(ws, t, cx))
 }
 
+/// The menu of a project row.
+fn row_menu(slug: &str, name: &str, muted: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let (me, slug) = (cx.weak_entity(), slug.to_string());
+    let id = format!("project-menu-{slug}");
+    let button = Button::new(SharedString::from(&id))
+        .xsmall()
+        .ghost()
+        .label("⋯")
+        .accessibility_label(format!("Menu of {name}"))
+        .dropdown_menu(move |menu, _, _| {
+            let (me, slug) = (me.clone(), slug.clone());
+            menu.item(PopupMenuItem::new("Mute notifications").checked(muted).on_click(move |_, _, cx| {
+                let _ = me.update(cx, |ws, cx| ws.toggle_project_mute(&slug, cx));
+            }))
+        });
+    // The row below opens the project at a click.
+    div()
+        .id(SharedString::from(format!("{id}-box")))
+        .debug_selector(move || id)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(button)
+}
+
 /// The things that need the person: the rows of "Needs you" on Home.
-fn waits_on_you(ws: &Workspace, cx: &App) -> usize {
+pub fn waits_on_you(ws: &Workspace, cx: &App) -> usize {
     ws.alerts.len() + ws.home.read(cx).data.as_ref().map_or(0, |d| d.needs.len())
 }
 

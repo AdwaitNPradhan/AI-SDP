@@ -26,6 +26,7 @@ use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 use pages::about::Runner;
 use pages::settings::WorkspaceEvent;
 use settings::{Settings, run_limits};
+use shell::notifier::{render_muted, render_toast};
 use shell::pages::Page;
 use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
 use shell::{checks, programs};
@@ -126,6 +127,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        shell::dock_badge::set_badge(0); // the count of the engine before
         let runner = self.runner.clone();
         let setup = cx.new(|cx| SetupView::new(error, studio, runner, cx));
         let sub = cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
@@ -234,6 +236,8 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_page);
+                #[cfg(feature = "dev-seed")]
+                ws.update(cx, dev_seed::show_toast);
                 let runner = self.runner.clone();
                 let back_to = self.return_to.take();
                 ws.update(cx, |ws, cx| {
@@ -344,6 +348,10 @@ impl Render for AppRoot {
             }
             _ => None,
         };
+        let (toast, muted) = match &self.screen {
+            Screen::Work(ws) => (render_toast(ws, t, cx), render_muted(ws, t, cx)),
+            _ => (None, None),
+        };
         // Clear space after the window buttons. In full screen they are gone, and the library's padding stays.
         let bar = TitleBar::new().h(px(48.)).when(!window.is_fullscreen(), |bar| bar.pl(px(88.))).child(
             h_flex()
@@ -353,7 +361,8 @@ impl Render for AppRoot {
                 .child(self.mark(t, cx))
                 .children(self.back(t, cx))
                 .children(title.map(|s| div().text_sm().text_color(t.mute).child(s)))
-                .child(div().flex_1())
+                .child(div().flex_1().min_w_0().flex().justify_center().children(toast))
+                .children(muted)
                 .children(summary.map(|button| div().when(no_note, |d| d.pr_4()).child(button)))
                 .children(usage),
         );
