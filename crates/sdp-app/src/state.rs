@@ -304,7 +304,7 @@ mod tests {
     use super::*;
     use gpui_kit::ImageFormat;
     use sdp_agents::{AgentEvent, EngineUpdate};
-    use sdp_core::StageStatus;
+    use sdp_core::{StageStatus, web_link};
 
     #[test]
     fn waiting_until_spawned() {
