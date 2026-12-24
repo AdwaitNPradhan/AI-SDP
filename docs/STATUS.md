@@ -4,11 +4,11 @@ Last update: 2026-12-24 11:15
 
 **The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
 
-| Part | State at 11:15 |
+| Part | State at 11:41 |
 |---|---|
-| Milestone 2 | 12 of 23 tasks are on branch `milestone-2`. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
+| Milestone 2 | 12 of 23 tasks are on branch `milestone-2`, formatted and free of lint warnings. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
 | App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
-| Office view | Spec written and reviewed. Phase A of the plan (the rules) is written and in build on branch `office-view`. The plan for the map itself is in work. |
+| Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built on branch `office-view`: 4 tasks, 39 tests pass, each task reviewed; the review of the last task runs. Nothing shows in the app yet. The plan for the map page itself is in work. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
 The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
@@ -61,6 +61,7 @@ The owner has 1 decision to make before anything else: how to use the allowance 
 | 11:13 | The sessions work again (the allowance came back at 09:10). The governor set 2 rules to make the allowance last: milestone 2 has priority, and each session runs at most 1 subagent at a time. |
 | 11:24 | The disk was full a second time and a build failed for it. The governor freed 9 GB (decision 25). |
 | 11:30 | Office view: phase A of the plan is written (4 tasks, the pure rules). The first builder works on it. |
+| 11:41 | Office view: the 4 tasks of phase A are built (39 tests). The review of task 3 found 1 fault (2 runs with the same start time could change places); it is fixed. Look check of milestone 2 in light and dark: it works; 3 small findings went to its builder. |
 
 Sessions that work now:
 
