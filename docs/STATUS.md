@@ -8,7 +8,7 @@ Last update: 2026-12-24 11:15
 |---|---|
 | Milestone 2 | 12 of 23 tasks are on branch `milestone-2`. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
 | App shell | Spec (revision 2), plan part 1 and empty module files are on its branch. No working code yet. Not on `main`. No `.app` was built. |
-| Office view | Spec written and reviewed. The plan is in work. No code yet. Branch `office-view` is ready for the build. |
+| Office view | Spec written and reviewed. Phase A of the plan (the rules) is written and in build on branch `office-view`. The plan for the map itself is in work. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
 The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
@@ -59,6 +59,8 @@ The owner has 1 decision to make before anything else: how to use the allowance 
 | 05:00 | The docs are on `main` and pushed (`2ee4180..e189080`, docs only). The research notes are now in `docs/research/`. The disk was almost full; see section 7. |
 | 05:05 | The usage allowance of the account ran out (it was used up in less than 1 hour by 3 sessions with many parallel subagents). Every session stopped: the governor, both builders and their subagents. The plan for the office view and the plan for milestone 3 part 1 were in work and were cut off. |
 | 11:13 | The sessions work again (the allowance came back at 09:10). The governor set 2 rules to make the allowance last: milestone 2 has priority, and each session runs at most 1 subagent at a time. |
+| 11:24 | The disk was full a second time and a build failed for it. The governor freed 9 GB (decision 25). |
+| 11:30 | Office view: phase A of the plan is written (4 tasks, the pure rules). The first builder works on it. |
 
 Sessions that work now:
 
@@ -96,6 +98,8 @@ Each line is a decision that the owner can change. The reason is after the dash.
 21. **The office map never shows a number of its own.** Each count, text, time and cost comes from the same source as the chat, the Summary and Home. A live run shows no cost and no timer on the map, because the cost is known only at the end.
 22. **Feature research can search the web but can no longer open any page that it wants.** A line in a client's plan, or a web page, could tell the research agent to open an address that carries the plan text to another server. Milestone 2 made question research search-only for this reason; this decision does the same for feature research. Cost: a research report rests on search results, not on full pages. Page fetch can come back as a setting that is off by default.
 23. **A plan review can list at most 60 features.** Each feature starts 1 research run, and a plan text could ask for 300.
+24. **For the office view, a mid model types the code that the plan already holds in full, and a strong model reviews each task.** The plan itself (with the complete code and tests) came from the strongest model. Reason: the usage allowance ran out once; typing needs no design judgment; the tests and the reviews catch a typing fault. The builders of milestone 2 and of the app shell keep their own settings.
+25. **The governor deleted 2 build caches to free the disk**: its own (6 GB, 04:57) and the old debug cache of the main checkout (7 GB, 11:25, after the disk was full a second time and no build used it). The release build of the main checkout stays, because a running app uses it. A build makes a cache again when it needs it.
 
 All decisions inside milestone 3 are in its spec, under "Calls made by the governor" (37 calls). All decisions inside the office view are in its spec, under the same heading (18 calls).
 
@@ -187,7 +191,7 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 7. What the owner must do
 
-- **Decide how to use the usage allowance of the account.** With 3 sessions on the strongest model and many parallel subagents, a 5-hour allowance lasted less than 1 hour (04:10 to 05:05). The owner cannot use the account either while it is empty. The governor now limits parallel work, so the allowance lasts longer but the work is slower. The rest (11 tasks and 10 fixes of milestone 2, the app shell, the office view) needs several more allowance windows at this rate. The options are: buy extra usage for the account; let the builders' subagents use a cheaper model; or keep the slow rate. Until the owner decides, the governor keeps the slow rate and the strongest model.
+- **Decide how to use the usage allowance of the account.** With 3 sessions on the strongest model and many parallel subagents, a 5-hour allowance lasted less than 1 hour (04:10 to 05:05). The owner cannot use the account either while it is empty. The governor now limits parallel work, so the allowance lasts longer but the work is slower. The rest (11 tasks and 10 fixes of milestone 2, the app shell, the office view) needs several more allowance windows at this rate. The options are: buy extra usage for the account; let the builders' subagents use a cheaper model; or keep the slow rate. Until the owner decides, the governor keeps the slow rate. The strongest model writes the specs, the plans and the reviews; a mid model types code that a plan already holds in full (decision 24).
 - **Free disk space.** The disk was at 100% at 04:56 (2 GB free of 460 GB). The governor deleted its own build folder (6 GB) and told the builders to build without debug information. A full build folder of this workspace is 6 to 7 GB, and each worktree has its own.
 - Sign and notarize the `.app` with the Apple Developer ID (steps will be in `README.md`).
 - Read section 3 and change any decision that is wrong. Start with decision 14 (how safe a build run is).
