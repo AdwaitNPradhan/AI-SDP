@@ -6,10 +6,12 @@ mod discuss;
 mod feature_lock;
 mod home;
 mod limits;
+mod office;
 mod private;
 
 pub use home::{HomeData, HomeProject, RecentLine, WorkingRun};
 pub use limits::{EngineProblem, RunLimits};
+pub use office::{OfficeData, OfficeRoom, RunRecord};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -934,6 +936,10 @@ impl Engine {
 
     /// Reads what the app rules (`sdp_core::flow`) need for one project.
     pub(crate) fn flow_data(&self, project: &str) -> Result<FlowData, EngineError> {
+        self.flow_with(project, self.runs(project)?)
+    }
+
+    fn flow_with(&self, project: &str, runs: Vec<RunBrief>) -> Result<FlowData, EngineError> {
         let cfg = self.studio.read_project(project)?;
         let mut stages = BTreeMap::new();
         for stage in StageKind::ALL {
@@ -950,7 +956,7 @@ impl Engine {
             estimate: feature_lock::read_estimate(self, project)?,
             answered: discuss::answered(self, project, StageKind::Discuss)?,
             web_answers,
-            runs: self.runs(project)?,
+            runs,
             limit: self.limit(),
             paused: self.paused_count(project),
         })
@@ -959,6 +965,11 @@ impl Engine {
     /// Every run of a project: stage by stage, chat by chat (Main first), each chat in start order.
     /// The held runs come last.
     pub fn runs(&self, project: &str) -> Result<Vec<RunBrief>, EngineError> {
+        Ok(self.run_records(project)?.into_iter().map(|r| r.brief).collect())
+    }
+
+    /// `runs`, with the times and the numbers of each run.
+    fn run_records(&self, project: &str) -> Result<Vec<RunRecord>, EngineError> {
         let live: HashMap<String, bool> =
             lock(&self.inner).live.iter().map(|(id, r)| (id.clone(), r.spawned)).collect();
         let ids: HashSet<String> = live.keys().cloned().collect();
@@ -979,23 +990,33 @@ impl Engine {
                     RunState::Ended(RunStatus::Cancelled) => RunDot::Cancelled,
                     RunState::Ended(RunStatus::Interrupted) => RunDot::Interrupted,
                 };
-                out.push(RunBrief {
+                let started = office::made_at(&run.run_id).unwrap_or(run.started);
+                let (ended, level, model, usage) = (run.ended, run.level, run.model, run.usage);
+                let brief = RunBrief {
                     run_id: run.run_id,
                     stage,
                     chat: chat.clone(),
                     agent: run.agent,
                     purpose: run.purpose,
                     state,
-                });
+                };
+                out.push(RunRecord { brief, started, ended, level, model, usage });
             }
         }
-        out.extend(lock(&self.inner).held.iter().filter(|h| h.info.project == project).map(|h| RunBrief {
-            run_id: h.info.run_id.clone(),
-            stage: h.info.stage,
-            chat: h.info.chat.clone(),
-            agent: h.info.agent.clone(),
-            purpose: h.info.purpose.clone(),
-            state: RunDot::Waiting,
+        out.extend(lock(&self.inner).held.iter().filter(|h| h.info.project == project).map(|h| RunRecord {
+            brief: RunBrief {
+                run_id: h.info.run_id.clone(),
+                stage: h.info.stage,
+                chat: h.info.chat.clone(),
+                agent: h.info.agent.clone(),
+                purpose: h.info.purpose.clone(),
+                state: RunDot::Waiting,
+            },
+            started: office::made_at(&h.info.run_id).unwrap_or_else(Utc::now),
+            ended: None,
+            level: Some(h.info.level),
+            model: Some(h.info.model.clone()),
+            usage: None,
         }));
         Ok(out)
     }

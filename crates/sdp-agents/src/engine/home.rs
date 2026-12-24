@@ -192,7 +192,7 @@ fn unreadable(slug: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use chrono::{Duration, Utc};
@@ -201,7 +201,7 @@ mod tests {
 
     use crate::{Engine, EngineConfig, RunLimits};
 
-    fn engine() -> (Arc<Engine>, tempfile::TempDir, tokio::runtime::Runtime) {
+    pub(in super::super) fn engine() -> (Arc<Engine>, tempfile::TempDir, tokio::runtime::Runtime) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let studio = dir.path().join("studio");
