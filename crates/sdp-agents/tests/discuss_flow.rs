@@ -999,3 +999,61 @@ async fn push_without_remote_reports_no_remote() {
     let h = Harness::new(&[], &[]);
     assert_eq!(h.engine.push_to_team().unwrap(), sdp_agents::PushOutcome::NoRemote);
 }
+
+/// The system prompt files of all runs, in no order.
+fn system_prompts(h: &Harness) -> Vec<String> {
+    let file = |call: &Vec<String>| {
+        let i = call.iter().position(|a| a == "--system-prompt-file").unwrap();
+        std::fs::read_to_string(&call[i + 1]).unwrap()
+    };
+    h.calls().iter().map(file).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_prompt_has_gate_brief() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    h.send("@product-manager are we ready to lock?").unwrap();
+    h.until_runs_end(1).await;
+    let prompt = system_prompts(&h).pop().unwrap();
+    assert!(prompt.contains("Gate for Discuss: 1 of 3 checks met. Missing: score 80"), "{prompt}");
+    assert!(prompt.contains("Only the person locks."));
+}
+
+/// The person can ask any agent of the library. It reads the files and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_from_outside_the_stage_can_answer() {
+    let mut h = Harness::new(&["text.jsonl"], &[]);
+    let inside = h.engine.stage_agents(SLUG, StageKind::Discuss);
+    let outside = h.engine.agents().find(|a| !inside.contains(&a.id)).unwrap().id.clone();
+    h.send(&format!("@{outside} what do you think?")).unwrap();
+    let entries = h.until_runs_end(1).await;
+    assert_eq!(started(&entries), [(outside.clone(), RunPurpose::Chat)]);
+    let level = |e: &ThreadEntry| match e {
+        ThreadEntry::RunStarted { level, .. } => *level,
+        _ => None,
+    };
+    assert_eq!(entries.iter().find_map(level), Some(sdp_core::Level::Balanced));
+    let call = h.calls().pop().unwrap().join(" ");
+    assert!(!call.contains("Web") && !call.contains("Bash") && call.contains("Read"), "{call}");
+    // Only the whole id: a part of a name from outside the stage is a guess.
+    assert!(h.send(&format!("@{} hi", &outside[..outside.len() - 1])).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_starts_again_for_what_has_no_result() {
+    let seq = ["schema-v2.jsonl", "research.jsonl", "error.jsonl", "research.jsonl", "research.jsonl"];
+    let mut h = Harness::new(&seq, &[]);
+    h.send("Here is the plan").unwrap();
+    h.until_runs_end(3).await;
+    h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap();
+    let entries = h.until_runs_end(1).await;
+    let runs = started(&entries);
+    let [(_, RunPurpose::Research { feature })] = runs.as_slice() else { panic!("{runs:?}") };
+    let err = h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap_err();
+    assert!(err.to_string().contains("Every feature has its research"), "{err}");
+    // By name, also when it has a result.
+    h.engine.research_again(SLUG, StageKind::Discuss, Some(&feature.to_uppercase())).unwrap();
+    h.until_runs_end(1).await;
+    let err = h.engine.research_again(SLUG, StageKind::Discuss, Some("nope")).unwrap_err();
+    assert!(err.to_string().contains(feature), "it names the features: {err}");
+}

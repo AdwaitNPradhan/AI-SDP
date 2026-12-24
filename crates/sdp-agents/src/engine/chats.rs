@@ -8,9 +8,7 @@ use sdp_core::{
     StageKind, StageStatus, ThreadEntry, ThreadItem, fold_thread, is_uuid,
 };
 
-use super::{
-    Engine, EngineError, EngineUpdate, PersonMessage, RunInfo, SessionKey, lead, lock, new_run_id, route, stage_agents,
-};
+use super::{Engine, EngineError, EngineUpdate, PersonMessage, RunInfo, SessionKey, lead, lock, new_run_id};
 use crate::{SessionMode, ToolPolicy};
 
 const BRIEF_WORDS: usize = 600;
@@ -170,7 +168,7 @@ impl Engine {
         if let Some(msg) = then_send {
             // A text that no agent can get must not leave an empty chat behind.
             let cfg = self.studio.read_project(project)?;
-            route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
+            self.route(&msg.text, &cfg, stage)?;
         }
         let items = self.chat_items(project, stage, source.place())?;
         let row = items.iter().position(|i| i.is(at));

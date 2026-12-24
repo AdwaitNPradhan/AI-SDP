@@ -155,6 +155,44 @@ pub(super) fn retry_research(
     start_research(engine, project, stage, purpose, message.ok_or_else(gone)?)
 }
 
+pub(super) fn research_again(
+    engine: &Arc<Engine>,
+    project: &str,
+    stage: StageKind,
+    feature: Option<&str>,
+) -> Result<(), EngineError> {
+    let refuse = |text: String| Err(EngineError::NotAllowed(text));
+    let Some(review) = read_review(engine, project, stage)? else {
+        return refuse("There is no plan review yet, so there is nothing to research.".into());
+    };
+    let named = |name: &str| feature.is_none_or(|f| f.to_lowercase() == name.to_lowercase());
+    let picked: Vec<_> = review.features.iter().filter(|f| named(&f.name)).collect();
+    if let Some(feature) = feature
+        && picked.is_empty()
+    {
+        let names: Vec<_> = review.features.iter().map(|f| f.name.as_str()).collect();
+        return refuse(format!("No feature has the name {feature:?}. Features: {}.", names.join(", ")));
+    }
+    let mut started = 0;
+    for f in picked {
+        let purpose = RunPurpose::Research { feature: f.name.clone() };
+        let found = engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some();
+        if engine.purpose_live(project, stage, None, &purpose) || (found && feature.is_none()) {
+            continue;
+        }
+        start_research(engine, project, stage, purpose, research_message(f, &review.summary))?;
+        started += 1;
+    }
+    if feature.is_none() {
+        started += start_question_research(engine, project, stage, &review)?;
+    }
+    match (started, feature) {
+        (0, None) => refuse("Every feature has its research, or it is on the way.".into()),
+        (0, Some(feature)) => refuse(format!("Research on {feature:?} is running already.")),
+        _ => Ok(()),
+    }
+}
+
 /// The open questions that public sources can answer.
 fn for_the_web<'a>(
     review: &'a PlanReview,
@@ -177,13 +215,14 @@ fn web_answer_file(question_id: &str) -> String {
 }
 
 /// Starts web research for the open questions that public sources can answer, in question order.
-/// A question is skipped when it has an answer, a web answer, or a live research run.
+/// A question is skipped when it has an answer, a web answer, or a live research run. Gives the
+/// number of runs that it started.
 fn start_question_research(
     engine: &Arc<Engine>,
     project: &str,
     stage: StageKind,
     review: &PlanReview,
-) -> Result<(), EngineError> {
+) -> Result<usize, EngineError> {
     let answered = answered(engine, project, stage)?;
     let mut started = 0;
     for q in for_the_web(review, &answered) {
@@ -199,7 +238,7 @@ fn start_question_research(
         start_research(engine, project, stage, purpose, message)?;
         started += 1;
     }
-    Ok(())
+    Ok(started)
 }
 
 pub(super) fn after_question_research(

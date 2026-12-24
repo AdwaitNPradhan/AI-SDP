@@ -39,6 +39,11 @@ impl AgentLibrary {
         self.agents.get(id)
     }
 
+    /// All agents, by id.
+    pub fn iter(&self) -> impl Iterator<Item = &AgentDef> {
+        self.agents.values()
+    }
+
     pub fn len(&self) -> usize {
         self.agents.len()
     }

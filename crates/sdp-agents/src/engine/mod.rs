@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use sdp_core::{
-    AgentLibrary, AgentRef, ChatMeta, Event, EventKind, EventLog, GateReport, Level, LimitState, LimitStatus,
+    AgentDef, AgentLibrary, AgentRef, ChatMeta, Event, EventKind, EventLog, GateReport, Level, LimitState, LimitStatus,
     MachineCtx, Memory, ModelChoice, PlanReview, ProjectConfig, Refusal, RunBrief, RunDot, RunPurpose, RunState,
     RunStatus, RunUsage, StageAction, StageKind, StageState, StageStatus, Step, StoreError, Studio, Summary,
     ThreadEntry, ThreadItem, active_stage, apply, auto_level, compose_system_prompt, docx_to_markdown, fold_thread,
@@ -430,7 +430,7 @@ impl Engine {
         // The critic reads the input files as the plan. The text of a separate chat (a brief, for
         // example) is no part of the plan, so it stays a message.
         let paste = paste && chat.memory == Memory::Shared;
-        let (agent, mut agent_text) = route(&msg.text, stage_agents(&cfg, stage), &lead(&cfg, stage)?)?;
+        let (agent, mut agent_text) = self.route(&msg.text, &cfg, stage)?;
 
         let mut thread_text = msg.text.clone();
         if paste && msg.text.chars().count() > PASTE_LIMIT {
@@ -497,12 +497,42 @@ impl Engine {
         self.studio.stage_dir(project, stage)
     }
 
+    fn route(&self, text: &str, cfg: &ProjectConfig, stage: StageKind) -> Result<(String, String), EngineError> {
+        route(text, stage_agents(cfg, stage), &lead(cfg, stage)?, &self.library)
+    }
+
+    /// Every agent that the person can ask.
+    pub fn agents(&self) -> impl Iterator<Item = &AgentDef> {
+        self.library.iter()
+    }
+
+    /// The agents of a stage, the lead first.
+    pub fn stage_agents(&self, project: &str, stage: StageKind) -> Vec<String> {
+        let cfg = self.studio.read_project(project);
+        cfg.map(|c| stage_agents(&c, stage).iter().map(|a| a.agent.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Starts research of the latest review again: 1 feature by its name, or everything that has no
+    /// result and no live run.
+    pub fn research_again(
+        self: &Arc<Self>,
+        project: &str,
+        stage: StageKind,
+        feature: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        if self.studio.read_stage(project, stage)?.status == StageStatus::Locked {
+            return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to start runs.", stage.label())));
+        }
+        discuss::research_again(self, project, stage, feature)
+    }
+
     /// Some when a message with this text starts a gate run: the level of that run, which the
     /// person cannot change.
     pub fn fixed_level(&self, project: &str, stage: StageKind, chat: Option<&str>, text: &str) -> Option<Level> {
         let cfg = self.studio.read_project(project).ok()?;
         let chat = self.studio.read_chat_meta(project, stage, chat).ok()?;
-        let (agent, _) = route(text, stage_agents(&cfg, stage), &lead(&cfg, stage).ok()?).ok()?;
+        let (agent, _) = self.route(text, &cfg, stage).ok()?;
         let purpose = person_purpose(&cfg, stage, &chat, &agent);
         is_gate_run(&purpose).then(|| self.model_for(&cfg, stage, &agent, &purpose, None).0)
     }
@@ -984,7 +1014,10 @@ impl Engine {
             RunPurpose::QuestionResearch { .. } => include_str!("../prompts/question_research.md").to_string(),
             RunPurpose::ChatBrief => include_str!("../prompts/chat_brief.md").to_string(),
             // No run has the last purpose yet; it gets its own prompt with its feature.
-            RunPurpose::Chat | RunPurpose::FeatureList => include_str!("../prompts/chat.md").to_string(),
+            RunPurpose::Chat | RunPurpose::FeatureList => {
+                let gate = sdp_core::gate(info.stage, &self.flow_data(&info.project)?.input());
+                format!("{}\n{}", include_str!("../prompts/chat.md"), sdp_core::gate_brief(info.stage, &gate))
+            }
         };
         let run_dir = self.studio.project_dir(&info.project).join("runs").join(&info.run_id);
         let spec = RunSpec {
@@ -1340,13 +1373,17 @@ fn message_body(text: &str) -> &str {
     }
 }
 
-/// `@x rest` goes to the one agent whose id is `x` or starts with `x`; anything else goes to the lead.
-fn route(text: &str, agents: &[AgentRef], lead: &str) -> Result<(String, String), EngineError> {
+/// `@x rest` goes to the one agent whose id is `x` or, in the stage, starts with `x`; anything else
+/// goes to the lead. An agent from outside the stage needs its whole id.
+fn route(text: &str, agents: &[AgentRef], lead: &str, library: &AgentLibrary) -> Result<(String, String), EngineError> {
     let Some(rest) = text.strip_prefix('@') else { return Ok((lead.to_string(), text.to_string())) };
     let name = rest.split(char::is_whitespace).next().unwrap_or_default();
     let body = message_body(text).to_string();
     if let Some(a) = agents.iter().find(|a| a.agent == name) {
         return Ok((a.agent.clone(), body));
+    }
+    if let Some(a) = library.get(name) {
+        return Ok((a.id.clone(), body));
     }
     match agents.iter().filter(|a| a.agent.starts_with(name)).collect::<Vec<_>>().as_slice() {
         [a] if !name.is_empty() => Ok((a.agent.clone(), body)),

@@ -98,6 +98,12 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_chat);
+                // Look checks: SDP_SEED_TYPE=@pro puts this text in the box as if the person typed it.
+                #[cfg(feature = "dev-seed")]
+                if let Ok(text) = std::env::var("SDP_SEED_TYPE") {
+                    let composer = ws.read(cx).composer.clone();
+                    composer.update(cx, |c, cx| c.type_for_look(&text, window, cx));
+                }
                 self.screen = Screen::Work(ws);
             }
             Err(e) => {

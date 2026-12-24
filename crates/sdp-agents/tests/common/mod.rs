@@ -42,7 +42,7 @@ impl Harness {
 
         let agents = dir.path().join("agents");
         std::fs::create_dir_all(&agents).unwrap();
-        for id in [LEAD, "product-trend-researcher", "research-synthesist", "product-manager"] {
+        for id in [LEAD, "product-trend-researcher", "research-synthesist", "product-manager", "backend-architect"] {
             std::fs::write(
                 agents.join(format!("{id}.md")),
                 format!("---\nname: {id}\ndescription: Test.\n---\nYou are {id}.\n"),

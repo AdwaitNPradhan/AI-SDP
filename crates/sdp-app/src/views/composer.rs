@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,6 +13,7 @@ use gpui_kit::*;
 use sdp_agents::{Engine, PersonMessage};
 use sdp_core::{Level, ModelChoice, RowKey};
 
+use super::popups::{COMMANDS, Command, Popup, Row, Trigger, filter_agents, parse_command, render_popup, trigger};
 use crate::state::{Place, is_image, save_pasted_image};
 use crate::theme::Tokens;
 
@@ -33,6 +34,8 @@ pub enum ComposerEvent {
     Notice(String),
     /// The sent text is in a new chat, with this id.
     Opened(String),
+    /// A `/` command that the workspace runs.
+    Command(Command),
 }
 
 /// What the person typed and attached, while something else is in the box.
@@ -65,6 +68,8 @@ pub struct Composer {
     load: Option<String>,
     /// The chats whose brief is already in the box or in a draft.
     briefed: HashSet<Place>,
+    /// The open list of agents or commands.
+    popup: Option<Popup>,
     /// Why the box takes no text. None: it is open.
     closed: Option<&'static str>,
     _subs: Vec<Subscription>,
@@ -76,11 +81,14 @@ impl Composer {
     pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Composer {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Paste a plan or ask a question. Use @name to ask one agent. ⌘↩ sends.")
+                .placeholder("Paste a plan or ask a question. @ for agents, / for commands. ⌘↩ sends.")
         });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
-            InputEvent::Change => this.update_fixed(cx),
+            InputEvent::Change => {
+                this.update_fixed(cx);
+                this.update_popup(cx);
+            }
             _ => {}
         });
         Composer {
@@ -94,6 +102,7 @@ impl Composer {
             drafts: HashMap::new(),
             load: None,
             briefed: HashSet::new(),
+            popup: None,
             closed: None,
             _subs: vec![sub],
         }
@@ -109,6 +118,78 @@ impl Composer {
             self.fixed = fixed;
             cx.notify();
         }
+    }
+
+    fn update_popup(&mut self, cx: &mut Context<Self>) {
+        let was = self.popup.take().is_some();
+        let input = self.input.read(cx);
+        let text = input.value();
+        if let (Some((kind, at)), Some(place)) = (trigger(&text, input.cursor()), &self.target) {
+            let query = &text[at.start + 1..at.end];
+            let rows = match kind {
+                Trigger::Agents => {
+                    let stage = self.engine.stage_agents(&place.project, place.stage);
+                    let lead = stage.first().cloned().unwrap_or_default();
+                    filter_agents(query, &stage, &lead, self.engine.agents()).into_iter().map(Row::Agent).collect()
+                }
+                Trigger::Commands => {
+                    let named = COMMANDS.into_iter().filter(|(name, _)| name[1..].starts_with(query));
+                    named.map(|(name, about)| Row::Command(name, about)).collect()
+                }
+            };
+            self.popup = Popup::new(rows, self.engine.agents().count());
+        }
+        if was || self.popup.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Puts the row in the box. A command that needs no more words runs at once.
+    pub fn pick(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.popup.take().and_then(|p| p.rows.into_iter().nth(row)) else { return };
+        let (text, cursor) = (self.input.read(cx).value(), self.input.read(cx).cursor());
+        // The cursor can be somewhere else by now.
+        if let Some((_, at)) = trigger(&text, cursor) {
+            let word = match &row {
+                Row::Agent(a) => format!("@{} ", a.id),
+                Row::Command(name, _) => format!("{name} "),
+            };
+            // A command that runs takes the whole text out of the box: it must not take a message with it.
+            let alone = text[at.end..].trim().is_empty();
+            let (before, after) = (format!("{}{word}", &text[..at.start]), text[at.end..].trim_start().to_string());
+            self.input.update(cx, |s, cx| {
+                // `insert` leaves the cursor behind the new text.
+                s.set_value(after, window, cx);
+                s.insert(before, window, cx);
+                s.focus(window, cx);
+            });
+            self.update_fixed(cx);
+            if matches!(row, Row::Command(name, _) if alone && !["/research", "/model", "/features"].contains(&name)) {
+                self.send(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_edit(cx) {
+            self.load = Some(String::new());
+        }
+        self.settle(window, cx);
+        match command {
+            Command::Model(choice) => self.choose_model(choice, cx),
+            // An edit is over now, and the draft before it is back in the box.
+            Command::Help if !self.text(cx).is_empty() => {
+                let names = COMMANDS.map(|(name, _)| name).join(" ");
+                cx.emit(ComposerEvent::Notice(format!("Commands: {names}")));
+            }
+            Command::Help => {
+                self.input.update(cx, |s, cx| s.insert("/", window, cx));
+                self.update_popup(cx);
+            }
+            command => cx.emit(ComposerEvent::Command(command)),
+        }
+        cx.notify();
     }
 
     fn text(&self, cx: &App) -> String {
@@ -199,6 +280,7 @@ impl Composer {
 
     pub fn set_target(&mut self, target: Option<Place>, closed: Option<&'static str>, cx: &mut Context<Self>) {
         if self.target != target {
+            self.popup = None;
             let next = target.as_ref().and_then(|t| self.drafts.remove(t)).unwrap_or_default();
             let left = self.swap(next, cx);
             if let Some(place) = self.target.take() {
@@ -216,6 +298,15 @@ impl Composer {
         let mut text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
+        }
+        self.popup = None;
+        match parse_command(&text) {
+            Some(Ok(command)) => return self.run_command(command, window, cx),
+            Some(Err(help)) => {
+                cx.emit(ComposerEvent::Notice(help));
+                return cx.notify();
+            }
+            None => {}
         }
         if text.is_empty() {
             text = "See the attached files.".to_string();
@@ -259,6 +350,18 @@ impl Composer {
         self.input.clone()
     }
 
+    #[cfg(feature = "dev-seed")]
+    pub fn type_for_look(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
+        self.input.update(cx, |s, cx| s.insert(text.to_string(), window, cx));
+        self.update_popup(cx);
+    }
+
+    #[cfg(test)]
+    pub fn popup_for_test(&self) -> Option<&Popup> {
+        self.popup.as_ref()
+    }
+
     #[cfg(test)]
     pub fn enabled_for_test(&self) -> bool {
         self.closed.is_none() && self.target.is_some()
@@ -275,6 +378,14 @@ impl Composer {
             });
         })
         .detach();
+    }
+
+    fn step_popup(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(popup) = &mut self.popup {
+            popup.step(down);
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     /// ⌘V with a picture and no text on the clipboard attaches the picture. Text always pastes
@@ -378,6 +489,7 @@ impl Render for Composer {
             );
         let field = v_flex()
             .id("composer")
+            .relative()
             .w_full()
             .max_w(px(760.))
             .gap_2()
@@ -387,6 +499,21 @@ impl Render for Composer {
             .border_color(t.line)
             .bg(t.card)
             .capture_action(cx.listener(|this, _: &Paste, _, cx| this.paste_image(cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step_popup(true, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_popup(false, cx)))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if let Some(now) = this.popup.as_ref().map(|p| p.now).filter(|_| !enter.secondary && !enter.shift) {
+                    cx.stop_propagation();
+                    this.pick(now, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.popup.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .children(self.popup.as_ref().map(|p| render_popup(p, t, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths());
                 cx.notify();

@@ -12,6 +12,7 @@ use sdp_core::{ChatMeta, Memory, RowKey, StageKind, Step, StepAction, Summary, T
 use super::composer::{Composer, ComposerEvent};
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
+use super::popups::Command;
 use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
@@ -79,6 +80,7 @@ impl Workspace {
         let sub = cx.subscribe(&composer, |this, _, ev: &ComposerEvent, cx| {
             match (ev, this.selected.clone()) {
                 (ComposerEvent::Notice(text), _) => this.notice = Some(text.clone()),
+                (ComposerEvent::Command(command), Some((slug, stage))) => this.run_command(command, &slug, stage, cx),
                 (ComposerEvent::Opened(chat), Some((slug, stage))) => {
                     this.open_chat(slug, stage, Some(chat.clone()), cx)
                 }
@@ -319,6 +321,43 @@ impl Workspace {
             }
             StepAction::OpenStage(stage) => self.select(slug, stage, cx),
             _ => self.summary = summary,
+        }
+        cx.notify();
+    }
+
+    /// The person typed a command. Lock and Pass ask first, as their buttons do.
+    fn run_command(&mut self, command: &Command, slug: &str, stage: StageKind, cx: &mut Context<Self>) {
+        let refused = |e: sdp_agents::EngineError| Some(format!("Not done: {e}"));
+        match command {
+            Command::Score => self.notice = self.engine.rescore(slug, stage).err().and_then(refused),
+            Command::Research(feature) => {
+                self.notice = self.engine.research_again(slug, stage, feature.as_deref()).err().and_then(refused)
+            }
+            Command::Answers => self.run_step(StepAction::AnswerQuestions, cx),
+            Command::Summary => self.set_summary_open(true, cx),
+            Command::New => self.new_chat(Memory::Shared, None, cx),
+            Command::Lock | Command::Pass => {
+                let lock = *command == Command::Lock;
+                let live = self.engine.live_runs(slug, stage);
+                let Some(view) = &self.view else { return };
+                let can = header_actions(&view.state, view.next_state.as_ref(), live);
+                if if lock { can.lock } else { can.pass } {
+                    self.set_confirm(Some(if lock { Confirm::Lock } else { Confirm::Pass }), cx);
+                    return;
+                }
+                let needs: Vec<_> = view.gate.checks.iter().filter(|c| !c.ok && !c.needs.is_empty()).collect();
+                let needs = needs.iter().map(|c| c.needs.as_str()).collect::<Vec<_>>().join(" · ");
+                self.notice = Some(match (lock, needs.is_empty()) {
+                    (true, false) => format!("{} is not ready to lock. It needs: {needs}.", stage.label()),
+                    (true, true) if live > 0 => "Not now: runs are still live.".to_string(),
+                    (true, true) => format!("{} cannot be locked yet.", stage.label()),
+                    (false, false) => format!("Lock {} first. It needs: {needs}.", stage.label()),
+                    (false, true) => format!("Lock {} first.", stage.label()),
+                });
+            }
+            Command::Features(_) => self.notice = Some("/features works in Feature Lock only.".to_string()),
+            // The box does these itself.
+            Command::Model(_) | Command::Help => {}
         }
         cx.notify();
     }
@@ -1093,6 +1132,87 @@ mod tests {
         cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
         assert_eq!(box_text(&ws, cx), "@product-manager 2nd");
         ws.read_with(cx, |ws, _| assert!(ws.chat.is_some() && ws.chat != Some(id.clone())));
+    }
+
+    /// Types into the box like a person, key by key.
+    fn keys(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, text: &str) {
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.focus(window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn list(ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Option<(usize, String)> {
+        use crate::views::popups::Row;
+        ws.read_with(cx, |ws, cx| {
+            let popup = ws.composer.read(cx).popup_for_test()?;
+            let name = match &popup.rows[popup.now] {
+                Row::Agent(a) => a.id.clone(),
+                Row::Command(name, _) => name.to_string(),
+            };
+            Some((popup.rows.len(), name))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_agent_list_opens_and_puts_a_name_in_the_box(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let stage = te.engine.stage_agents("acme-crm", StageKind::Discuss);
+        keys(&ws, cx, "@");
+        assert_eq!(list(&ws, cx).unwrap().1, stage[0], "the lead");
+        cx.simulate_keystrokes("down");
+        assert_eq!(list(&ws, cx).unwrap().1, stage[1]);
+        cx.simulate_keystrokes("up up");
+        assert!(!stage.contains(&list(&ws, cx).unwrap().1), "it goes round to the last agent of all");
+        cx.simulate_keystrokes("escape");
+        assert_eq!((list(&ws, cx), box_text(&ws, cx).as_str()), (None, "@"));
+        keys(&ws, cx, "product-man");
+        cx.simulate_keystrokes("enter");
+        assert_eq!((list(&ws, cx), box_text(&ws, cx).as_str()), (None, "@product-manager "));
+        keys(&ws, cx, "hello");
+        assert_eq!(box_text(&ws, cx), "@product-manager hello", "the cursor is behind the name");
+        keys(&ws, cx, " @no-such-agent");
+        assert_eq!(list(&ws, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_command_runs_in_the_app_and_goes_to_no_agent(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let send = |ws: &gpui_kit::Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext, text: &str| {
+            type_in(ws, cx, text);
+            let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+            cx.update(|window, cx| composer.update(cx, |c, cx| c.send(window, cx)));
+            cx.run_until_parked();
+            ws.update(cx, |ws, _| ws.notice.take()).unwrap_or_default()
+        };
+        keys(&ws, cx, "/su");
+        assert_eq!(list(&ws, cx), Some((1, "/summary".to_string())));
+        cx.simulate_keystrokes("enter");
+        ws.read_with(cx, |ws, _| assert!(ws.summary.is_some()));
+        assert_eq!(box_text(&ws, cx), "");
+        send(&ws, cx, "/model fast");
+        type_in(&ws, cx, "@product-manager hi");
+        assert_eq!(ws.read_with(cx, |ws, cx| ws.composer.read(cx).model_label()), "Fast");
+        let said = send(&ws, cx, "/lock");
+        assert!(said.contains("not ready to lock. It needs: "), "{said}");
+        ws.read_with(cx, |ws, _| assert_eq!(ws.confirm, None));
+        assert!(send(&ws, cx, "/pass").contains("Lock Discuss first"));
+        assert!(send(&ws, cx, "/research").contains("no plan review yet"));
+        assert!(send(&ws, cx, "/features merge").contains("Feature Lock only"));
+        assert!(send(&ws, cx, "/nope").contains("/score"));
+        assert_eq!(box_text(&ws, cx), "/nope", "the person can correct it");
+        send(&ws, cx, "/help");
+        assert_eq!(list(&ws, cx).map(|l| l.0), Some(10));
+        // A command in front of a message must not throw the message away.
+        type_in(&ws, cx, "");
+        type_in(&ws, cx, "my long draft");
+        keys(&ws, cx, "/su");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(box_text(&ws, cx), "/summary my long draft");
+        assert!(te.engine.chat_items("acme-crm", StageKind::Discuss, None).unwrap().is_empty());
+        send(&ws, cx, "/new");
+        ws.read_with(cx, |ws, _| assert!(ws.chat.is_some()));
     }
 
     #[gpui_kit::test]

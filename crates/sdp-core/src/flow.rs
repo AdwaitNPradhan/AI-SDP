@@ -105,6 +105,24 @@ pub fn gate(stage: StageKind, input: &FlowInput) -> GateReport {
     GateReport { passed, checks }
 }
 
+/// What an agent must know about the gate, so that it never says "ready" too early.
+pub fn gate_brief(stage: StageKind, report: &GateReport) -> String {
+    let missing: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| if c.needs.is_empty() { c.label.as_str() } else { c.needs.as_str() })
+        .collect();
+    format!(
+        "Gate for {}: {} of {} checks met. Missing: {}. Never say the stage is ready to lock unless every check is \
+         met. Only the person locks.",
+        stage.label(),
+        report.checks.len() - missing.len(),
+        report.checks.len(),
+        if missing.is_empty() { "nothing".to_string() } else { missing.join("; ") },
+    )
+}
+
 /// What a click on a step does. More kinds can come, so a `match` needs a fallback arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -342,6 +360,17 @@ pub fn summary(input: &FlowInput, active: StageKind, cost_today: f64) -> Summary
 pub(crate) mod tests {
     use super::*;
     use crate::{CriterionScore, FeatureBrief, Question, RUBRIC, Track};
+
+    #[test]
+    fn gate_brief_text() {
+        let check = |ok, needs: &str| GateCheck { label: "Label".into(), ok, needs: needs.into() };
+        let checks = vec![check(false, "score 80 (now 72)"), check(false, ""), check(true, "old")];
+        let b = gate_brief(StageKind::Discuss, &GateReport { passed: false, checks });
+        assert!(b.starts_with("Gate for Discuss: 1 of 3 checks met. Missing: score 80 (now 72); Label."), "{b}");
+        assert!(b.ends_with("Never say the stage is ready to lock unless every check is met. Only the person locks."));
+        let b = gate_brief(StageKind::Discuss, &GateReport { passed: true, checks: vec![check(true, "")] });
+        assert!(b.starts_with("Gate for Discuss: 1 of 1 checks met. Missing: nothing."), "{b}");
+    }
 
     pub(crate) fn review(score: u8, features: usize) -> PlanReview {
         PlanReview {
