@@ -3,6 +3,7 @@ pub mod composer;
 pub mod feature_table;
 pub mod header;
 pub mod new_project;
+pub mod office;
 pub mod parts;
 pub mod popups;
 pub mod question_cards;

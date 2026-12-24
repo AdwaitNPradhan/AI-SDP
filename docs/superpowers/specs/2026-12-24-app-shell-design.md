@@ -289,7 +289,7 @@ The page uses the `setting` part of `gpui-component`: a list of sections at the 
 |---|---|---|---|
 | **General** | Score needed to pass, for new projects | 80 | 1 to 100. The New project form starts with it. |
 | **Look** | Theme | System | System, Light, Dark. |
-| | Office motion | Full | Full or Reduced. The Office view adds this row (§8.12). |
+| | Office motion | System | System, Reduced, Full. Reduced: people do not walk or type. System: as in the macOS setting Reduce motion. |
 | **Studio** | Studio folder | (set at first run) | Change… and Show in Finder. A change restarts the engine. The app refuses it while runs are live. |
 | | Commits as | (read from git) | Read-only. The app never sets the git name. |
 | | Branch | (read from git) | Read-only. |
@@ -530,7 +530,7 @@ A row that fails has its fix on the same row (§9.30). "Check again" runs all ch
 
 ```
 <data dir>/AI-SDP/settings.toml         this Mac. New keys, all with defaults:
-                                        theme, home_view, new_project_score_bar, claude_program, level_models,
+                                        theme, home_view, office_motion, new_project_score_bar, claude_program, level_models,
                                         busy_fallback, run_minutes, run_usd, day_warn_usd, day_pause_usd,
                                         question_research_max, lower_level_near_limit,
                                         [notifications] (in_app_off, system_off, muted_projects, dock_badge, mute),

@@ -57,6 +57,9 @@ fn said(run: &RunView) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// The chats of a stage with their lines.
+type ChatThreads = Vec<(ChatMeta, Vec<ThreadEntry>)>;
+
 impl Engine {
     /// Main first, then the others by age.
     pub fn chats(&self, project: &str, stage: StageKind) -> Result<Vec<ChatMeta>, EngineError> {
@@ -344,20 +347,27 @@ impl Engine {
 
     /// Every chat of a stage with its lines, Main first. A chat that cannot be read is left out:
     /// the person sees the error when they open it, and the others keep working.
-    pub(super) fn chat_threads(
+    pub(super) fn chat_threads(&self, project: &str, stage: StageKind) -> Result<ChatThreads, EngineError> {
+        Ok(self.threads_and_broken(project, stage)?.0)
+    }
+
+    /// `chat_threads`, and the names of the chats that it leaves out: the title, or the folder when
+    /// `chat.toml` is damaged too.
+    pub(super) fn threads_and_broken(
         &self,
         project: &str,
         stage: StageKind,
-    ) -> Result<Vec<(ChatMeta, Vec<ThreadEntry>)>, EngineError> {
+    ) -> Result<(ChatThreads, Vec<String>), EngineError> {
+        let (chats, mut broken) = self.studio.read_chats(project, stage)?;
         let mut out = vec![];
-        for chat in self.studio.list_chats(project, stage)? {
+        for chat in chats {
             match self.studio.read_chat(project, stage, chat.place()) {
                 Ok(entries) => out.push((chat, entries)),
                 Err(e) if chat.is_main() => return Err(e.into()),
-                Err(_) => {}
+                Err(_) => broken.push(chat.title),
             }
         }
-        Ok(out)
+        Ok((out, broken))
     }
 
     /// The conversation that an agent continues in a chat. A new one is saved before the run starts,

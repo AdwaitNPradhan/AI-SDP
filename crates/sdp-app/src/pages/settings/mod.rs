@@ -454,7 +454,7 @@ impl SettingsPage {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         // Not `open_page`: it takes the focus back to the window.
         let _ = self.ws.update(cx, |ws, cx| {
-            ws.move_to(Page::Settings(section), ws.selected.clone(), ws.chat.clone());
+            ws.move_to(Page::Settings(section), ws.selected.clone(), ws.chat.clone(), cx);
             cx.notify();
         });
         if let Some(i) = SECTIONS.iter().position(|s| *s == section) {

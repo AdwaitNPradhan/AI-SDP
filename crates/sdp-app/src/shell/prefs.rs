@@ -21,6 +21,17 @@ pub enum HomeView {
     Board,
 }
 
+/// The walks and the typing of the people in the office view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfficeMotion {
+    /// What the computer says in its "Reduce motion" setting.
+    #[default]
+    System,
+    Reduced,
+    Full,
+}
+
 /// The model name of each level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -51,6 +62,7 @@ pub struct WindowPlace {
 pub struct ShellPrefs {
     pub theme: ThemeChoice,
     pub home_view: HomeView,
+    pub office_motion: OfficeMotion,
     pub new_project_score_bar: u8,
     pub claude_program: String,
     pub busy_fallback: bool,
@@ -74,6 +86,7 @@ impl Default for ShellPrefs {
         Self {
             theme: ThemeChoice::System,
             home_view: HomeView::List,
+            office_motion: OfficeMotion::System,
             new_project_score_bar: 80,
             claude_program: "claude".into(),
             busy_fallback: false,
@@ -202,7 +215,7 @@ mod tests {
             ("haiku", "sonnet", "opus")
         );
         assert_eq!(p.notifications, sdp_core::NotifyPrefs::default());
-        assert_eq!(p.home_view, HomeView::List);
+        assert_eq!((p.home_view, p.office_motion), (HomeView::List, OfficeMotion::System));
         assert_eq!(p.clone().clamped(), p);
     }
 
@@ -219,6 +232,7 @@ mod tests {
         let mut shell = ShellPrefs {
             theme: ThemeChoice::Dark,
             home_view: HomeView::Board,
+            office_motion: OfficeMotion::Reduced,
             new_project_score_bar: 70,
             run_usd: Some(1.5),
             day_pause_usd: Some(10.0),
@@ -233,6 +247,7 @@ mod tests {
         assert!(
             text.contains("theme = \"dark\"")
                 && text.contains("home_view = \"board\"")
+                && text.contains("office_motion = \"reduced\"")
                 && text.contains("[notifications]")
                 && text.contains("[level_models]"),
             "{text}"

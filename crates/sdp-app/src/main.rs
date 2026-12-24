@@ -39,6 +39,9 @@ const PAUSED_BEHIND: &str = "To start it, open the old studio folder and score t
 enum Screen {
     Setup(Entity<SetupView>),
     Work(Entity<Workspace>),
+    /// The office page with fixed data, for look checks.
+    #[cfg(feature = "dev-seed")]
+    Office(Entity<views::office::OfficePage>),
     /// The engine opens off the UI thread.
     Opening,
 }
@@ -53,8 +56,8 @@ struct AppRoot {
     /// The engine that a restart replaces. It stays until the new one is open: it has the research that waits for a
     /// click.
     old_engine: Option<Arc<Engine>>,
-    /// The page to open after a restart.
-    return_to: Option<Page>,
+    /// The page to open after a restart, and the place of the person in the office.
+    return_to: Option<(Page, views::office::Kept)>,
     /// What the person must know after a restart.
     restart_notice: Option<String>,
     _subs: Vec<Subscription>,
@@ -90,6 +93,18 @@ impl AppRoot {
             restart_notice: None,
             _subs: vec![quit, look],
         };
+        // Look checks: SDP_OFFICE=1 shows the office page with demo data. `OfficePage::look` reads other values.
+        #[cfg(feature = "dev-seed")]
+        if let Ok(id) = std::env::var("SDP_OFFICE") {
+            let page = cx.new(|cx| {
+                let mut page = views::office::OfficePage::new(cx);
+                page.set_input("acme-crm", views::office::demo::input(), cx);
+                page.look(&id);
+                page
+            });
+            root.screen = Screen::Office(page);
+            return root;
+        }
         match loaded {
             Loaded::Missing => root.show_setup(None, None, window, cx),
             Loaded::NoStudio { .. } => {
@@ -187,7 +202,8 @@ impl AppRoot {
                 let restart = cx.subscribe_in(&ws, window, |this, ws, event: &WorkspaceEvent, window, cx| {
                     let WorkspaceEvent::Restart { notice } = event;
                     this.restart_notice = notice.clone();
-                    this.return_to = Some(ws.read(cx).page.clone());
+                    let old = ws.read(cx);
+                    this.return_to = Some((old.page.clone(), old.office.read(cx).keep()));
                     this.old_engine = Some(ws.read(cx).engine.clone());
                     this.start(SettingsStore::settings(cx).clone(), window, cx);
                     cx.notify();
@@ -227,7 +243,8 @@ impl AppRoot {
                 ws.update(cx, |ws, cx| {
                     ws.watch_settings(runner, cx);
                     ws.watch_restart(cx);
-                    if let Some(page) = back_to {
+                    if let Some((page, office)) = back_to {
+                        ws.office.update(cx, |page, _| page.restore(office));
                         ws.open_page(page, cx);
                         ws.history = Default::default();
                     }
@@ -311,6 +328,8 @@ impl Render for AppRoot {
             }
             Screen::Setup(v) => (None, None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
+            #[cfg(feature = "dev-seed")]
+            Screen::Office(v) => (Some("Office · demo data".to_string()), None, v.clone().into_any_element()),
         };
         let no_note = usage.is_none();
         let usage = usage.map(|(text, warn)| {
@@ -383,8 +402,10 @@ fn main() {
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         }
         views::workspace::bind_keys(cx);
+        views::office::bind_keys(cx);
         shell::actions::set_up_menu_bar(cx);
-        let options = WindowOptions {
+        #[cfg_attr(not(feature = "dev-seed"), allow(unused_mut))]
+        let mut options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("AI-SDP".into()),
                 // Centred in the 48 px top bar.
@@ -397,6 +418,15 @@ fn main() {
             window_min_size: Some(size(px(1000.), px(640.))),
             ..TitleBar::window_options()
         };
+        // Look checks: SDP_SIZE=900x600 opens a window of that size.
+        #[cfg(feature = "dev-seed")]
+        if let Some((w, h)) = std::env::var("SDP_SIZE").ok().as_deref().and_then(|v| v.split_once('x'))
+            && let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>())
+        {
+            let wanted = size(px(w), px(h));
+            options.window_min_size = Some(wanted);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx)));
+        }
         gpui_kit::open_window(options, cx, move |window, cx| {
             let runner = Arc::new(checks::SystemRunner::default());
             cx.new(|cx| AppRoot::new(handle, runner, loaded, window, cx))
@@ -494,6 +524,7 @@ mod tests {
         let (store, loaded) = SettingsStore::open(file.clone());
         cx.update(|cx| {
             gpui_kit::init(cx);
+            views::office::bind_keys(cx);
             cx.set_global(store);
         });
         let handle = te._rt.handle().clone();
@@ -522,6 +553,34 @@ mod tests {
         }
         assert!(waits(&first));
 
+        first.create_project(ProjectConfig::new("North", "North", Track::Fixed)).unwrap();
+        // The office is the last page of each restart.
+        workspace(cx).update(cx, |ws, cx| {
+            ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx);
+            ws.open_page(Page::Office, cx);
+        });
+        let office = |cx: &mut gpui_kit::VisualTestContext| {
+            workspace(cx).read_with(cx, |ws, cx| {
+                assert_eq!(ws.page, Page::Office);
+                let office = ws.office.read(cx);
+                (office.shown_project().map(str::to_string), office.error().map(str::to_string))
+            })
+        };
+        assert_eq!(office(cx), (Some("acme-crm".to_string()), None));
+        // The project, the camera and the list of the office come over each restart.
+        let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
+        page.update(cx, |_, cx| cx.emit(views::office::OfficeEvent::SelectProject("north".into())));
+        cx.run_until_parked();
+        let fit = page.read_with(cx, |o, _| o.camera());
+        cx.simulate_keystrokes("= = l");
+        let look = |cx: &mut gpui_kit::VisualTestContext| {
+            let page = workspace(cx).read_with(cx, |ws, _| ws.office.clone());
+            page.read_with(cx, |o, _| (o.mode(), o.camera()))
+        };
+        let before = look(cx);
+        assert_eq!(before.0, views::office::Mode::List);
+        assert_ne!(before.1, fit);
+        let north = (Some("north".to_string()), None);
         // A change in the app needs no notice.
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("agents-2")))).unwrap();
         let ws = workspace(cx);
@@ -529,6 +588,7 @@ mod tests {
             assert_eq!(ws.notice, None);
             assert!(waits(&ws.engine) && !Arc::ptr_eq(&ws.engine, &first));
         });
+        assert_eq!((office(cx), look(cx)), (north, before));
         // A change by hand comes in with the next change in the app.
         std::fs::write(&file, text.replace("agents\"", "agents-3\"")).unwrap();
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.max_parallel = 2)).unwrap();
@@ -542,6 +602,11 @@ mod tests {
         cx.update(|_, cx| SettingsStore::change(cx, |s| s.studio_repo = dir.join("studio-2"))).unwrap();
         let text = notice(cx).unwrap();
         assert!(text.starts_with("2 research runs that waited for a click stay behind"), "{text}");
+        // The office shows the studio of the new engine, and it follows the news of that engine.
+        assert_eq!(office(cx), (None, None));
+        let engine = workspace(cx).read_with(cx, |ws, _| ws.engine.clone());
+        engine.create_project(ProjectConfig::new("Beta Shop", "Beta", Track::Fixed)).unwrap();
+        assert_eq!(office(cx), (Some("beta-shop".to_string()), None));
     }
 
     #[gpui_kit::test]

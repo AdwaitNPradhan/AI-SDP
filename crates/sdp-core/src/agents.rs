@@ -6,12 +6,16 @@ use std::path::Path;
 use crate::StoreError;
 
 /// One agent from the library (`.claude/agents/<id>.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentDef {
     pub id: String,
     pub name: String,
     pub description: String,
     pub body: String,
+    /// The raw value of the file, or "".
+    pub emoji: String,
+    /// A colour name or a hex value, or "".
+    pub color: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +86,8 @@ pub(crate) fn parse_agent(id: &str, text: &str) -> Option<AgentDef> {
         name: field("name").unwrap_or_else(|| id.to_string()),
         description: field("description").unwrap_or_default(),
         body: body.trim_start_matches('\n').to_string(),
+        emoji: field("emoji").unwrap_or_default(),
+        color: field("color").unwrap_or_default(),
     })
 }
 
@@ -112,6 +118,8 @@ mod tests {
         assert_eq!(a.id, "specialized-master-plan-architect");
         assert_eq!(a.name, "Master Plan Architect");
         assert!(a.description.starts_with("Planning architect"));
+        let pm = lib.get("product-manager").unwrap();
+        assert_eq!((pm.color.as_str(), pm.emoji.as_str()), ("blue", "🧭"));
         assert!(a.body.starts_with("# Master Plan Architect"));
         assert!(lib.get("nope").is_none());
     }
@@ -139,7 +147,13 @@ mod tests {
 
     #[test]
     fn prompt_has_sections_in_order() {
-        let a = AgentDef { id: "x".into(), name: "X".into(), description: "d".into(), body: "# X\nAgent body.".into() };
+        let a = AgentDef {
+            id: "x".into(),
+            name: "X".into(),
+            description: "d".into(),
+            body: "# X\nAgent body.".into(),
+            ..Default::default()
+        };
         let p = compose_system_prompt(&a, "Score the plan.", "");
         let i = |s: &str| p.find(s).unwrap_or_else(|| panic!("missing {s}"));
         assert!(p.starts_with("# X\nAgent body."));

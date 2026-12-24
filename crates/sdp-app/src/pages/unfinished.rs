@@ -14,9 +14,6 @@ const NOT_YET: &str = "This page is not in this build yet.";
 /// The lines of a page. A part between backticks gets a Copy button.
 fn lines(page: &Page, settings: &Settings) -> Vec<String> {
     match page {
-        Page::Office => {
-            vec!["The office view is not in this build yet.".into(), "Home shows what each agent does now.".into()]
-        }
         Page::Agents => {
             let folder = settings.agents_dir.clone().unwrap_or_else(crate::agents::default_dir);
             vec![
@@ -64,7 +61,6 @@ mod tests {
         let mut settings = Settings::new("/Users/me/my studio".into());
         settings.agents_dir = Some("/Users/me/agents".into());
         let text = |page: Page| lines(&page, &settings).join("\n");
-        assert!(text(Page::Office).starts_with("The office view is not in this build yet.\nHome shows"));
         let agents = text(Page::Agents);
         assert!(agents.starts_with(NOT_YET) && agents.contains("`/Users/me/agents`") && agents.contains("type @"));
         assert_eq!(text(Page::ProjectSettings("acme".into())), NOT_YET);

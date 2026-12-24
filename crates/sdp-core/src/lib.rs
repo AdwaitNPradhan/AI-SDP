@@ -15,6 +15,7 @@ pub mod home;
 pub mod level;
 pub mod machine;
 pub mod notify;
+pub mod office;
 pub mod project;
 pub mod review;
 pub mod stage;

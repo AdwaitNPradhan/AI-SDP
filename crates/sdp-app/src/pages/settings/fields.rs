@@ -164,6 +164,7 @@ pub enum Folder {
 pub enum Control {
     Text(Field),
     Theme,
+    OfficeMotion,
     Folder(Folder),
     CommitsAs,
     Branch,
@@ -205,6 +206,13 @@ pub fn rows() -> Vec<Row> {
     let mut rows = vec![
         text(S::General, "", Field::ScoreBar, "1 to 100. The New project form starts with it."),
         row(S::Look, "", "Theme", "System, Light or Dark.", C::Theme),
+        row(
+            S::Look,
+            "",
+            "Office motion",
+            "Reduced: people do not walk or type. System: as in the macOS setting Reduce motion.",
+            C::OfficeMotion,
+        ),
         row(
             S::Studio,
             "Folder",

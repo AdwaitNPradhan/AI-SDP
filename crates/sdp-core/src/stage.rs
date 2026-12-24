@@ -47,7 +47,8 @@ impl StageKind {
         }
     }
 
-    fn index(self) -> usize {
+    /// The place in the order of the stages, from 0.
+    pub fn index(self) -> usize {
         Self::ALL.iter().position(|s| *s == self).expect("listed in ALL")
     }
 
