@@ -58,7 +58,7 @@ Test commands used below:
 
 Phase A adds only files in `crates/sdp-core/src/office/` and 1 line in `lib.rs`. It uses no milestone 2 type. The app does not change.
 
-**Phase A is built** (branch `office-view`, commits `28f77b3` to `f18d5b5`). Where the branch and the text below differ, the branch is correct. The review changed 3 things: `scene` sorts the runs by `(started_at, id)`; the dots of an agent character are its ended runs, oldest first, and then its own live run as the last dot; a hex colour must have only hex digits.
+**Phase A is built** (branch `office-view`, commits `28f77b3` to `f18d5b5`). Where the branch and the text below differ, the branch is correct. The review changed 3 things, and the code below has them: `scene` sorts the runs by `(started_at, id)`; the dots of an agent character are its ended runs, oldest first, and then its own live run as the last dot; a hex colour must have only hex digits. The review also added 11 tests that are only on the branch.
 
 ### Task A1: Types, wait labels and the hue map
 
@@ -449,7 +449,8 @@ pub fn hue(color: &str, agent_id: &str) -> Hue {
 
 /// `#rrggbb` or `#rgb`. A grey, a very dark or a very light value gives the neutral hue.
 fn from_hex(color: &str) -> Option<Hue> {
-    let hex = color.strip_prefix('#')?;
+    // `from_str_radix` also reads a leading `+`, so check each byte first.
+    let hex = color.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let hex: String = match hex.len() {
         6 => hex.to_string(),
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
@@ -925,7 +926,7 @@ pub fn path_avoid(from: Tile, to: Tile, blocked: &[Tile]) -> Vec<Tile> {
 
 How this code reads the rules where the spec is not exact:
 
-- Runs go in the order of `started_at`. Runs with the same start keep the order of the input.
+- Runs go in the order of `(started_at, id)`, so the order of the input never changes who a person is.
 - A run is live at a time `t` when its `ended_at` is after `t`. A run with no `ended_at` is live only in the states Waiting and Running.
 - A run with a character of its own reserves the lowest free seat at its start: first the desks that no agent has, then the extra spots. A run that found no free seat gets no seat later. While it works, it is in the "+N" mark.
 - A queued person past `cap.queue` gives no person and adds 1 to `more_queued`. This is also true for an agent character.
@@ -1251,9 +1252,9 @@ use crate::{StageKind, StageStatus};
 
 /// Builds everything that the map and the list show. It reads no clock and no file.
 pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene {
-    // Runs in the order of their start. The sort is stable: runs with the same start keep the input order.
+    // Runs in the order of their start, then by id: the input order never changes who a person is.
     let mut runs: Vec<&OfficeRun> = input.runs.iter().collect();
-    runs.sort_by_key(|r| r.started_at);
+    runs.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
     let count = |state: Dot| runs.iter().filter(|r| r.state == state).count() as u32;
     let counts = Counts { working: count(Dot::Running), queued: count(Dot::Waiting), waiting_stages: 0 };
     let mut out = Scene { rooms: Vec::new(), people: Vec::new(), counts };
@@ -1576,12 +1577,9 @@ The lead "has no live run" when its own character owns no live run. The newest e
 - [ ] **Step 4: Fill the agent character.** In `room_scene`, add this above the `people.push` of the agent character:
 
 ```rust
-        // The ended runs of the agent and its own live run. A live run with a character of its own is not here.
-        let dots: Vec<Dot> = theirs
-            .iter()
-            .filter(|r| !is_live(r.state) || live.is_some_and(|l| l.id == r.id))
-            .map(|r| r.state)
-            .collect();
+        // The ended runs of the agent, then its own live run. A live run with a character of its own is not here.
+        let dots: Vec<Dot> =
+            theirs.iter().filter(|r| !is_live(r.state)).copied().chain(live).map(|r| r.state).collect();
 ```
 
 Each `people.push` has these 4 lines:
@@ -2515,7 +2513,8 @@ mod tests {
     #[gpui_kit::test]
     fn a_drag_pans_the_map_and_sends_no_open_event(cx: &mut TestAppContext) {
         let (page, events, cx) = open(cx, demo::input());
-        let (at, before) = page.read_with(cx, |p, cx| (p.person_point("01-discuss/plan-critic", cx).unwrap(), p.camera()));
+        let (at, before) =
+            page.read_with(cx, |p, cx| (p.person_point("01-discuss/plan-critic", cx).unwrap(), p.camera()));
         let to = at + point(px(40.), px(10.));
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -3607,3 +3606,863 @@ In `office_keys_do_nothing_outside_the_office`, add `p.you()` to the tuple of `s
 - [ ] **Step 6: Commit** `feat: office card next to You and walk with a double click`.
 
 **Phase D done:** the demo screen has the full office: map, list, keys and "You".
+
+---
+
+## Phase E: real data and the entry
+
+Start phase E when milestone 2 tasks A10 to A12 are on the branch `office-view`. The names below are from milestone 2 at commit `85e91a8`: `Engine::{summary, next_steps, stage_view, flow_data, cost_today, limit}`, `sdp_core::{Summary, StageLine, Step, StepAction, RunBrief, RunDot, RunUsage, Level}`, `state::{purpose_label, readout}`, `Workspace::{select, show_run}`. Check each name again after the merge. The code of this phase was not compiled.
+
+Rules for the data (spec §9.7): the office stores no value. 1 engine read gives all values, so the counts, the wait notes and the runs agree with each other. The start time of a run is the same value while the run waits and while it works. A live run has no end time. A run with no agent sends `agent: None`, never `Some("")`. The agent ids in 1 room are unique.
+
+### Task E1: The engine read
+
+**Files:**
+- Create: `crates/sdp-agents/src/engine/office.rs`, `crates/sdp-agents/tests/office_data.rs`
+- Modify: `crates/sdp-agents/src/engine/mod.rs` (1 line, shared)
+
+**Interfaces:**
+- Consumes: `Engine::flow_data`, `cost_today`, the fields `studio`, `library` and `cfg` of `Engine`; `sdp_core::{summary, next_steps, active_stage}`; the thread entries `RunStarted` and `RunEnded`.
+- Produces: `sdp_agents::office::{OfficeAgent, OfficeRunData, OfficeData}` and `Engine::office_data(&self, project: &str) -> Result<OfficeData, EngineError>`.
+
+Milestone 2 has no read that gives these 3 things: the emoji and the colour of an agent (`AgentDef` keeps only the name and the description), the end time of a run, and the chat of a run. This task adds them in a new file and changes no milestone 2 type.
+
+- [ ] **Step 1: Add the module.** In `engine/mod.rs` add `pub mod office;` after `mod discuss;`.
+- [ ] **Step 2: Write the failing test.** Create `crates/sdp-agents/tests/office_data.rs`:
+
+```rust
+//! The office read against the fake CLI: no tokens spent.
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use sdp_agents::{Engine, EngineConfig, PersonMessage};
+use sdp_core::{ModelChoice, ProjectConfig, RunDot, StageKind, StepAction, Track};
+
+const SLUG: &str = "acme-crm";
+
+/// An engine on a temp studio with 1 project. Each run of the fake CLI prints `low.jsonl`, 1 line each 0.3 s.
+fn engine(dir: &Path) -> Arc<Engine> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let studio = dir.join("studio");
+    std::fs::create_dir_all(&studio).unwrap();
+    let setup: [&[&str]; 4] = [
+        &["init", "-q"],
+        &["config", "user.name", "Test Person"],
+        &["config", "user.email", "test@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+    ];
+    for args in setup {
+        assert!(Command::new("git").arg("-C").arg(&studio).args(args).status().unwrap().success());
+    }
+    let agents = dir.join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    for a in ProjectConfig::new("x", "y", Track::Fixed).agents.values().flatten() {
+        let id = &a.agent;
+        let front = format!("name: Agent {id}\ndescription: Plans the work. Then more.\ncolor: purple\nemoji: 🏛️");
+        std::fs::write(agents.join(format!("{id}.md")), format!("---\n{front}\n---\nYou are {id}.\n")).unwrap();
+    }
+    let wrapper = dir.join("claude");
+    let script = format!(
+        "#!/bin/sh\nexport FAKE_FIXTURE='{}'\nexport FAKE_DELAY=0.3\nexec '{}' \"$@\"\n",
+        fixtures.join("claude/low.jsonl").display(),
+        fixtures.join("fake-claude.sh").display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap().success());
+    let cfg = EngineConfig {
+        studio_root: studio,
+        agents_dir: agents,
+        max_parallel: 4,
+        default_model: ModelChoice::Auto,
+        purpose_levels: Default::default(),
+        claude_program: wrapper,
+        run_timeout: Duration::from_secs(20),
+        rt: tokio::runtime::Handle::current(),
+    };
+    let engine = Engine::new(cfg, tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+    engine
+}
+
+async fn eventually(mut check: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("condition not met in 10 s");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_office_read_agrees_with_the_summary_and_the_run_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    let msg = PersonMessage { text: "plan".into(), attachments: vec![], model: None };
+    engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+
+    // While the review run is live: the run list of the Summary holds the same run.
+    let during = engine.office_data(SLUG).unwrap();
+    assert_eq!(during.runs.len(), 1);
+    let run = &during.runs[0];
+    assert!(matches!(run.brief.state, RunDot::Waiting | RunDot::Running));
+    assert_eq!(during.summary.runs, [run.brief.clone()]);
+    assert_eq!((run.chat.as_str(), run.ended, &run.usage), ("main", None, &None));
+    let started = run.started;
+
+    // The agents of Discuss with the values of their files. The lead is first, and no id is there 2 times.
+    let (stage, agents) = &during.agents[0];
+    assert_eq!(*stage, StageKind::Discuss);
+    let roster = ProjectConfig::new("x", "y", Track::Fixed).agents;
+    let lead = &roster[StageKind::Discuss.dir_name()][0].agent;
+    assert_eq!(&agents[0].id, lead);
+    assert_eq!(agents[0].name, format!("Agent {lead}"));
+    assert_eq!((agents[0].emoji.as_str(), agents[0].color.as_str()), ("🏛️", "purple"));
+    assert_eq!(agents[0].description, "Plans the work. Then more.");
+    let mut ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), agents.len());
+
+    // After the run: the same start time, an end time, and a step that waits on the person.
+    eventually(|| engine.next_steps(SLUG, StageKind::Discuss).unwrap().iter().any(|s| s.action.waits_on_person()))
+        .await;
+    let after = engine.office_data(SLUG).unwrap();
+    assert_eq!(after.runs[0].started, started);
+    assert!(after.runs[0].ended.is_some_and(|end| end >= started));
+    assert_eq!(after.summary, engine.summary(SLUG).unwrap());
+    assert!(after.summary.runs.is_empty());
+    assert_eq!(after.steps[0].0, StageKind::Discuss);
+    assert_eq!(after.steps[0].1, engine.next_steps(SLUG, StageKind::Discuss).unwrap());
+    assert_eq!(after.steps[0].1[0].action, StepAction::AnswerQuestions);
+}
+```
+
+- [ ] **Step 3: Run** `CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3 cargo test -p sdp-agents --test office_data`. Expected: FAIL (it does not compile: `office_data` is not found).
+- [ ] **Step 4: Write the read.** Create `engine/office.rs`:
+
+```rust
+//! One read for the office page of the app. Each value comes from the reads behind the Summary and the run cards.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use sdp_core::{Level, ProjectConfig, RunBrief, RunUsage, StageKind, Step, Summary, ThreadEntry, active_stage};
+
+use super::{Engine, EngineError};
+
+/// An agent of a stage, with the values of its agent file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficeAgent {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub emoji: String,
+    pub color: String,
+}
+
+/// A run with the facts that its run card shows.
+#[derive(Debug, Clone)]
+pub struct OfficeRunData {
+    pub brief: RunBrief,
+    /// The chat that started the run. "main": the main chat.
+    pub chat: String,
+    /// The same value while the run waits, while it works and after its end.
+    pub started: DateTime<Utc>,
+    pub ended: Option<DateTime<Utc>>,
+    pub level: Option<Level>,
+    pub model: Option<String>,
+    pub usage: Option<RunUsage>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OfficeData {
+    /// The value that `Engine::summary` gives, from the same read as the other fields.
+    pub summary: Summary,
+    /// The next steps of each stage, in stage order.
+    pub steps: Vec<(StageKind, Vec<Step>)>,
+    /// The agents of each stage, in stage order. The lead is first.
+    pub agents: Vec<(StageKind, Vec<OfficeAgent>)>,
+    /// Every run of the project, in the order of the Summary.
+    pub runs: Vec<OfficeRunData>,
+}
+
+/// What the thread entries say about 1 run.
+struct Facts {
+    started: DateTime<Utc>,
+    ended: Option<DateTime<Utc>>,
+    chat: Option<String>,
+    level: Option<Level>,
+    model: Option<String>,
+    usage: Option<RunUsage>,
+}
+
+impl Engine {
+    pub fn office_data(&self, project: &str) -> Result<OfficeData, EngineError> {
+        // 1 read of the project, so the counts, the steps and the runs agree with each other.
+        let flow = self.flow_data(project)?;
+        let input = flow.input();
+        let summary = sdp_core::summary(&input, active_stage(&flow.stages), self.cost_today(project)?);
+        let steps = StageKind::ALL.into_iter().map(|s| (s, sdp_core::next_steps(s, &input))).collect();
+        let agents = StageKind::ALL.into_iter().map(|s| (s, self.office_agents(&flow.cfg, s))).collect();
+
+        // The start and the end of each run, from the entries that the run cards use.
+        let mut facts: HashMap<String, Facts> = HashMap::new();
+        for stage in StageKind::ALL {
+            for entry in self.studio.read_thread(project, stage)? {
+                match entry {
+                    ThreadEntry::RunStarted { ts, run_id, level, model, chat, .. } => {
+                        facts.insert(run_id, Facts { started: ts, ended: None, chat, level, model, usage: None });
+                    }
+                    ThreadEntry::RunEnded { ts, run_id, model, usage, .. } => {
+                        if let Some(f) = facts.get_mut(&run_id) {
+                            f.ended = Some(ts);
+                            // The model that the CLI reported, or else the model that the app asked for.
+                            f.model = model.or(f.model.take());
+                            f.usage = usage;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // A run that waits for the usage limit has no entry yet. It starts when the limit resets.
+        let held_start = flow.limit.as_ref().and_then(|l| l.resets_at).unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let runs = flow
+            .runs
+            .iter()
+            .map(|brief| {
+                let f = facts.remove(&brief.run_id);
+                OfficeRunData {
+                    brief: brief.clone(),
+                    chat: f.as_ref().and_then(|f| f.chat.clone()).unwrap_or_else(|| "main".to_string()),
+                    started: f.as_ref().map_or(held_start, |f| f.started),
+                    ended: f.as_ref().and_then(|f| f.ended),
+                    level: f.as_ref().and_then(|f| f.level),
+                    model: f.as_ref().and_then(|f| f.model.clone()),
+                    usage: f.and_then(|f| f.usage),
+                }
+            })
+            .collect();
+        Ok(OfficeData { summary, steps, agents, runs })
+    }
+
+    /// The agents of a stage in the order of the project file. An id that is there 2 times shows 1 time.
+    fn office_agents(&self, cfg: &ProjectConfig, stage: StageKind) -> Vec<OfficeAgent> {
+        let mut seen = HashSet::new();
+        let refs = cfg.agents.get(stage.dir_name()).into_iter().flatten().filter(|r| seen.insert(r.agent.clone()));
+        refs.map(|r| {
+            let def = self.library.get(&r.agent);
+            // `AgentDef` keeps no emoji and no colour, so this function reads them from the agent file.
+            let file = std::fs::read_to_string(self.cfg.agents_dir.join(format!("{}.md", r.agent))).unwrap_or_default();
+            OfficeAgent {
+                id: r.agent.clone(),
+                name: def.map_or_else(|| r.agent.clone(), |d| d.name.clone()),
+                description: def.map_or_else(String::new, |d| d.description.clone()),
+                emoji: front_value(&file, "emoji"),
+                color: front_value(&file, "color"),
+            }
+        })
+        .collect()
+    }
+}
+
+/// The value of a `key: value` line in the front matter of an agent file, or "".
+fn front_value(text: &str, key: &str) -> String {
+    let front = text.strip_prefix("---\n").and_then(|rest| rest.split("\n---\n").next()).unwrap_or("");
+    let value = front.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).unwrap_or("").trim();
+    value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::front_value;
+
+    #[test]
+    fn front_value_reads_a_key_of_the_front_matter() {
+        let text = "---\nname: Plan Critic\ncolor: \"#dc2626\"\nemoji: 🔍\n---\ncolor: blue\n";
+        assert_eq!(front_value(text, "color"), "#dc2626");
+        assert_eq!(front_value(text, "emoji"), "🔍");
+        assert_eq!(front_value(text, "vibe"), "");
+        assert_eq!(front_value("no front matter\ncolor: blue\n", "color"), "");
+    }
+}
+```
+
+- [ ] **Step 5: Run** the test again, and `CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3 cargo test -p sdp-agents office`. Expected: PASS.
+- [ ] **Step 6: Commit** `feat: engine read for the office view`.
+
+### Task E2: The adapter and the 3 source tests
+
+**Files:**
+- Create: `crates/sdp-app/src/views/office/adapter.rs`
+- Modify: `crates/sdp-app/src/views/office/mod.rs` (add `mod adapter;` and `OfficePage::load`)
+
+**Interfaces:**
+- Consumes: `Engine::office_data` (Task E1), `state::{purpose_label, readout}`, `test_util::test_engine` (tests), the fake CLI of the engine tests.
+- Produces: `adapter::{office_input(engine: &Engine, project: &str, open_stage: StageKind) -> Result<OfficeInput, EngineError>, local_clock(ms: i64) -> String}`; `OfficePage::load(&mut self, engine: &Engine, project: &str, open_stage: StageKind, cx: &mut Context<Self>) -> Result<(), EngineError>`.
+
+This is the only file of the office view that knows milestone 2 types. A room has a wait note exactly when a next step of its stage has an action for which `StepAction::waits_on_person()` is true. That is the rule behind the count on Home.
+
+- [ ] **Step 1: Write the failing tests.** Create `office/adapter.rs` with this test module, and add `mod adapter;` to `mod.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use sdp_agents::{EngineConfig, PersonMessage};
+    use sdp_core::office::{map, scene};
+    use sdp_core::{Level, ProjectConfig, RunBrief, RunPurpose, RunUsage, ThreadItem, Track};
+
+    use super::super::card;
+    use super::*;
+    use crate::test_util::{TestEngine, test_engine};
+
+    const SLUG: &str = "acme-crm";
+
+    /// An engine on a temp studio whose CLI is the fake CLI of the engine tests. Never the real CLI.
+    /// Each run prints `low.jsonl`, and waits `delay` seconds after each line.
+    fn fake_engine(delay: &str) -> TestEngine {
+        let mut t = test_engine();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdp-agents/tests/fixtures");
+        let wrapper = t.dir.path().join("claude");
+        let script = format!(
+            "#!/bin/sh\nexport FAKE_FIXTURE='{}'\nexport FAKE_DELAY={delay}\nexec '{}' \"$@\"\n",
+            fixtures.join("claude/low.jsonl").display(),
+            fixtures.join("fake-claude.sh").display()
+        );
+        std::fs::write(&wrapper, script).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let cfg = EngineConfig {
+            studio_root: t.dir.path().join("studio"),
+            agents_dir: t.dir.path().join("agents"),
+            max_parallel: 1,
+            default_model: sdp_core::ModelChoice::Auto,
+            purpose_levels: Default::default(),
+            claude_program: wrapper,
+            run_timeout: Duration::from_secs(20),
+            rt: t._rt.handle().clone(),
+        };
+        t.engine = Engine::new(cfg, tx).unwrap();
+        t._rx = rx;
+        t.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let msg = PersonMessage { text: "plan".into(), attachments: vec![], model: None };
+        t.engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+        t
+    }
+
+    fn eventually(mut check: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if check() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("condition not met in 10 s");
+    }
+
+    fn count(data: &OfficeData, state: RunDot) -> u32 {
+        data.summary.runs.iter().filter(|r| r.state == state).count() as u32
+    }
+
+    // Source test 1 of spec §9.7.
+    #[test]
+    fn the_counts_are_the_counts_of_the_summary() {
+        let t = fake_engine("0.3");
+        // While the review run is live.
+        let data = t.engine.office_data(SLUG).unwrap();
+        let counts = scene(&to_input(&data, StageKind::Discuss), map::CAPACITY).counts;
+        assert_eq!(counts.working + counts.queued, 1);
+        assert_eq!((counts.working, counts.queued), (count(&data, RunDot::Running), count(&data, RunDot::Waiting)));
+        // After the run.
+        eventually(|| t.engine.summary(SLUG).unwrap().runs.is_empty());
+        let data = t.engine.office_data(SLUG).unwrap();
+        let counts = scene(&to_input(&data, StageKind::Discuss), map::CAPACITY).counts;
+        assert_eq!((counts.working, counts.queued), (0, 0));
+    }
+
+    // Source test 2 of spec §9.7.
+    #[test]
+    fn a_room_waits_exactly_when_a_next_step_waits_on_the_person() {
+        let t = fake_engine("0");
+        let waits = |stage| t.engine.next_steps(SLUG, stage).unwrap().into_iter().find(|s| s.action.waits_on_person());
+        // The review asks questions, so Discuss then waits on the person.
+        eventually(|| waits(StageKind::Discuss).is_some());
+        let data = t.engine.office_data(SLUG).unwrap();
+        let input = to_input(&data, StageKind::Discuss);
+        for room in &input.rooms {
+            let step = waits(room.stage);
+            assert_eq!(room.wait.as_ref().map(|w| &w.text), step.as_ref().map(|s| &s.label), "{:?}", room.stage);
+        }
+        assert_eq!(input.rooms[0].wait.as_ref().map(|w| w.kind), Some(WaitKind::Questions));
+        let counts = scene(&input, map::CAPACITY).counts;
+        assert_eq!(counts.waiting_stages, 1);
+        assert_eq!(counts.waiting_stages as usize, data.summary.waiting_on_you.len());
+    }
+
+    // Source test 3 of spec §9.7.
+    #[test]
+    fn the_label_of_a_run_is_the_text_of_its_run_card() {
+        let t = fake_engine("0.3");
+        let input = office_input(&t.engine, SLUG, StageKind::Discuss).unwrap();
+        // The run cards of the chat get their text from the same function.
+        let view = t.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+        let cards = view.thread.iter().filter_map(|item| match item {
+            ThreadItem::Run(run) => Some((run.run_id.clone(), purpose_label(&run.purpose))),
+            _ => None,
+        });
+        let labels: Vec<(String, String)> = input.runs.iter().map(|r| (r.id.clone(), r.label.clone())).collect();
+        assert_eq!(labels, cards.collect::<Vec<_>>());
+        assert_eq!(labels[0].1, "Plan review");
+        // A live run has no end, and its start does not change when it ends.
+        let live = &input.runs[0];
+        assert_eq!((live.ended_at, live.cost_usd, live.duration_ms), (None, None, None));
+        assert!(live.agent.as_deref().is_some_and(|a| !a.is_empty()));
+        eventually(|| t.engine.summary(SLUG).unwrap().runs.is_empty());
+        let after = office_input(&t.engine, SLUG, StageKind::Discuss).unwrap();
+        assert_eq!(after.runs[0].started_at, live.started_at);
+        assert!(after.runs[0].ended_at.is_some_and(|end| end >= live.started_at));
+    }
+
+    #[test]
+    fn the_numbers_of_a_run_are_the_numbers_of_its_run_card() {
+        let usage = RunUsage { tokens: 0, cost_usd: Some(0.18), duration_ms: 65_000 };
+        let (level, model) = (Level::Balanced, "claude-sonnet-5-6-20260301");
+        let started = chrono::DateTime::from_timestamp_millis(card_time()).unwrap();
+        let brief = RunBrief {
+            run_id: "r1".into(),
+            stage: StageKind::Discuss,
+            agent: "lead".into(),
+            purpose: RunPurpose::Score,
+            state: RunDot::Done,
+        };
+        let data = OfficeRunData {
+            brief,
+            chat: "main".into(),
+            started,
+            ended: Some(started + chrono::Duration::seconds(65)),
+            level: Some(level),
+            model: Some(model.into()),
+            usage: Some(usage.clone()),
+        };
+        let run = run(&data);
+        let how = format!("{} · {}", run.level.clone().unwrap(), run.model.clone().unwrap());
+        assert_eq!(how, readout(Some(level), Some(model), None));
+
+        // The same run on the hover card of its agent.
+        let lead = AgentFace {
+            id: "lead".into(),
+            name: "Lead".into(),
+            emoji: String::new(),
+            color: String::new(),
+            role: String::new(),
+        };
+        let room = RoomInput {
+            stage: StageKind::Discuss,
+            status: StageStatus::Active,
+            score: None,
+            needs: String::new(),
+            agents: vec![lead],
+            wait: None,
+        };
+        let input = OfficeInput { rooms: vec![room], runs: vec![run], open_stage: StageKind::Discuss };
+        let text = card::card_text(&scene(&input, map::CAPACITY).people[0], card::utc_clock);
+        let last = text.lines.last().unwrap();
+        assert!(last.ends_with(&readout(None, None, Some(&usage))), "{last}");
+        assert_eq!(last, "Plan review · done at 10:42 · 1 min 5 s · $0.18");
+    }
+
+    /// 24 Dec 2026 10:41 UTC.
+    fn card_time() -> i64 {
+        1_798_108_860_000
+    }
+
+    #[test]
+    fn the_role_is_the_first_sentence_of_the_description() {
+        let agent = |description: &str| OfficeAgent {
+            id: "a".into(),
+            name: "A".into(),
+            description: description.into(),
+            emoji: String::new(),
+            color: String::new(),
+        };
+        assert_eq!(face(&agent("Designs the screens. Use for UI work.")).role, "Designs the screens.");
+        assert_eq!(face(&agent("")).role, "");
+    }
+}
+```
+
+- [ ] **Step 2: Run** `CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3 cargo test -p sdp-app office`. Expected: FAIL (it does not compile: `to_input` is not found).
+- [ ] **Step 3: Write the adapter.** Put this above the tests in `office/adapter.rs`:
+
+```rust
+//! The only file of the office view that knows milestone 2 types.
+//! It fills the input of the rules from 1 engine read. It stores no value.
+
+use chrono::{DateTime, Local, Utc};
+use sdp_agents::office::{OfficeAgent, OfficeData, OfficeRunData};
+use sdp_agents::{Engine, EngineError};
+use sdp_core::office::{AgentFace, Dot, OfficeInput, OfficeRun, RoomInput, WaitKind, WaitNote};
+use sdp_core::{RunDot, StageKind, StageStatus, Step, StepAction};
+
+use crate::state::{purpose_label, readout};
+
+pub fn office_input(engine: &Engine, project: &str, open_stage: StageKind) -> Result<OfficeInput, EngineError> {
+    Ok(to_input(&engine.office_data(project)?, open_stage))
+}
+
+fn to_input(data: &OfficeData, open_stage: StageKind) -> OfficeInput {
+    let rooms = StageKind::ALL.into_iter().map(|stage| {
+        // State, score and "Needs" text: the stage line of the Summary, which comes from the gate report.
+        let line = data.summary.stages.iter().find(|l| l.stage == stage);
+        let steps = data.steps.iter().find(|(s, _)| *s == stage).map_or(&[][..], |(_, steps)| steps.as_slice());
+        let agents = data.agents.iter().find(|(s, _)| *s == stage).map_or(&[][..], |(_, a)| a.as_slice());
+        RoomInput {
+            stage,
+            status: line.map_or(StageStatus::NotStarted, |l| l.status),
+            score: line.and_then(|l| l.score).map(u32::from),
+            needs: line.and_then(|l| l.first_missing.clone()).unwrap_or_default(),
+            agents: agents.iter().map(face).collect(),
+            // The first next step that only the person can do.
+            wait: steps.iter().find(|s| s.action.waits_on_person()).map(wait_note),
+        }
+    });
+    OfficeInput { rooms: rooms.collect(), runs: data.runs.iter().map(run).collect(), open_stage }
+}
+
+fn face(a: &OfficeAgent) -> AgentFace {
+    let role = a.description.split_inclusive('.').next().unwrap_or("").trim().to_string();
+    AgentFace { id: a.id.clone(), name: a.name.clone(), emoji: a.emoji.clone(), color: a.color.clone(), role }
+}
+
+fn wait_note(step: &Step) -> WaitNote {
+    let kind = match step.action {
+        StepAction::AnswerQuestions => WaitKind::Questions,
+        StepAction::CheckWebAnswers => WaitKind::WebAnswers,
+        StepAction::Lock(_) => WaitKind::Lock,
+        StepAction::Pass(_) => WaitKind::Pass,
+        StepAction::RetryRun(_) => WaitKind::Retry,
+        StepAction::Rescore => WaitKind::Rescore,
+        StepAction::OpenStage(_) | StepAction::None => WaitKind::Other,
+    };
+    WaitNote { kind, text: step.label.clone() }
+}
+
+fn run(r: &OfficeRunData) -> OfficeRun {
+    let state = match r.brief.state {
+        RunDot::Waiting => Dot::Waiting,
+        RunDot::Running => Dot::Running,
+        RunDot::Done => Dot::Done,
+        RunDot::Failed => Dot::Failed,
+        RunDot::Cancelled => Dot::Cancelled,
+        RunDot::Interrupted => Dot::Interrupted,
+    };
+    // A live run has no end, no duration and no cost.
+    let live = matches!(state, Dot::Waiting | Dot::Running);
+    let usage = r.usage.as_ref().filter(|_| !live);
+    OfficeRun {
+        id: r.brief.run_id.clone(),
+        stage: r.brief.stage,
+        // A run with no agent sends None, never an empty id.
+        agent: Some(r.brief.agent.clone()).filter(|a| !a.is_empty()),
+        chat: r.chat.clone(),
+        label: purpose_label(&r.brief.purpose),
+        state,
+        started_at: r.started.timestamp_millis(),
+        ended_at: r.ended.filter(|_| !live).map(|t| t.timestamp_millis()),
+        // The words of the run card: the level, and the model name without the vendor and the date.
+        level: r.level.map(|l| l.as_str().to_string()),
+        model: r.model.as_deref().map(|m| readout(None, Some(m), None)),
+        cost_usd: usage.and_then(|u| u.cost_usd),
+        duration_ms: usage.map(|u| u.duration_ms),
+    }
+}
+
+/// "10:41" in the time zone of this computer.
+pub fn local_clock(ms: i64) -> String {
+    let time = DateTime::<Utc>::from_timestamp_millis(ms);
+    time.map_or_else(String::new, |t| t.with_timezone(&Local).format("%H:%M").to_string())
+}
+```
+
+- [ ] **Step 4: Add `load` to the page** in `office/mod.rs`:
+
+```rust
+    /// Reads the project from the engine and shows it. The page keeps its scene when the read fails.
+    pub fn load(
+        &mut self,
+        engine: &Engine,
+        project: &str,
+        open_stage: StageKind,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EngineError> {
+        self.clock = adapter::local_clock;
+        self.set_input(adapter::office_input(engine, project, open_stage)?, cx);
+        Ok(())
+    }
+```
+
+- [ ] **Step 5: Run** the tests again. Expected: PASS.
+- [ ] **Step 6: Commit** `feat: office adapter with source tests`.
+
+### Task E3: The motion setting
+
+**Files:**
+- Modify: `crates/sdp-app/src/views/office/mod.rs`, `crates/sdp-app/src/settings.rs` (1 key, shared)
+
+**Interfaces:**
+- Consumes: `OfficePage::set_reduced` (Task B5), `Settings::{new, save_to, load_from}`.
+- Produces: `office::Motion { Full, Reduced }`; `Settings.office_motion: Motion`.
+
+The app has no settings screen at this time. So the setting is the key `office_motion = "reduced"` in `settings.toml`. The app shell adds the control "Office motion: Full or Reduced" to its settings page later. The macOS setting "Reduce motion" works without this key.
+
+- [ ] **Step 1: Write the failing test.** Add to the test module of `office/mod.rs`:
+
+```rust
+    #[test]
+    fn the_motion_setting_is_full_when_the_file_has_no_key() {
+        use crate::settings::Settings;
+        // A temp folder. Never the settings folder of the owner.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let mut settings = Settings::new(dir.path().join("studio"));
+        assert_eq!(settings.office_motion, Motion::Full);
+        settings.office_motion = Motion::Reduced;
+        settings.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("office_motion = \"reduced\""), "{text}");
+        assert_eq!(Settings::load_from(&path).unwrap().office_motion, Motion::Reduced);
+        // A file of an older version has no key.
+        std::fs::write(&path, text.replace("office_motion = \"reduced\"\n", "")).unwrap();
+        assert_eq!(Settings::load_from(&path).unwrap().office_motion, Motion::Full);
+    }
+```
+
+- [ ] **Step 2: Run** `CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3 cargo test -p sdp-app office`. Expected: FAIL (it does not compile: `Motion` is not found).
+- [ ] **Step 3: Implement.** In `office/mod.rs`:
+
+```rust
+/// The app setting "Office motion". `Reduced`: no walks and a still dot for a person at work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    #[default]
+    Full,
+    Reduced,
+}
+```
+
+In `settings.rs` add the field `#[serde(default)] pub office_motion: crate::views::office::Motion,` to `Settings`, before the field `purpose_levels` (in a TOML file a plain value comes before a table). Add `office_motion: Default::default(),` to `Settings::new`. Change nothing else in that file.
+
+- [ ] **Step 4: Run** the tests again. Expected: PASS.
+- [ ] **Step 5: Commit** `feat: office motion setting`.
+
+### Task E4: The entry
+
+**Files:**
+- Create: `crates/sdp-app/src/views/office/entry.rs`
+- Modify (shared, small): variant (a): the routing file, the sidebar file and the shortcut table of the app shell. Variant (b): `crates/sdp-app/src/views/workspace.rs`, `crates/sdp-app/src/views/header.rs`. Both variants: `crates/sdp-app/src/main.rs` (1 line).
+
+**Interfaces:**
+- Consumes: `OfficePage::{load, resume, set_projects, set_reduced}`, `OfficeEvent`, `Workspace::{select, show_run}`, `Settings.office_motion`.
+- Produces: the office is a page of the app with the shortcut `cmd-3`. Variant (b): `Workspace.office: Entity<OfficePage>`, `Workspace.show_office: bool`, action `ToggleOffice`, `Workspace::{toggle_office, load_office, on_office_event}`.
+
+Tell the builder of the app shell and the builder of milestone 2 before you edit their files. Use variant (a) when the app shell is on the branch. If it is not, use variant (b).
+
+The office does these things in each variant:
+1. When the page comes on the screen: `page.resume()`, then `page.set_projects(…)` and `page.load(&engine, &slug, stage, cx)` with the selected project and stage of the app, then give the focus to `page.focus`. After `resume` the next scene starts no walk and "You" stands in front of the room of the open stage.
+2. When engine updates arrive for the selected project while the page is on the screen: `page.load(…)` again. The scene is built again only when the input changed.
+3. `OfficeEvent::Open(Open::Stage(stage))`: show the chat of that stage. `OfficeEvent::Open(Open::Run { stage, run_id, .. })`: show the chat of that stage and scroll to the run card (`Workspace::show_run`). The field `chat` is for milestone 2 task B2 (chats); do not use it before that task is on the branch.
+4. `OfficeEvent::SelectProject(slug)`: select that project in the app, then do item 1 again. The office stays on the screen.
+5. At the start of the app: `page.set_reduced(settings.office_motion == Motion::Reduced, cx)`.
+6. While the page is not on the screen, the app does not render it. So it paints nothing and asks for no frames.
+
+**Variant (a): the app shell is on the branch.** Add the page "Office" to the page list of the shell, 1 row "Office" to its sidebar, and `cmd-3` to its shortcut table. The shell owns the `Entity<OfficePage>` and calls the 6 items above from its own routing code. Do not create `entry.rs`. Write the test of Step 1 against the shell: open the page with the shortcut, and assert items 1, 3 and 4.
+
+**Variant (b): the app shell is not on the branch.**
+
+- [ ] **Step 1: Write the failing tests.** Create `office/entry.rs` with this test module, and add `mod entry;` to `office/mod.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use gpui_kit::*;
+    use sdp_agents::EngineUpdate;
+    use sdp_core::office::Open;
+    use sdp_core::{ProjectConfig, StageKind, Track};
+
+    use super::super::OfficeEvent;
+    use crate::test_util::{TestEngine, test_engine};
+    use crate::views::workspace::{ToggleOffice, Workspace};
+
+    /// A workspace on a temp studio with the project "acme-crm". Never the real CLI.
+    fn workspace(cx: &mut TestAppContext) -> (TestEngine, Entity<Workspace>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::views::workspace::bind_keys(cx);
+            crate::views::office::bind_keys(cx);
+        });
+        let t = test_engine();
+        t.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let engine = t.engine.clone();
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        cx.run_until_parked();
+        (t, ws, cx)
+    }
+
+    #[gpui_kit::test]
+    fn the_shortcut_opens_the_office_with_the_selected_project(cx: &mut TestAppContext) {
+        let (_t, ws, cx) = workspace(cx);
+        cx.dispatch_action(ToggleOffice);
+        let page = ws.read_with(cx, |ws, _| {
+            assert!(ws.show_office);
+            ws.office.clone()
+        });
+        page.read_with(cx, |p, _| {
+            // The agents of the project sit in their rooms, and nobody works.
+            assert!(!p.scene().people.is_empty());
+            assert_eq!((p.scene().counts.working, p.scene().counts.queued), (0, 0));
+            assert!(!p.walking());
+        });
+        // The letter keys of the office work now, because the page has the focus.
+        cx.simulate_keystrokes("l");
+        page.read_with(cx, |p, _| assert_eq!(p.mode(), super::super::Mode::List));
+        cx.dispatch_action(ToggleOffice);
+        ws.read_with(cx, |ws, _| assert!(!ws.show_office));
+    }
+
+    #[gpui_kit::test]
+    fn an_open_event_shows_the_chat_of_that_stage(cx: &mut TestAppContext) {
+        let (_t, ws, cx) = workspace(cx);
+        cx.dispatch_action(ToggleOffice);
+        let page = ws.read_with(cx, |ws, _| ws.office.clone());
+        page.update(cx, |_, cx| cx.emit(OfficeEvent::Open(Open::Stage(StageKind::FeatureLock))));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            assert!(!ws.show_office);
+            assert_eq!(ws.selected, Some(("acme-crm".to_string(), StageKind::FeatureLock)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_project_change_in_the_office_keeps_the_office_on_the_screen(cx: &mut TestAppContext) {
+        let (t, ws, cx) = workspace(cx);
+        t.engine.create_project(ProjectConfig::new("Beta", "Beta", Track::Fixed)).unwrap();
+        // A test has no update pump, so it gives the update to the workspace itself.
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![EngineUpdate::ProjectsChanged], cx));
+        cx.dispatch_action(ToggleOffice);
+        let page = ws.read_with(cx, |ws, _| ws.office.clone());
+        page.update(cx, |_, cx| cx.emit(OfficeEvent::SelectProject("beta".into())));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.show_office);
+            assert_eq!(ws.selected.as_ref().map(|(slug, _)| slug.as_str()), Some("beta"));
+        });
+    }
+}
+```
+
+- [ ] **Step 2: Run** `CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=3 cargo test -p sdp-app office`. Expected: FAIL (it does not compile: `ToggleOffice` is not found).
+- [ ] **Step 3: Write the glue in the office folder.** Put this above the tests in `office/entry.rs`:
+
+```rust
+//! The office as a part of the workspace, until the app shell has its own navigation.
+//! The code is here, so `workspace.rs` gets only a small number of lines.
+
+use gpui_kit::*;
+use sdp_core::StageStatus;
+use sdp_core::office::Open;
+
+use super::OfficeEvent;
+use crate::views::workspace::Workspace;
+
+impl Workspace {
+    /// Reads the selected project again and shows it in the office.
+    pub(crate) fn load_office(&mut self, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = self.selected.clone() else { return };
+        let projects = self.projects.iter().map(|p| (p.config.slug.clone(), p.config.name.clone())).collect();
+        let engine = self.engine.clone();
+        let result = self.office.update(cx, |page, cx| {
+            page.set_projects(projects, Some(slug.clone()), cx);
+            page.load(&engine, &slug, stage, cx)
+        });
+        if let Err(e) = result {
+            self.notice = Some(format!("Could not read the project for the office: {e}"));
+        }
+    }
+
+    pub(crate) fn on_office_event(&mut self, event: &OfficeEvent, cx: &mut Context<Self>) {
+        let Some((slug, _)) = self.selected.clone() else { return };
+        match event {
+            // `select` and `show_run` show the chat, so the office goes off the screen.
+            OfficeEvent::Open(Open::Stage(stage)) => self.select(slug, *stage, cx),
+            OfficeEvent::Open(Open::Run { stage, run_id, .. }) => self.show_run(&slug, *stage, run_id, cx),
+            OfficeEvent::SelectProject(next) => {
+                // The first stage of the project that is not locked.
+                let Some(project) = self.projects.iter().find(|p| p.config.slug == *next) else { return };
+                let open = project.stages.iter().find(|(_, state)| state.status != StageStatus::Locked);
+                let stage = open.or(project.stages.last()).map(|(kind, _)| *kind);
+                let Some(stage) = stage else { return };
+                self.select(next.clone(), stage, cx);
+                self.show_office = true;
+                self.office.update(cx, |page, _| page.resume());
+                self.load_office(cx);
+            }
+        }
+        cx.notify();
+    }
+}
+```
+
+- [ ] **Step 4: Edit `workspace.rs`** (shared). Make only these edits:
+  1. Add `ToggleOffice` to `actions!`, and `KeyBinding::new("cmd-3", ToggleOffice, None)` to `bind_keys`.
+  2. Add the fields `pub office: Entity<OfficePage>` and `pub show_office: bool` to `Workspace`. In `new`: `let office = cx.new(OfficePage::new);`, the value `show_office: false`, and 1 more subscription in `_subs`: `cx.subscribe(&office, |this, _, event: &OfficeEvent, cx| this.on_office_event(event, cx))`.
+  3. Add this method. It is in this file because the field `focus` is private:
+
+```rust
+    pub fn toggle_office(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_office = !self.show_office && self.selected.is_some();
+        if self.show_office {
+            // The next scene starts no walk, and "You" stands in front of the open stage.
+            self.office.update(cx, |page, _| page.resume());
+            self.load_office(cx);
+            let focus = self.office.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+```
+
+  4. In `render`: `.on_action(cx.listener(|this, _: &ToggleOffice, window, cx| this.toggle_office(window, cx)))`.
+  5. In `select` and in `go_to` (the function that `show_run` uses): `self.show_office = false;`. A click on a stage in the sidebar then shows the chat.
+  6. In `apply_updates`, after the loop: `if self.show_office && (reload || refresh || steps) { self.load_office(cx); }`. These 3 flags are true for each update that can change the office. Text that an agent streams does not set them.
+  7. In `render_main`, after the line `let (slug, stage) = (slug.clone(), *stage);`:
+
+```rust
+        if self.show_office {
+            let office = div().flex_1().min_h_0().child(self.office.clone());
+            return v_flex()
+                .size_full()
+                .child(render_header(self, &slug, stage, t, cx))
+                .child(office)
+                .into_any_element();
+        }
+```
+
+- [ ] **Step 5: Edit `header.rs`** (shared). Add 1 button before the button "Files": `Button::new("office").small().ghost().label("Office").tooltip("Office (⌘3)").on_click(cx.listener(|this, _, window, cx| this.toggle_office(window, cx)))`. The header stays above the office, so the same button goes back to the chat.
+- [ ] **Step 6: Edit `main.rs`** (shared). In `start`, after the line that creates `ws`: `ws.read(cx).office.clone().update(cx, |page, cx| page.set_reduced(s.office_motion == views::office::Motion::Reduced, cx));`.
+- [ ] **Step 7: Run** the tests again. Expected: PASS.
+- [ ] **Step 8: Run the 3 checks of the phase end.** Expected: no diff, no warning, all tests pass.
+- [ ] **Step 9: Check by hand** with a test studio, never with `~/Desktop/SDP-studio-root`: open the office with `cmd-3`, start a run in the chat, and see the character go to work when the run starts. Click the character: the chat shows the run card.
+- [ ] **Step 10: Commit** `feat: office entry in the top bar with a shortcut`.
+
+**Phase E done:** the office shows the selected project of the app with real data, and the person opens it from the top bar or with `cmd-3`.
