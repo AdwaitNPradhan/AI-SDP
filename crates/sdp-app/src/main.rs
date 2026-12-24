@@ -39,13 +39,13 @@ struct AppRoot {
 
 impl AppRoot {
     fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
-        // Look checks: SDP_OFFICE=1 shows the office page with demo data. The id of a person also shows its card.
+        // Look checks: SDP_OFFICE=1 shows the office page with demo data. `OfficePage::look` reads other values.
         #[cfg(feature = "dev-seed")]
         if let Ok(id) = std::env::var("SDP_OFFICE") {
             let page = cx.new(|cx| {
                 let mut page = views::office::OfficePage::new(cx);
                 page.set_input(views::office::demo::input(), cx);
-                page.show_card(id);
+                page.look(&id);
                 page
             });
             return AppRoot { rt, screen: Screen::Office(page), _subs: vec![] };

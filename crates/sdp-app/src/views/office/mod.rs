@@ -7,6 +7,7 @@ pub mod camera;
 mod card;
 #[cfg(any(test, feature = "dev-seed"))]
 pub mod demo;
+mod list;
 mod paint;
 mod walk;
 
@@ -16,12 +17,13 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::StageKind;
-use sdp_core::office::{Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
+use sdp_core::office::{Capacity, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
 
 use crate::theme::Tokens;
 use crate::views::parts::{DotState, run_dot};
 use art::Art;
 use camera::Camera;
+use list::ListRow;
 use walk::Walkers;
 
 /// The key context of the page. Every office key is bound in this context only.
@@ -34,7 +36,14 @@ pub enum OfficeEvent {
     SelectProject(String),
 }
 
-actions!(office, [ZoomIn, ZoomOut, Fit, FocusNext, FocusPrev, OpenFocused]);
+actions!(office, [ZoomIn, ZoomOut, Fit, FocusNext, FocusPrev, OpenFocused, ToggleList]);
+
+/// How the page shows the office.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Map,
+    List,
+}
 
 /// Each office key is bound in the "Office" context only, so a text input keeps its keys.
 pub fn bind_keys(cx: &mut App) {
@@ -46,6 +55,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrev, Some(CONTEXT)),
         KeyBinding::new("enter", OpenFocused, Some(CONTEXT)),
+        KeyBinding::new("l", ToggleList, Some(CONTEXT)),
     ]);
 }
 
@@ -65,7 +75,13 @@ const CALM: Duration = Duration::from_millis(180);
 
 pub struct OfficePage {
     input: Option<OfficeInput>,
+    mode: Mode,
     scene: Scene,
+    /// The scene with no cap, for the list: every agent and every live run.
+    full: Scene,
+    /// The rows of the list, 1 for each person of `full`.
+    rows: Vec<ListRow>,
+    list_scroll: ScrollHandle,
     walkers: Walkers,
     art: Art,
     /// The start of the animation clock, and the time of the last frame.
@@ -98,7 +114,11 @@ impl OfficePage {
         let empty = OfficeInput { rooms: vec![], runs: vec![], open_stage: StageKind::Discuss };
         OfficePage {
             input: None,
+            mode: Mode::Map,
             scene: scene(&empty, map::CAPACITY),
+            full: scene(&empty, Capacity::NO_LIMIT),
+            rows: Vec::new(),
+            list_scroll: ScrollHandle::new(),
             walkers: Walkers::default(),
             art: Art::default(),
             clock: None,
@@ -122,12 +142,12 @@ impl OfficePage {
             return;
         }
         self.scene = scene(&input, map::CAPACITY);
+        self.full = scene(&input, Capacity::NO_LIMIT);
+        self.rows = list::list_rows(&self.full, self.clock_text);
         // The people of the first scene are in their places. Later people come in through the door.
         let still = self.input.is_none() || cx.reduce_motion();
         self.walkers.update(&self.scene.people, still);
-        if self.focused.as_ref().is_some_and(|id| !self.people().iter().any(|p| p.id == *id)) {
-            self.focused = None;
-        }
+        self.drop_lost_focus();
         self.builds += 1;
         self.input = Some(input);
         cx.notify();
@@ -135,6 +155,10 @@ impl OfficePage {
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub fn camera(&self) -> Camera {
@@ -153,10 +177,17 @@ impl OfficePage {
         Some(self.window_point((x, y - map::PERSON_H / 2.0)))
     }
 
-    /// Look checks: shows the card of a person without a pointer.
+    /// Look checks: "list" shows the list, "list:<id>" also puts the focus on a row, and the id of a person
+    /// shows its ring and its card on the map.
     #[cfg(feature = "dev-seed")]
-    pub fn show_card(&mut self, id: String) {
-        self.hover = Some(id);
+    pub fn look(&mut self, what: &str) {
+        match what.strip_prefix("list") {
+            Some(id) => {
+                self.mode = Mode::List;
+                self.focused = id.strip_prefix(':').map(str::to_string);
+            }
+            None => self.hover = Some(what.to_string()),
+        }
     }
 
     fn view_size(&self) -> (f32, f32) {
@@ -254,7 +285,39 @@ impl OfficePage {
 
     /// The people that the focus keys go through, in scene order.
     fn people(&self) -> &[Person] {
-        &self.scene.people
+        match self.mode {
+            Mode::Map => &self.scene.people,
+            Mode::List => &self.full.people,
+        }
+    }
+
+    /// The focus is only on a person that the page shows.
+    fn drop_lost_focus(&mut self) {
+        if self.focused.as_ref().is_some_and(|id| !self.people().iter().any(|p| p.id == *id)) {
+            self.focused = None;
+        }
+    }
+
+    fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.set_mode(if self.mode == Mode::Map { Mode::List } else { Mode::Map }, cx);
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.hover = None;
+        self.drag = None;
+        self.drop_lost_focus();
+        if let Some(id) = self.focused.clone() {
+            self.set_focus(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// The position of a row in the children of the list. Each stage with rows has a heading before its rows.
+    fn list_index(&self, id: &str) -> Option<usize> {
+        let at = self.rows.iter().position(|r| r.id == id)?;
+        let headings = self.rows[..=at].chunk_by(|a, b| a.stage == b.stage).count();
+        Some(at + headings)
     }
 
     /// The person with the ring and the card: under the pointer, or else with the keyboard focus.
@@ -283,7 +346,11 @@ impl OfficePage {
     fn set_focus(&mut self, id: String, cx: &mut Context<Self>) {
         // The keys now say who has the ring, not a pointer that rests on the map.
         self.hover = None;
-        if let Some(w) = self.walkers.get(&id) {
+        if self.mode == Mode::List {
+            if let Some(at) = self.list_index(&id) {
+                self.list_scroll.scroll_to_item(at);
+            }
+        } else if let Some(w) = self.walkers.get(&id) {
             // With space for the speech bubble and the name tag.
             let b = w.body();
             let block = map::Rect { x: b.x - b.w / 2.0, y: b.y - 24.0, w: b.w * 2.0, h: b.h + 44.0 };
@@ -298,6 +365,97 @@ impl OfficePage {
         if let Some(open) = open.map(|p| p.open.clone()) {
             cx.emit(OfficeEvent::Open(open));
         }
+    }
+
+    /// The list view: a heading for each stage with people, and 1 row for each person.
+    fn list(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = v_flex()
+            .id("office-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .role(Role::List)
+            .aria_label("People of the office")
+            .px_6()
+            .pb_4()
+            .text_sm();
+        if self.rows.is_empty() {
+            return list.child(div().pt_4().text_color(t.mute).child("Nobody is in the office.")).into_any_element();
+        }
+        let mut stage = None;
+        for row in &self.rows {
+            if stage != Some(row.stage) {
+                stage = Some(row.stage);
+                let heading = div().pt_4().pb_1().px_2().text_xs().font_weight(FontWeight::SEMIBOLD);
+                list = list.child(heading.text_color(t.mute).child(row.stage.label()));
+            }
+            let (id, open) = (row.id.clone(), row.open.clone());
+            let selector = format!("office-row-{}", row.id);
+            let dots = h_flex().flex_none().gap_1().children(row.dots.iter().map(|d| run_dot(dot_state(*d), t)));
+            let line = h_flex()
+                .id(SharedString::from(row.id.clone()))
+                .debug_selector(|| selector)
+                .role(Role::ListItem)
+                .aria_label(row.label())
+                .flex_none()
+                .h(px(32.0))
+                .max_w(px(960.0))
+                .px_2()
+                .gap_3()
+                .rounded(t.radius_btn)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.soft))
+                .when(self.focused.as_ref() == Some(&row.id), |d| d.bg(t.wash))
+                .child(div().w(px(220.0)).flex_none().truncate().text_color(t.ink).child(row.title.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_color(t.mute).child(row.detail.clone()))
+                .child(dots)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.focused = Some(id.clone());
+                    cx.emit(OfficeEvent::Open(open.clone()));
+                    cx.notify();
+                }));
+            list = list.child(line);
+        }
+        list.into_any_element()
+    }
+
+    /// The map: 1 canvas, and above it 1 empty element for each person, so a screen reader has their names.
+    fn map_area(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let (page, painted) = (cx.entity(), cx.entity());
+        // The page draws the map in 1 canvas. `canvas` has no clip and no cache of its own.
+        let picture = canvas(
+            move |bounds, window, cx| page.update(cx, |p, cx| p.frame(bounds, window, cx)),
+            move |bounds, frame, window, cx| {
+                let shapes = paint::paint(&frame, bounds, window, cx);
+                painted.update(cx, |p, _| p.shapes = shapes);
+            },
+        );
+        let zoom = self.camera.zoom;
+        let name = |row: &ListRow| {
+            let b = self.walkers.get(&row.id)?.body();
+            let (x, y) = self.camera.to_view((b.x, b.y));
+            let spot = div().id(SharedString::from(row.id.clone())).absolute().left(px(x)).top(px(y));
+            Some(spot.w(px(b.w * zoom)).h(px(b.h * zoom)).role(Role::ListItem).aria_label(row.label()))
+        };
+        div()
+            .id("office-map")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .role(Role::List)
+            .aria_label("Office map")
+            .when(self.hover.is_some(), |d| d.cursor_pointer())
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::scrolled))
+            .on_pinch(cx.listener(Self::pinched))
+            .child(picture.size_full())
+            .children(self.rows.iter().filter_map(name))
+            .children(self.card(t))
+            .into_any_element()
     }
 
     /// The card of the marked person.
@@ -391,35 +549,25 @@ fn dot_state(dot: Dot) -> DotState {
 impl Render for OfficePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Tokens::get(cx);
-        let (page, painted) = (cx.entity(), cx.entity());
-        // The page draws the map in 1 canvas. `canvas` has no clip and no cache of its own.
-        let map_area = canvas(
-            move |bounds, window, cx| page.update(cx, |p, cx| p.frame(bounds, window, cx)),
-            move |bounds, frame, window, cx| {
-                let shapes = paint::paint(&frame, bounds, window, cx);
-                painted.update(cx, |p, _| p.shapes = shapes);
-            },
-        );
-        div()
+        let body = match self.mode {
+            Mode::Map => self.map_area(t, cx),
+            Mode::List => self.list(t, cx),
+        };
+        // The key context is on this element only. It holds no text input, so the letter keys take nothing away.
+        v_flex()
             .id("office")
             .size_full()
             .bg(t.bg)
             .track_focus(&self.focus)
             .key_context(CONTEXT)
-            .when(self.hover.is_some(), |d| d.cursor_pointer())
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom_key(ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom_key(1.0 / ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &Fit, _, cx| this.fit(cx)))
             .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_focus(true, cx)))
             .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(false, cx)))
             .on_action(cx.listener(|this, _: &OpenFocused, _, cx| this.open_focused(cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scrolled))
-            .on_pinch(cx.listener(Self::pinched))
-            .child(map_area.size_full())
-            .children(self.card(t))
+            .on_action(cx.listener(|this, _: &ToggleList, _, cx| this.toggle_list(cx)))
+            .child(body)
     }
 }
 
@@ -429,11 +577,14 @@ mod tests {
     use std::rc::Rc;
 
     // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
-    use gpui_kit::{Entity, Modifiers, MouseButton, PinchEvent, TestAppContext, VisualTestContext, point, px};
+    use gpui_kit::{
+        AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+        ParentElement as _, PinchEvent, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+    };
     use sdp_core::StageKind;
     use sdp_core::office::{OfficeInput, Open, PersonState, map};
 
-    use super::{OfficeEvent, OfficePage, bind_keys, camera, demo};
+    use super::{Mode, OfficeEvent, OfficePage, bind_keys, camera, demo};
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
 
@@ -632,5 +783,84 @@ mod tests {
             assert_eq!(p.marked(), Some(id));
             assert!(p.view.contains(&p.person_point(id, cx).unwrap()));
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_list_view_shows_the_same_people_as_the_map(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        cx.simulate_keystrokes("l");
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.mode(), Mode::List);
+            for person in &p.scene().people {
+                assert!(p.rows.iter().any(|r| r.id == person.id), "{}", person.id);
+            }
+            // The list has no cap: it also shows the 2 runs behind "+2".
+            assert_eq!(p.rows.len(), p.scene().people.len() + 2);
+        });
+        // Tab and Enter work on the rows.
+        cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(*events.borrow(), [OfficeEvent::Open(Open::Stage(StageKind::Discuss))]);
+        // A click on a row opens it.
+        let at = cx.debug_bounds("office-row-03-prototype/run/r12").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r12".into() };
+        assert_eq!(events.borrow()[1..], [OfficeEvent::Open(run)]);
+        // The list does not draw the map, so the clock of the map stands still.
+        let time = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.clock);
+        cx.executor().advance_clock(super::CALM * 2);
+        cx.run_until_parked();
+        let rest = time(cx);
+        cx.executor().advance_clock(super::CALM * 4);
+        cx.run_until_parked();
+        assert_eq!(time(cx), rest);
+        // The focus goes through the rows that the map does not show, and it does not stay on 1 of them.
+        cx.simulate_keystrokes("tab tab tab tab tab tab");
+        page.read_with(cx, |p, _| assert_eq!(p.focused.as_deref(), Some("03-prototype/run/r18")));
+        cx.simulate_keystrokes("l");
+        page.read_with(cx, |p, _| assert_eq!((p.mode(), p.focused.clone()), (Mode::Map, None)));
+    }
+
+    /// A window with the office page and a second focus target that stands for the composer.
+    struct TwoParts {
+        page: Entity<OfficePage>,
+        other: FocusHandle,
+    }
+
+    impl Render for TwoParts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let other = div().id("other").h(px(40.)).track_focus(&self.other).key_context("Composer");
+            div().size_full().flex().flex_col().child(other).child(div().flex_1().child(self.page.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn office_keys_do_nothing_outside_the_office(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = OfficePage::new(cx);
+                page.set_input(demo::input(), cx);
+                page
+            });
+            let other = cx.focus_handle();
+            window.focus(&other, cx);
+            TwoParts { page, other }
+        });
+        cx.run_until_parked();
+        let page = root.read_with(cx, |r, _| r.page.clone());
+        let state = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| (p.mode(), p.camera(), p.focused.clone()));
+        let before = state(cx);
+        cx.simulate_keystrokes("l = - 0 tab enter");
+        assert_eq!(state(cx), before);
+        // With the focus in the office, the same key works.
+        cx.update(|window, cx| {
+            let handle = page.read(cx).focus.clone();
+            window.focus(&handle, cx);
+        });
+        cx.simulate_keystrokes("l");
+        assert_eq!(state(cx).0, Mode::List);
     }
 }
