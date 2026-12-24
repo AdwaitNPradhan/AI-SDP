@@ -1,7 +1,7 @@
 //! The list of keyboard shortcuts, over the page.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{FocusTrapElement as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::shell::actions::has_feature;
@@ -9,7 +9,7 @@ use crate::shell::shortcuts::{SHORTCUTS, ShortcutGroup, display_keys};
 use crate::theme::{MONO, Tokens};
 use crate::views::workspace::Workspace;
 
-pub fn render_shortcuts_sheet(t: Tokens, cx: &mut Context<Workspace>) -> Div {
+pub fn render_shortcuts_sheet(focus: &FocusHandle, t: Tokens, cx: &mut Context<Workspace>) -> Div {
     let groups = ShortcutGroup::ALL.map(|group| {
         let rows = SHORTCUTS.iter().filter(|s| s.group == group && has_feature(s.id)).map(|s| {
             h_flex()
@@ -25,6 +25,9 @@ pub fn render_shortcuts_sheet(t: Tokens, cx: &mut Context<Workspace>) -> Div {
         .label("Close")
         .on_click(cx.listener(|ws, _, _, cx| ws.set_sheet_open(false, cx)));
     let card = v_flex()
+        .id("shortcuts-sheet")
+        .role(Role::Dialog)
+        .aria_label("Keyboard shortcuts")
         .w(px(420.))
         .max_h(relative(0.9))
         .p_4()
@@ -43,6 +46,7 @@ pub fn render_shortcuts_sheet(t: Tokens, cx: &mut Context<Workspace>) -> Div {
         )
         .child(
             div().id("shortcut-list").flex_1().min_h_0().overflow_y_scroll().child(v_flex().gap_3().children(groups)),
-        );
+        )
+        .focus_trap("shortcuts-sheet", focus);
     div().absolute().inset_0().occlude().flex().items_center().justify_center().child(card)
 }

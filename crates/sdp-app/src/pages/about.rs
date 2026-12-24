@@ -38,12 +38,14 @@ pub struct Checks {
     /// The number of the newest run.
     run: u64,
     first_run: bool,
+    /// Why the last choice was not saved.
+    pub error: Option<String>,
     runner: Runner,
 }
 
 impl Checks {
     pub fn new(studio: Option<PathBuf>, first_run: bool, runner: Runner, cx: &mut Context<Self>) -> Checks {
-        let mut this = Checks { studio, claude: None, results: None, run: 0, first_run, runner };
+        let mut this = Checks { studio, claude: None, results: None, run: 0, first_run, error: None, runner };
         this.check(cx);
         this
     }
@@ -51,6 +53,7 @@ impl Checks {
     pub fn check(&mut self, cx: &mut Context<Self>) {
         self.run += 1;
         self.results = None;
+        self.error = None;
         let run = self.run;
         let claude = self.claude.clone().unwrap_or_else(|| checks::claude_program(cx));
         let mut settings = SettingsStore::settings(cx).clone();
@@ -104,18 +107,26 @@ impl Checks {
             let _ = this.update(cx, |this, cx| {
                 if directory {
                     this.studio = Some(path);
-                } else if this.first_run {
-                    this.claude = Some(path);
                 } else {
-                    let program = path.to_string_lossy().into_owned();
-                    if let Err(e) = SettingsStore::change(cx, |s| s.prefs.claude_program = program) {
-                        eprintln!("{e}");
-                    }
+                    return this.use_claude(path, cx);
                 }
                 this.check(cx);
             });
         })
         .detach();
+    }
+
+    fn use_claude(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.first_run {
+            self.claude = Some(path);
+        } else {
+            let program = path.to_string_lossy().into_owned();
+            if let Err(e) = SettingsStore::change(cx, |s| s.prefs.claude_program = program) {
+                self.error = Some(e);
+                return cx.notify();
+            }
+        }
+        self.check(cx);
     }
 
     pub fn pick_studio(&mut self, cx: &mut Context<Self>) {
@@ -195,7 +206,7 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
                         .gap_2()
                         .items_start()
                         .child(glyph(sign, sign_color))
-                        .child(message(&check, text_color, t))
+                        .child(with_commands(&format!("{:?}", check.id), &check.text, text_color, t))
                         .children(fix.map(|(id, label, directory)| {
                             Button::new(id)
                                 .xsmall()
@@ -207,7 +218,7 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
             }
         }
     }
-    list.child(
+    list.children(checks.error.clone().map(|e| div().text_color(t.danger).child(e))).child(
         h_flex().pt_1().child(
             Button::new("check-again")
                 .xsmall()
@@ -218,9 +229,9 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
     )
 }
 
-/// The text of a row. A part between backticks is a command: mono, with a button to copy it.
-fn message(check: &Check, color: Hsla, t: Tokens) -> Div {
-    let parts = check.text.split('`').enumerate().map(|(i, part)| {
+/// A part between backticks is a command: mono, with a button to copy it. `id` is for the buttons.
+pub fn with_commands(id: &str, text: &str, color: Hsla, t: Tokens) -> Div {
+    let parts = text.split('`').enumerate().map(|(i, part)| {
         if i % 2 == 0 {
             return div().min_w_0().text_color(color).child(part.trim().to_string()).into_any_element();
         }
@@ -230,7 +241,7 @@ fn message(check: &Check, color: Hsla, t: Tokens) -> Div {
             .min_w_0()
             .child(div().min_w_0().font_family(MONO).text_xs().text_color(t.ink).child(command.clone()))
             .child(
-                Button::new(SharedString::from(format!("copy-{:?}-{i}", check.id)))
+                Button::new(SharedString::from(format!("copy-{id}-{i}")))
                     .xsmall()
                     .outline()
                     .label("Copy")
@@ -322,8 +333,11 @@ impl Workspace {
             let input = ChecksInput { claude_program: &claude.to_string_lossy(), studio: None, agents: Ok((0, 0)) };
             run_checks(&input, runner.as_ref())
         });
-        cx.spawn(async move |this, cx| {
+        // A new check drops the one before it, so an old answer cannot win.
+        self.claude_check = Some(cx.spawn(async move |this, cx| {
             let results = work.await;
+            // The CLI works, but it gave no answer about the sign-in.
+            let unknown = results.iter().any(|c| c.id == CheckId::ClaudeSignIn && c.state == CheckState::Info);
             let bad = results
                 .into_iter()
                 .find(|c| matches!(c.id, CheckId::ClaudeCli | CheckId::ClaudeSignIn) && c.state == CheckState::Bad);
@@ -335,12 +349,12 @@ impl Workspace {
                         action: AlertAction::CheckAgain,
                         details: None,
                     }),
+                    None if unknown && ws.alerts.iter().any(|a| a.text == checks::NOT_SIGNED_IN) => {}
                     None => ws.alerts.clear(AlertId::Claude),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }
 
@@ -348,15 +362,27 @@ impl Workspace {
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+
+    use super::Checks;
 
     use crate::shell::alerts::AlertId;
     use crate::shell::checks::{CommandRunner, RunOutput};
     use crate::shell::store::SettingsStore;
     use crate::views::workspace::Workspace;
 
-    /// A CLI that is there or not. It is never the real one.
+    /// A CLI that is there, and signed in, or not. It is never the real one.
     struct Cli(bool);
+
+    /// A CLI with this answer to the question about the sign-in.
+    struct SignIn(&'static str);
+
+    impl CommandRunner for SignIn {
+        fn run(&self, _: &str, args: &[&str]) -> Option<RunOutput> {
+            let out = if args.contains(&"auth") { self.0 } else { "2.1.357" };
+            Some(RunOutput { success: true, stdout: out.into() })
+        }
+    }
 
     impl CommandRunner for Cli {
         fn run(&self, _: &str, args: &[&str]) -> Option<RunOutput> {
@@ -365,8 +391,9 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn the_claude_alert_comes_and_goes(cx: &mut TestAppContext) {
+    type Shown<'a> = (crate::test_util::TestEngine, Entity<Workspace>, &'a mut VisualTestContext);
+
+    fn start(cx: &mut TestAppContext) -> Shown<'_> {
         let te = crate::test_util::test_engine();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -374,10 +401,73 @@ mod tests {
         });
         let engine = te.engine.clone();
         let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        (te, ws, cx)
+    }
+
+    fn claude_alerts(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| ws.alerts.iter().filter(|a| a.id == AlertId::Claude).count())
+    }
+
+    #[gpui_kit::test]
+    fn the_claude_alert_comes_and_goes(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
         for (there, alerts) in [(false, 1), (true, 0)] {
             ws.update(cx, |ws, cx| ws.check_claude(Arc::new(Cli(there)), cx));
-            cx.run_until_parked();
-            ws.read_with(cx, |ws, _| assert_eq!(ws.alerts.iter().filter(|a| a.id == AlertId::Claude).count(), alerts));
+            assert_eq!(claude_alerts(&ws, cx), alerts);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_program_that_is_not_saved_says_why(cx: &mut TestAppContext) {
+        let (te, _ws, cx) = start(cx);
+        std::fs::create_dir(te.dir.path().join("settings.toml")).unwrap();
+        let checks = cx.new(|cx| Checks::new(None, false, Arc::new(Cli(false)), cx));
+        checks.update(cx, |c, cx| c.use_claude("/opt/claude".into(), cx));
+        cx.run_until_parked();
+        checks.read_with(cx, |c, _| assert!(c.error.as_ref().unwrap().contains("could not be saved")));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_program_is_checked_at_once(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
+        /// Only the new program is there.
+        struct OnlyNew;
+        impl CommandRunner for OnlyNew {
+            fn run(&self, program: &str, args: &[&str]) -> Option<RunOutput> {
+                Cli(program == "/opt/new-claude").run(program, args)
+            }
+        }
+        ws.update(cx, |ws, cx| ws.watch_settings(Arc::new(OnlyNew), cx));
+        assert_eq!(claude_alerts(&ws, cx), 1);
+        cx.update(|_, cx| SettingsStore::change(cx, |s| s.prefs.claude_program = "/opt/new-claude".into())).unwrap();
+        assert_eq!(claude_alerts(&ws, cx), 0);
+    }
+
+    #[gpui_kit::test(iterations = 30)]
+    fn the_newest_claude_check_wins(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
+        ws.update(cx, |ws, cx| {
+            ws.check_claude(Arc::new(Cli(false)), cx);
+            ws.check_claude(Arc::new(Cli(true)), cx);
+        });
+        assert_eq!(claude_alerts(&ws, cx), 0);
+    }
+
+    #[gpui_kit::test]
+    fn an_unknown_sign_in_keeps_the_sign_in_alert(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
+        let check = |answer, cx: &mut VisualTestContext| {
+            ws.update(cx, |ws, cx| ws.check_claude(Arc::new(SignIn(answer)), cx));
+            claude_alerts(&ws, cx)
+        };
+        assert_eq!(check("not json", cx), 0);
+        assert_eq!(check(r#"{"loggedIn": false}"#, cx), 1);
+        assert_eq!(check("not json", cx), 1);
+        assert_eq!(check(r#"{"loggedIn": true}"#, cx), 0);
+        // The CLI was not there; now it is.
+        ws.update(cx, |ws, cx| ws.check_claude(Arc::new(Cli(false)), cx));
+        assert_eq!(claude_alerts(&ws, cx), 1);
+        assert_eq!(check("not json", cx), 0);
     }
 }

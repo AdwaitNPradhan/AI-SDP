@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use super::programs::{extra_dirs, resolve_program};
 use super::store::SettingsStore;
 
+pub const NOT_SIGNED_IN: &str = "Not signed in. Run `claude auth login` in a terminal.";
+
 /// The Claude program of the settings, as a full path when it is found.
 pub fn claude_program(cx: &gpui_kit::App) -> PathBuf {
     let setting = &SettingsStore::settings(cx).prefs.claude_program;
@@ -249,7 +251,7 @@ fn claude_sign_in(program: &str, cli: CheckState, runner: &dyn CommandRunner) ->
     }
     match signed_in(program, runner) {
         Some(true) => good(id, "signed in"),
-        Some(false) => bad(id, "Run `claude auth login` in a terminal."),
+        Some(false) => bad(id, NOT_SIGNED_IN),
         None => info(id, "The sign-in could not be checked."),
     }
 }
@@ -402,7 +404,7 @@ mod tests {
         let checks = run_checks(&input, &Fake::new(&rows));
         assert_eq!(
             texts(&checks)[3],
-            (CheckId::ClaudeSignIn, CheckState::Bad, "Run `claude auth login` in a terminal.")
+            (CheckId::ClaudeSignIn, CheckState::Bad, "Not signed in. Run `claude auth login` in a terminal.")
         );
         assert!(can_start(&checks));
         rows.pop();

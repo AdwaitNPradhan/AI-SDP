@@ -9,6 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::pages::{Page, SettingsSection};
+use super::store::SettingsStore;
+use crate::pages::about::{Runner, with_commands};
 use crate::theme::Tokens;
 use crate::views::workspace::Workspace;
 
@@ -88,6 +90,45 @@ impl Alerts {
     }
 }
 
+impl Workspace {
+    /// Keeps the alerts of the settings file and of the Claude CLI in step with the settings.
+    pub fn watch_settings(&mut self, runner: Runner, cx: &mut Context<Self>) {
+        let mut program = SettingsStore::settings(cx).prefs.claude_program.clone();
+        self.check_claude(runner.clone(), cx);
+        self.show_settings_problems(cx);
+        cx.observe_global::<SettingsStore>(move |ws, cx| {
+            ws.show_settings_problems(cx);
+            let now = &SettingsStore::settings(cx).prefs.claude_program;
+            if *now != program {
+                program = now.clone();
+                ws.check_claude(runner.clone(), cx);
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    fn show_settings_problems(&mut self, cx: &App) {
+        let store = cx.global::<SettingsStore>();
+        if store.problems.is_empty() && store.copy.is_none() {
+            return self.alerts.clear(AlertId::SettingsFile);
+        }
+        let mut text = "Some settings could not be read.".to_string();
+        if !store.problems.is_empty() {
+            text += " The defaults are used for them.";
+        }
+        if let Some(name) = store.copy.as_ref().and_then(|copy| copy.file_name()) {
+            text += &format!(" The old file is kept as {}.", name.display());
+        }
+        self.alerts.raise(Alert {
+            id: AlertId::SettingsFile,
+            text,
+            action: AlertAction::ShowFile(store.path().to_path_buf()),
+            details: (!store.problems.is_empty()).then(|| store.problems.join(", ")),
+        });
+    }
+}
+
 /// True when a text does not fit in 3 lines.
 pub fn needs_more(text: &str) -> bool {
     text.lines().count() > 3 || text.chars().count() > 240
@@ -120,6 +161,11 @@ pub fn capped_text(
         })
 }
 
+/// The "✕" of a line. Its click must set `refocus`, because the button goes away with the line.
+pub fn close_button(id: &'static str) -> Button {
+    Button::new(id).xsmall().ghost().label("✕").accessibility_label("Close").tooltip("Close")
+}
+
 /// The most important alert, with its action and a close button. None: there is no alert.
 pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mut Context<Workspace>) -> Option<Div> {
     let alert = alerts.first()?;
@@ -138,7 +184,10 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
             AlertAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
             AlertAction::ShowFile(path) => cx.reveal_path(path),
             AlertAction::OpenSettings(section) => ws.open_page(Page::Settings(*section), cx),
-            AlertAction::CheckAgain => ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx),
+            AlertAction::CheckAgain => {
+                ws.refocus = true; // a good answer takes this button away
+                ws.check_claude(std::sync::Arc::new(SystemRunner::default()), cx);
+            }
             AlertAction::None => {}
         }))
     });
@@ -153,7 +202,11 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
             .bg(t.warn_bg)
             .text_xs()
             .text_color(t.warn)
-            .child(capped_text("alert-more", &alert.text, alert.details.as_deref(), full, cx))
+            .child(if alert.text.contains('`') {
+                with_commands("alert", &alert.text, t.warn, t)
+            } else {
+                capped_text("alert-more", &alert.text, alert.details.as_deref(), full, cx)
+            })
             .children(button)
             .when(others > 0, |d| {
                 d.child(
@@ -164,12 +217,11 @@ pub fn render_alert_line(alerts: &Alerts, full: Option<&str>, t: Tokens, cx: &mu
                         .on_click(cx.listener(|ws, _, _, cx| ws.open_page(Page::Home, cx))),
                 )
             })
-            .child(Button::new("alert-close").xsmall().ghost().label("✕").tooltip("Close").on_click(cx.listener(
-                move |ws, _, _, cx| {
-                    ws.alerts.close(id);
-                    cx.notify();
-                },
-            ))),
+            .child(close_button("alert-close").on_click(cx.listener(move |ws, _, _, cx| {
+                ws.alerts.close(id);
+                ws.refocus = true;
+                cx.notify();
+            }))),
     )
 }
 

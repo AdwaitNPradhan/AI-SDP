@@ -350,7 +350,7 @@ impl Composer {
         self.input.clone()
     }
 
-    #[cfg(feature = "dev-seed")]
+    #[cfg(any(test, feature = "dev-seed"))]
     pub fn type_for_look(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.settle(window, cx);
         self.input.update(cx, |s, cx| s.insert(text.to_string(), window, cx));

@@ -205,7 +205,11 @@ mod tests {
     fn escape_closes_the_shortcuts_sheet(cx: &mut TestAppContext) {
         let (_te, ws, cx) = start(cx);
         cx.simulate_keystrokes("cmd-/");
-        ws.read_with(cx, |ws, _| assert!(ws.sheet_open));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let ws = ws.read(cx);
+            assert!(ws.sheet_open && ws.sheet_focus.is_focused(window), "Tab starts inside the sheet");
+        });
         cx.simulate_keystrokes("escape");
         ws.read_with(cx, |ws, _| assert!(!ws.sheet_open));
     }

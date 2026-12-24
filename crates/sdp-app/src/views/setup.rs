@@ -126,6 +126,8 @@ mod tests {
     use super::SetupView;
     use crate::settings::Settings;
     use crate::shell::checks::{Check, CheckId, CheckState, CommandRunner, RunOutput};
+    use crate::shell::pages::Page;
+    use crate::shell::prefs::ThemeChoice;
     use crate::shell::store::{Loaded, SettingsStore};
     use crate::{AppRoot, Screen};
 
@@ -252,6 +254,69 @@ mod tests {
             format!("The studio folder {} is not there. Choose it again, or choose another folder.", missing.display());
         assert_eq!(check(&view, CheckId::StudioFolder, cx).text, text);
         assert!(!ready(&view, cx) && !missing.exists());
+    }
+
+    /// The window with the settings of `text`, on the studio and the agents of a test engine.
+    fn app<'a>(
+        te: &crate::test_util::TestEngine,
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<AppRoot>, &'a mut VisualTestContext) {
+        let path = te.dir.path().join("settings.toml");
+        std::fs::write(&path, text.replace("DIR", te.dir.path().to_str().unwrap())).unwrap();
+        let (store, loaded) = SettingsStore::open(path);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::views::workspace::bind_keys(cx);
+            cx.set_global(store);
+        });
+        let handle = te._rt.handle().clone();
+        cx.add_window_view(|window, cx| AppRoot::new(handle, Fake::good(), loaded, window, cx))
+    }
+
+    const STUDIO: &str = "agents_dir = \"DIR/agents\"\nstudio_repo = \"DIR/studio\"\n";
+
+    #[gpui_kit::test]
+    fn a_bad_key_shows_the_alert_and_then_the_copy(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        let (root, cx) = app(&te, &format!("{STUDIO}theme = \"sepia\"\n"), cx);
+        cx.run_until_parked();
+        let ws = root.read_with(cx, |root, _| match &root.screen {
+            Screen::Work(ws) => ws.clone(),
+            _ => panic!("not the workspace"),
+        });
+        let texts = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| ws.alerts.iter().map(|a| a.text.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(texts(cx), ["Some settings could not be read. The defaults are used for them."]);
+        cx.update(|_, cx| SettingsStore::change(cx, |s| s.prefs.theme = ThemeChoice::Dark)).unwrap();
+        assert_eq!(texts(cx), ["Some settings could not be read. The old file is kept as settings.toml.bak."]);
+    }
+
+    #[gpui_kit::test]
+    fn the_page_keys_work_from_the_top_bar(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        let (root, cx) = app(&te, STUDIO, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            let Screen::Work(ws) = &root.read(cx).screen else { panic!("not the workspace") };
+            assert!(!ws.read(cx).has_focus(window, cx), "the focus is on the mark");
+        });
+        cx.simulate_keystrokes("cmd-3");
+        root.read_with(cx, |root, cx| {
+            let Screen::Work(ws) = &root.screen else { panic!("not the workspace") };
+            assert_eq!(ws.read(cx).page, Page::Agents);
+        });
+        // Now the focus is in the page: a key must not act 2 times.
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-/");
+        root.read_with(cx, |root, cx| {
+            let Screen::Work(ws) = &root.screen else { panic!("not the workspace") };
+            assert!(ws.read(cx).sheet_open);
+        });
     }
 
     #[gpui_kit::test]

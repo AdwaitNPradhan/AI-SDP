@@ -21,11 +21,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sdp_agents::{Engine, EngineConfig};
+use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 
 use pages::about::Runner;
 use settings::Settings;
-use shell::alerts::{Alert, AlertAction, AlertId};
 use shell::pages::Page;
 use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
 use shell::{checks, programs};
@@ -35,8 +34,8 @@ use views::workspace::Workspace;
 enum Screen {
     Setup(Entity<SetupView>),
     Work(Entity<Workspace>),
-    /// Only while the window opens.
-    Empty,
+    /// The engine opens off the UI thread.
+    Opening,
 }
 
 struct AppRoot {
@@ -67,11 +66,15 @@ impl AppRoot {
         });
         let look =
             cx.observe_window_appearance(window, |_, _, cx| theme::choose(SettingsStore::settings(cx).prefs.theme, cx));
-        let mut root = AppRoot { rt, screen: Screen::Empty, runner, _subs: vec![quit, look] };
+        let mut root = AppRoot { rt, screen: Screen::Opening, runner, _subs: vec![quit, look] };
         match loaded {
             Loaded::Missing => root.show_setup(None, None, window, cx),
             Loaded::NoStudio { .. } => {
-                let text = "The settings file could not be read. Choose the studio folder again.";
+                let text = if cx.global::<SettingsStore>().only_lacks_studio() {
+                    "The settings file names no studio folder. Choose it."
+                } else {
+                    "The settings file could not be read. Choose the studio folder again."
+                };
                 root.show_setup(Some(text.into()), None, window, cx);
             }
             Loaded::Read { settings, .. } => root.start(settings, window, cx),
@@ -101,25 +104,43 @@ impl AppRoot {
         if !s.studio_repo.is_dir() {
             return self.show_setup(None, Some(s.studio_repo), window, cx);
         }
-        let agents_dir = match s.agents() {
-            Ok(dir) => dir,
-            Err(e) => {
-                let error = format!("Could not set up the agents: {e}");
-                return self.show_setup(Some(error), Some(s.studio_repo), window, cx);
-            }
-        };
+        self.screen = Screen::Opening;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let cfg = EngineConfig {
-            studio_root: s.studio_repo.clone(),
-            agents_dir,
-            max_parallel: s.max_parallel,
-            default_model: s.default_model.clone(),
-            purpose_levels: s.purpose_levels.clone(),
-            claude_program: checks::claude_program(cx),
-            run_timeout: Duration::from_secs(u64::from(s.prefs.run_minutes) * 60),
-            rt: self.rt.clone(),
-        };
-        match Engine::new(cfg, tx) {
+        let (claude_program, rt, studio) = (checks::claude_program(cx), self.rt.clone(), s.studio_repo.clone());
+        let work = cx.background_spawn(async move {
+            let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
+            let error = format!("Could not open the studio repo {}", s.studio_repo.display());
+            let cfg = EngineConfig {
+                studio_root: s.studio_repo,
+                agents_dir,
+                max_parallel: s.max_parallel,
+                default_model: s.default_model,
+                purpose_levels: s.purpose_levels,
+                claude_program,
+                run_timeout: Duration::from_secs(u64::from(s.prefs.run_minutes) * 60),
+                rt,
+            };
+            Engine::new(cfg, tx).map_err(|e| format!("{error}: {e}"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opened(opened, rx, studio, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn opened(
+        &mut self,
+        opened: Result<Arc<Engine>, String>,
+        rx: tokio::sync::mpsc::UnboundedReceiver<EngineUpdate>,
+        studio: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match opened {
             Ok(engine) => {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
@@ -157,26 +178,11 @@ impl AppRoot {
                 }
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_page);
-                let store = cx.global::<SettingsStore>();
-                let file = (!store.problems.is_empty()).then(|| Alert {
-                    id: AlertId::SettingsFile,
-                    text: "Some settings could not be read. The defaults are used for them.".into(),
-                    action: AlertAction::ShowFile(store.path().to_path_buf()),
-                    details: Some(store.problems.join(", ")),
-                });
                 let runner = self.runner.clone();
-                ws.update(cx, |ws, cx| {
-                    if let Some(alert) = file {
-                        ws.alerts.raise(alert);
-                    }
-                    ws.check_claude(runner, cx);
-                });
+                ws.update(cx, |ws, cx| ws.watch_settings(runner, cx));
                 self.screen = Screen::Work(ws);
             }
-            Err(e) => {
-                let error = format!("Could not open the studio repo {}: {e}", s.studio_repo.display());
-                self.show_setup(Some(error), Some(s.studio_repo), window, cx);
-            }
+            Err(error) => self.show_setup(Some(error), Some(studio), window, cx),
         }
     }
 }
@@ -214,7 +220,10 @@ impl Render for AppRoot {
         dev_seed::first_frame();
         let t = theme::Tokens::get(cx);
         let (title, usage, body) = match &self.screen {
-            Screen::Empty => (None, None, div().into_any_element()),
+            Screen::Opening => {
+                let text = div().text_sm().text_color(t.mute).child("Opening the studio…");
+                (None, None, div().flex().size_full().items_center().justify_center().child(text).into_any_element())
+            }
             Screen::Setup(v) => (None, None, v.clone().into_any_element()),
             Screen::Work(v) => (v.read(cx).title(), v.read(cx).usage_note(), v.clone().into_any_element()),
         };
@@ -223,16 +232,18 @@ impl Render for AppRoot {
             let color = if warn { t.warn } else { t.mute };
             div().pr_4().text_xs().font_family(theme::MONO).text_color(color).child(text)
         });
-        let summary =
-            match &self.screen {
-                Screen::Work(ws) if ws.read(cx).page == Page::Stage && ws.read(cx).selected.is_some() => {
-                    let ws = ws.clone();
-                    Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
-                        ws.update(cx, |ws, cx| ws.set_summary_open(ws.summary.is_none(), cx))
-                    }))
-                }
-                _ => None,
-            };
+        let summary = match &self.screen {
+            Screen::Work(ws) if ws.read(cx).page == Page::Stage && ws.read(cx).selected.is_some() => {
+                let ws = ws.clone();
+                Some(Button::new("summary").small().ghost().label("Summary").on_click(move |_, _, cx| {
+                    ws.update(cx, |ws, cx| {
+                        ws.refocus = true; // the keys of the page do not work from the top bar
+                        ws.set_summary_open(ws.summary.is_none(), cx)
+                    })
+                }))
+            }
+            _ => None,
+        };
         let bar = TitleBar::new().h(px(48.)).child(
             h_flex()
                 .flex_1()
@@ -244,7 +255,12 @@ impl Render for AppRoot {
                 .children(summary.map(|button| div().when(no_note, |d| d.pr_4()).child(button)))
                 .children(usage),
         );
-        v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body))
+        let root = v_flex().size_full().child(bar).child(div().flex_1().min_h_0().child(body));
+        match &self.screen {
+            // Also when the focus is in the top bar, which is not a part of the workspace.
+            Screen::Work(ws) => ws.update(cx, |_, cx| shell::actions::on_page_actions(root, cx)),
+            _ => root,
+        }
     }
 }
 

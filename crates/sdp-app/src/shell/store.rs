@@ -31,25 +31,24 @@ impl Settings {
 pub struct SettingsStore {
     pub settings: Settings,
     pub problems: Vec<String>,
+    /// The newest copy of a file that a write of this session made.
+    pub copy: Option<PathBuf>,
     path: PathBuf,
-    /// The whole file, with the keys that this version does not know.
-    table: Table,
-    /// The bytes that a write can replace with no copy: the app read all of them, or wrote them.
-    known: Option<Vec<u8>>,
+    /// The whole file, with the keys that this version does not know. None: the file is not TOML.
+    table: Option<Table>,
+    /// The bytes of the file when the app read it or wrote it. None: it was not there, or it could not be read.
+    disk: Option<Vec<u8>>,
 }
 
 impl Global for SettingsStore {}
 
 impl SettingsStore {
     pub fn open(path: PathBuf) -> (SettingsStore, Loaded) {
-        let read = std::fs::read(&path);
-        let missing = read.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        let bytes = read.ok();
-        let parsed: Option<Table> =
-            bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok()).and_then(|text| text.parse().ok());
-        let in_full = parsed.is_some();
-        let table = parsed.unwrap_or_default();
-        let (settings, problems) = Settings::read(&table);
+        let file = read_file(&path);
+        let missing = matches!(file, Ok(None));
+        let disk = file.ok().flatten();
+        let table = if missing { Some(Table::new()) } else { disk.as_deref().and_then(parse) };
+        let (settings, problems) = Settings::read(table.as_ref().unwrap_or(&Table::new()));
         let loaded = if missing {
             Loaded::Missing
         } else if settings.studio_repo.as_os_str().is_empty() {
@@ -57,8 +56,7 @@ impl SettingsStore {
         } else {
             Loaded::Read { settings: settings.clone(), problems: problems.clone() }
         };
-        let known = bytes.filter(|_| in_full && problems.is_empty());
-        (SettingsStore { settings, problems, path, table, known }, loaded)
+        (SettingsStore { settings, problems, copy: None, path, table, disk }, loaded)
     }
 
     pub fn settings(cx: &App) -> &Settings {
@@ -69,61 +67,102 @@ impl SettingsStore {
         &self.path
     }
 
-    /// Changes the settings in memory and on disk. After an error, both are as they were.
+    /// The file is good, but it names no studio folder.
+    pub fn only_lacks_studio(&self) -> bool {
+        self.table.as_ref().is_some_and(|table| !table.contains_key("studio_repo"))
+    }
+
+    /// Reads the file again, so that an edit by hand stays, then writes only the keys that `edit` changes.
+    /// After an error, the file is as it was and `edit` is not in the settings.
     pub fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        cx.global_mut::<SettingsStore>().save(edit)
+        cx.global_mut::<SettingsStore>().save(edit).map_err(|e| {
+            let path = cx.global::<SettingsStore>().path.display();
+            format!("The settings could not be saved: {e}. Check the file {path}, then try again.")
+        })
     }
 
     fn save(&mut self, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let failed = |e: String| {
-            format!("The settings could not be saved: {e}. Check the file {}, then try again.", self.path.display())
-        };
+        let now = read_file(&self.path).map_err(|e| e.to_string())?;
+        // A file that is gone now is written again from memory.
+        if let Some(bytes) = &now
+            && now != self.disk
+        {
+            let table = parse(bytes).ok_or("the file changed and it is not valid TOML now")?;
+            (self.settings, self.problems) = Settings::read(&table);
+            (self.table, self.disk) = (Some(table), now.clone());
+        }
+
         let mut settings = self.settings.clone();
         edit(&mut settings);
         settings.prefs = settings.prefs.clamped();
-
-        let mut table = self.table.clone();
-        for name in &self.problems {
-            match name.split_once('.') {
-                Some((key, sub)) => _ = table.get_mut(key).and_then(Value::as_table_mut).and_then(|t| t.remove(sub)),
-                None => _ = table.remove(name),
-            }
-        }
-        let old = Table::try_from(&self.settings).map_err(|e| failed(e.to_string()))?;
-        let new = Table::try_from(&settings).map_err(|e| failed(e.to_string()))?;
+        let old = Table::try_from(&self.settings).map_err(|e| e.to_string())?;
+        let new = Table::try_from(&settings).map_err(|e| e.to_string())?;
+        let before = self.table.clone().unwrap_or_default();
+        let mut table = before.clone();
         merge(&mut table, &old, &new);
-        let bytes = toml::to_string(&table).map_err(|e| failed(e.to_string()))?.into_bytes();
+        if table == before {
+            return Ok(());
+        }
+        let bytes = toml::to_string(&table).map_err(|e| e.to_string())?.into_bytes();
 
-        match std::fs::read(&self.path) {
-            Ok(now) if self.known.as_ref() != Some(&now) => {
-                let copy = self.path.with_added_extension("bak");
-                replace(&copy, &now, &self.path)
-                    .map_err(|e| failed(format!("no copy of the old file at {}: {e}", copy.display())))?;
-            }
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(e.to_string())),
-            _ => {}
+        let loses = self.table.is_none() || self.problems.iter().any(|key| find(&before, key) != find(&table, key));
+        let mut copy = None;
+        if let Some(now) = now.filter(|_| loses) {
+            let path = free_copy_path(&self.path);
+            replace(&path, &now, &self.path)
+                .map_err(|e| format!("no copy of the old file at {}: {e}", path.display()))?;
+            copy = Some(path);
         }
-        // A link stays: the write goes to the file that it names, also when that file is not there yet.
-        let mut target = self.path.clone();
-        while let Ok(link) = std::fs::read_link(&target) {
-            target = target.parent().unwrap_or(Path::new("/")).join(link);
-        }
-        replace(&target, &bytes, &target).map_err(|e| failed(e.to_string()))?;
+        // A link stays: the write goes to the file that it names.
+        let target = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        replace(&target, &bytes, &target).map_err(|e| e.to_string())?;
 
         self.settings = settings;
-        self.problems.clear();
-        self.table = table;
-        self.known = Some(bytes);
+        self.problems = Settings::read(&table).1;
+        self.copy = copy.or(self.copy.take());
+        self.table = Some(table);
+        self.disk = Some(bytes);
         Ok(())
     }
 }
 
-/// Writes `new` over `file`. A key that is only in `old` goes away. A key that is in neither stays.
+/// None: there is no file. A link to a file that is not there is an error: the disk of that file can be away.
+fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::read_link(path) {
+            Ok(target) => Err(io::Error::other(format!("it is a link, and {} is not there", target.display()))),
+            Err(_) => Ok(None),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+fn parse(bytes: &[u8]) -> Option<Table> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// The value of a name of `problems`: `key`, or `key.sub`.
+fn find<'a>(table: &'a Table, name: &str) -> Option<&'a Value> {
+    match name.split_once('.') {
+        Some((key, sub)) => table.get(key)?.get(sub),
+        None => table.get(name),
+    }
+}
+
+/// `settings.toml.bak`, then `.bak-2`, `.bak-3`: an older copy can be the only full original.
+fn free_copy_path(path: &Path) -> PathBuf {
+    let names = std::iter::once("bak".to_string()).chain((2..).map(|n| format!("bak-{n}")));
+    let mut paths = names.map(|name| path.with_added_extension(name));
+    paths.find(|p| p.symlink_metadata().is_err()).expect("the names do not end")
+}
+
+/// Writes the difference between `old` and `new` into `file`. Each other key of `file` stays as it is.
 fn merge(file: &mut Table, old: &Table, new: &Table) {
     for key in old.keys().filter(|key| !new.contains_key(*key)) {
         file.remove(key);
     }
-    for (key, value) in new {
+    for (key, value) in new.iter().filter(|(key, value)| old.get(*key) != Some(*value)) {
         match (file.get_mut(key), value) {
             (Some(Value::Table(file)), Value::Table(new)) => {
                 merge(file, old.get(key).and_then(Value::as_table).unwrap_or(&Table::new()), new)
@@ -164,7 +203,10 @@ pub fn keep_window(window: &Window, cx: &mut App) {
         height: bounds.size.height.into(),
     };
     let store = cx.global::<SettingsStore>();
-    let safe = store.known.is_some() && std::fs::read(&store.path).ok() == store.known;
+    let safe = store.disk.is_some()
+        && store.table.is_some()
+        && store.problems.is_empty()
+        && std::fs::read(&store.path).ok() == store.disk;
     if safe
         && store.settings.prefs.window != Some(place)
         && let Err(e) = SettingsStore::change(cx, |s| s.prefs.window = Some(place))
@@ -278,12 +320,21 @@ mod tests {
         open(&path, cx);
         assert!(!bak(&path).exists() && text(&path) == BAD, "a start writes nothing");
         change(cx, |s| s.prefs.run_minutes = 50).unwrap();
-        assert_eq!(text(&bak(&path)), BAD);
+        assert!(!bak(&path).exists(), "nothing was lost, so there is no copy");
+        assert_eq!(read(&path).1, ["max_parallel", "theme"], "what the app cannot read stays in the file");
+        let before = text(&path);
+        change(cx, |s| s.prefs.theme = ThemeChoice::Dark).unwrap();
+        assert_eq!(text(&bak(&path)), before);
         let (s, problems) = read(&path);
-        assert_eq!((s.prefs.run_minutes, s.max_parallel, problems), (50, 4, vec![]));
-        change(cx, |s| s.prefs.run_minutes = 55).unwrap();
-        assert_eq!(text(&bak(&path)), BAD, "the second write keeps the copy");
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 2, "no temp file stays");
+        assert_eq!(
+            (s.prefs.run_minutes, s.prefs.theme, problems),
+            (50, ThemeChoice::Dark, vec!["max_parallel".into()])
+        );
+        change(cx, |s| s.max_parallel = 6).unwrap();
+        assert_eq!(text(&bak(&path)), before, "a copy is never replaced");
+        assert!(text(&path.with_file_name("settings.toml.bak-2")).contains("max_parallel = \"many\""));
+        assert_eq!(read(&path).1, Vec::<String>::new());
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 3, "no temp file stays");
     }
 
     #[gpui_kit::test]
@@ -297,13 +348,21 @@ mod tests {
 
     #[gpui_kit::test]
     fn no_copy_means_no_write(cx: &mut TestAppContext) {
-        let (_d, path) = file(Some(BAD));
-        std::fs::create_dir(bak(&path)).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        let (d, path) = file(None);
+        let target = tempfile::tempdir().unwrap();
+        let real = target.path().join("real.toml");
+        std::fs::write(&real, BAD).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
         open(&path, cx);
-        assert!(change(cx, |s| s.prefs.run_minutes = 50).is_err());
-        assert_eq!(text(&path), BAD);
-        cx.update(|cx| assert_eq!(SettingsStore::settings(cx).prefs.run_minutes, 45));
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 2, "no temp file stays");
+        // The real file could be written, but no copy fits next to the link.
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = change(cx, |s| s.prefs.theme = ThemeChoice::Dark);
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(text(&real), BAD);
+        cx.update(|cx| assert_eq!(SettingsStore::settings(cx).prefs.theme, ThemeChoice::System));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "no temp file stays");
     }
 
     #[gpui_kit::test]
@@ -340,15 +399,55 @@ mod tests {
         cx.update(|cx| assert_eq!(SettingsStore::settings(cx), &s));
     }
 
-    /// The alert has the button "Show file", so the person can correct the file while the app runs.
+    /// The alert has the button "Show the file", so the person can correct the file while the app runs.
     #[gpui_kit::test]
-    fn an_edit_by_hand_is_copied_before_a_write(cx: &mut TestAppContext) {
+    fn an_edit_by_hand_stays(cx: &mut TestAppContext) {
+        let (_d, path) = file(Some(BAD));
+        open(&path, cx);
+        std::fs::write(&path, "studio_repo = \"/s\"\nmax_parallel = 7\ntheme = \"dark\"\n").unwrap();
+        change(cx, |s| s.prefs.run_minutes = 50).unwrap();
+        let (s, problems) = read(&path);
+        assert_eq!((s.max_parallel, s.prefs.theme, s.prefs.run_minutes), (7, ThemeChoice::Dark, 50));
+        assert!(problems.is_empty() && !bak(&path).exists());
+        cx.update(|cx| assert_eq!(SettingsStore::settings(cx), &s));
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_by_hand_that_is_not_toml_is_not_replaced(cx: &mut TestAppContext) {
         let (_d, path) = file(Some("studio_repo = \"/s\"\n"));
         open(&path, cx);
-        let by_hand = "studio_repo = \"/by-hand\"\n";
-        std::fs::write(&path, by_hand).unwrap();
-        change(cx, |s| s.prefs.run_minutes = 50).unwrap();
-        assert_eq!(text(&bak(&path)), by_hand);
+        std::fs::write(&path, "studio_repo = = 3").unwrap();
+        let error = change(cx, |s| s.prefs.run_minutes = 50).unwrap_err();
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+        assert_eq!(text(&path), "studio_repo = = 3");
+        cx.update(|cx| assert_eq!(SettingsStore::settings(cx).prefs.run_minutes, 30));
+    }
+
+    #[gpui_kit::test]
+    fn a_quit_changes_only_the_window_place(cx: &mut TestAppContext) {
+        let start = "studio_repo = \"/s\"\nrun_minutes = 240\n[level_models]\nfast = \"new model\"\n";
+        let (_d, path) = file(Some(start));
+        open(&path, cx);
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, cx| keep_window(window, cx)).unwrap();
+        let mut now: toml::Table = text(&path).parse().unwrap();
+        assert!(now.remove("window").is_some());
+        assert_eq!(now, start.parse::<toml::Table>().unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn a_dead_link_is_not_a_first_run(cx: &mut TestAppContext) {
+        let (d, path) = file(None);
+        let target = d.path().join("disk/real.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(matches!(open(&path, cx), Loaded::NoStudio { .. }));
+        assert!(change(cx, |s| s.studio_repo = "/s".into()).is_err());
+        assert!(path.is_symlink() && !target.exists());
+        // The disk is there again.
+        std::fs::create_dir(d.path().join("disk")).unwrap();
+        std::fs::write(&target, "studio_repo = \"/s\"\nrun_minutes = 45\n").unwrap();
+        change(cx, |s| s.prefs.theme = ThemeChoice::Dark).unwrap();
+        assert_eq!(read(&path).0.prefs.run_minutes, 45);
     }
 
     #[gpui_kit::test]
@@ -359,9 +458,9 @@ mod tests {
         std::fs::write(&target, BAD).unwrap();
         std::os::unix::fs::symlink("dotfiles/real.toml", &path).unwrap();
         open(&path, cx);
-        change(cx, |s| s.prefs.run_minutes = 50).unwrap();
+        change(cx, |s| s.prefs.theme = ThemeChoice::Dark).unwrap();
         assert!(path.is_symlink());
-        assert!(text(&target).contains("run_minutes = 50"));
+        assert!(text(&target).contains("theme = \"dark\""));
         assert_eq!(text(&bak(&path)), BAD);
     }
 

@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
@@ -22,7 +21,7 @@ use super::thread::{ThreadEvent, ThreadView};
 use crate::pages::about::Checks;
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
-use crate::shell::alerts::{Alerts, capped_text, render_alert_line};
+use crate::shell::alerts::{Alerts, capped_text, close_button, render_alert_line};
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
@@ -68,11 +67,15 @@ pub struct Workspace {
     pub alerts: Alerts,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
+    /// The newest check of the Claude CLI.
+    pub claude_check: Option<Task<()>>,
     /// The sheet with the keyboard shortcuts is open.
     pub sheet_open: bool,
+    /// Keeps Tab inside the sheet.
+    pub sheet_focus: FocusHandle,
     /// The long text that the person opened with "Show more".
     pub shown_in_full: Option<String>,
-    /// The next render takes the focus back to the window.
+    /// The next render takes the focus back to the window, or to the open sheet.
     pub refocus: bool,
     pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
@@ -137,7 +140,9 @@ impl Workspace {
             page: Page::Home,
             alerts: Alerts::default(),
             checks: None,
+            claude_check: None,
             sheet_open: false,
+            sheet_focus: cx.focus_handle(),
             shown_in_full: None,
             refocus: false,
             focus,
@@ -439,6 +444,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn has_focus(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    #[cfg(test)]
     pub fn right_panel_open(&self) -> bool {
         self.show_right
     }
@@ -604,8 +614,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The keys of a stage work only when nothing covers it.
+    fn stage_on_screen(&self) -> bool {
+        self.page == Page::Stage && !self.sheet_open && self.new_project.is_none()
+    }
+
     fn step_stage(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some((slug, stage)) = self.selected.clone().filter(|_| self.page == Page::Stage) else { return };
+        let Some((slug, stage)) = self.selected.clone().filter(|_| self.stage_on_screen()) else { return };
         if let Some(next) = if forward { stage.next() } else { stage.prev() } {
             self.select(slug, next, cx);
         }
@@ -617,12 +632,12 @@ impl Workspace {
     }
 
     pub fn open_chat(&mut self, slug: String, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
+        // The focus can sit on a part of the page that goes away.
+        self.refocus |= self.page != Page::Stage || self.new_project.is_some();
         self.new_project = None;
         self.confirm = None;
         self.summary = None;
         self.picked = None;
-        // The focus can sit on a part of the page that goes away.
-        self.refocus |= self.page != Page::Stage;
         self.page = Page::Stage;
         (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
@@ -647,6 +662,7 @@ impl Workspace {
         });
         self._subs.push(sub);
         self.new_project = Some(form);
+        self.sheet_open = false;
         self.refocus = true;
         cx.notify();
     }
@@ -687,14 +703,11 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            window.focus(&self.focus, cx);
+            window.focus(if self.sheet_open { &self.sheet_focus } else { &self.focus }, cx);
         }
         let t = Tokens::get(cx);
         let main = render_page(self, t, window, cx);
-        // Home lists every alert itself.
-        let alert = (self.page != Page::Home)
-            .then(|| render_alert_line(&self.alerts, self.shown_in_full.as_deref(), t, cx))
-            .flatten();
+        let alert = render_alert_line(&self.alerts, self.shown_in_full.as_deref(), t, cx);
         let notice = self.notice.clone().map(|n| {
             h_flex()
                 .px_6()
@@ -705,27 +718,30 @@ impl Render for Workspace {
                 .text_xs()
                 .text_color(t.warn)
                 .child(capped_text("notice-more", &n, None, self.shown_in_full.as_deref(), cx))
-                .child(Button::new("notice-close").xsmall().ghost().label("✕").tooltip("Close").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    },
-                )))
+                .child(close_button("notice-close").on_click(cx.listener(|this, _, _, cx| {
+                    this.notice = None;
+                    this.refocus = true;
+                    cx.notify();
+                })))
         });
-        let sheet = self.sheet_open.then(|| render_shortcuts_sheet(t, cx));
+        let sheet = self.sheet_open.then(|| render_shortcuts_sheet(&self.sheet_focus, t, cx));
         let root = v_flex()
             .relative()
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| {
                 // A box that is not on the screen must not send.
-                if this.page == Page::Stage && !this.sheet_open {
+                if this.stage_on_screen() {
                     this.composer.update(cx, |c, cx| c.send(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &NextStage, _, cx| this.step_stage(true, cx)))
             .on_action(cx.listener(|this, _: &PrevStage, _, cx| this.step_stage(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                if this.stage_on_screen() {
+                    this.toggle_right_panel(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 _ if this.sheet_open => this.set_sheet_open(false, cx),
                 Some(_) => this.set_summary_open(false, cx),
@@ -811,6 +827,42 @@ mod tests {
         ws.read_with(cx, |ws, _| assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss));
         cx.dispatch_action(super::ToggleRightPanel);
         ws.read_with(cx, |ws, _| assert!(ws.right_panel_open()));
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_work_after_the_form_makes_a_project(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        cx.simulate_keystrokes("cmd-n");
+        cx.run_until_parked();
+        let form = ws.read_with(cx, |ws, _| ws.new_project.clone().unwrap());
+        cx.update(|window, cx| form.update(cx, |form, cx| form.focus_name(window, cx)));
+        cx.run_until_parked();
+        form.update(cx, |_, cx| cx.emit(NewProjectEvent::Create(ProjectConfig::new("Beta", "B", Track::Fixed))));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-3");
+        ws.read_with(cx, |ws, _| assert_eq!(ws.page, crate::shell::pages::Page::Agents));
+    }
+
+    #[gpui_kit::test]
+    fn the_stage_keys_do_not_reach_a_stage_behind_the_form_or_the_sheet(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+        let sent = || te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().thread.len();
+        for open in ["cmd-n", "cmd-/"] {
+            cx.update(|window, cx| composer.update(cx, |c, cx| c.type_for_look("A draft", window, cx)));
+            let before = sent();
+            cx.simulate_keystrokes(open);
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-enter cmd-] cmd-i");
+            cx.run_until_parked();
+            assert_eq!(sent(), before, "{open}: nothing is sent");
+            ws.read_with(cx, |ws, _| {
+                assert!(ws.new_project.is_some() || ws.sheet_open, "{open}: the form or the sheet stays");
+                assert_eq!(ws.selected.as_ref().unwrap().1, StageKind::Discuss);
+                assert!(!ws.right_panel_open());
+            });
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        }
     }
 
     #[gpui_kit::test]
