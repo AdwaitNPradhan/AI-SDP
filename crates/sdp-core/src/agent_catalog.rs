@@ -51,9 +51,9 @@ impl AgentCatalog {
             }
         }
         let mut problems = Vec::new();
-        let studio_files = if is_link(studio_agents_dir) {
+        let studio_files = if not_a_real_folder(studio_agents_dir) {
             let folder = studio_agents_dir.file_name().unwrap_or(studio_agents_dir.as_os_str());
-            let text = "Skipped: the folder is a link.".to_string();
+            let text = "Skipped: agents in the studio is not a real folder.".to_string();
             problems.push(CatalogProblem { file: folder.to_string_lossy().into_owned(), text });
             Vec::new()
         } else {
@@ -62,21 +62,20 @@ impl AgentCatalog {
                 files => files?,
             }
         };
-        // The studio files come from git. Each one passes these checks before the app reads it.
+        // The studio files come from git. Each one passes these checks, in this order, before the app reads it.
         for (id, path) in studio_files {
-            let meta = fs::symlink_metadata(&path)?;
-            let checked = if meta.file_type().is_symlink() {
-                Err("Skipped: the file is a link.")
-            } else if meta.len() > MAX_AGENT_FILE_BYTES {
-                Err("Skipped: the file is larger than 64 KB.")
-            } else if !valid_agent_id(&id) {
-                Err("Skipped: the file name is not a valid id.")
-            } else if found.contains_key(&id) {
-                Err("Same id as a bundled agent. Rename the file.")
-            } else {
-                // A folder with such a name has no text to read.
-                let bytes = if meta.is_file() { fs::read(&path)? } else { Vec::new() };
-                parse_bytes(&id, &bytes).ok_or("Skipped: the file has no front matter.")
+            let checked = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => Err("Skipped: the file is a link."),
+                Ok(meta) if meta.len() > MAX_AGENT_FILE_BYTES => Err("Skipped: the file is larger than 64 KB."),
+                _ if !valid_agent_id(&id) => Err("Skipped: the file name is not a valid id."),
+                _ if found.contains_key(&id) => Err("Same id as a bundled agent. Rename the file."),
+                meta => {
+                    // A folder with such a name, or a file that cannot be read, has no text. It is a problem of
+                    // that file, not of the load.
+                    let readable = meta.is_ok_and(|m| m.is_file());
+                    let bytes = if readable { fs::read(&path).unwrap_or_default() } else { Vec::new() };
+                    parse_bytes(&id, &bytes).ok_or("Skipped: the file has no front matter.")
+                }
             };
             match checked {
                 Ok(def) => {
@@ -120,10 +119,11 @@ fn parse_bytes(id: &str, bytes: &[u8]) -> Option<AgentDef> {
     parse_agent(id, std::str::from_utf8(bytes).ok()?)
 }
 
-/// True when the folder itself is a link. The folder comes from git too, and a link leads outside the studio.
-fn is_link(dir: &Path) -> bool {
-    // `components` drops a `/` at the end. With it, the system follows the link.
-    fs::symlink_metadata(dir.components().as_path()).is_ok_and(|m| m.file_type().is_symlink())
+/// True when the place of the folder holds a link or a file. Both can come from git, and a link leads outside the
+/// studio.
+fn not_a_real_folder(dir: &Path) -> bool {
+    // `components` drops a `/` at the end. With it, the system follows a link.
+    fs::symlink_metadata(dir.components().as_path()).is_ok_and(|m| !m.is_dir())
 }
 
 /// The part of the id before the first dash, when 2 or more ids share it. Else "other".
@@ -202,8 +202,14 @@ pub fn write_agent(
 /// Replaces the text of an agent that the person owns. The id stays.
 pub fn update_agent(studio_agents_dir: &Path, id: &str, agent: &NewAgent) -> Result<(), AgentFileError> {
     let path = own_path(studio_agents_dir, id)?;
-    let old = fs::read_to_string(&path)?;
-    let front = old.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n").map(|end| &rest[..end]));
+    // The loader skips a larger file, so the person cannot change it as an agent.
+    if fs::symlink_metadata(&path)?.len() > MAX_AGENT_FILE_BYTES {
+        return Err(AgentFileError::TooLarge);
+    }
+    let old = fs::read(&path)?;
+    let text = std::str::from_utf8(&old).ok();
+    let front =
+        text.and_then(|t| t.strip_prefix("---\n")).and_then(|rest| rest.find("\n---\n").map(|end| &rest[..end]));
     save(&path, file_text(front.ok_or(AgentFileError::NoFrontMatter)?, agent)?.as_bytes())
 }
 
@@ -235,13 +241,14 @@ pub fn delete_agent(studio_agents_dir: &Path, id: &str) -> Result<(), AgentFileE
     Ok(fs::remove_file(own_path(studio_agents_dir, id)?)?)
 }
 
-/// `<dir>/<id>.md`. A bad id is refused, and this stops a path such as `../x`. A folder that is a link is refused too.
+/// `<dir>/<id>.md`. A bad id is refused, and this stops a path such as `../x`. A link or a file at the place of the
+/// folder is refused too.
 fn agent_path(dir: &Path, id: &str) -> Result<PathBuf, AgentFileError> {
     if !valid_agent_id(id) {
         return Err(AgentFileError::BadFileName);
     }
-    if is_link(dir) {
-        return Err(std::io::Error::other("The agents folder is a link. Make it a real folder.").into());
+    if not_a_real_folder(dir) {
+        return Err(std::io::Error::other("agents in the studio is not a real folder. Make it a folder.").into());
     }
     Ok(dir.join(format!("{id}.md")))
 }
@@ -295,7 +302,7 @@ fn file_text(front: &str, agent: &NewAgent) -> Result<String, AgentFileError> {
 }
 
 /// Writes a temp file and renames it. A crash or a full disk never leaves half a file, and a link at `path` is
-/// replaced, not followed.
+/// replaced, not followed. It does not call `store::write_atomic`, which leaves its temp file after a failed write.
 fn save(path: &Path, bytes: &[u8]) -> Result<(), AgentFileError> {
     // The loader skips a larger file, so the app never writes one.
     if bytes.len() as u64 > MAX_AGENT_FILE_BYTES {
@@ -491,7 +498,6 @@ mod tests {
         assert!(matches!(delete_agent(&studio, "../base/zk-steward").unwrap_err(), AgentFileError::BadFileName));
         assert!(base.join("zk-steward.md").exists());
     }
-    // The 2 tests below are not from the plan. They cover the cases that the plan leaves open.
 
     #[cfg(unix)]
     #[test]
@@ -501,17 +507,30 @@ mod tests {
         let outside = d.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("private.md"), agent_file("Private")).unwrap();
-        // The folder is a link: nothing behind it is read, written or deleted. A `/` at the end changes nothing.
-        std::os::unix::fs::symlink(&outside, &studio).unwrap();
-        for dir in [studio.clone(), d.path().join("studio-agents/")] {
-            let c = AgentCatalog::load(&base, &dir).unwrap();
+        // The place of the folder holds a link, then a plain file. The bundled agents still load, and nothing behind
+        // the link is read, written or deleted.
+        let not_a_folder = |dir: &Path| {
+            let c = AgentCatalog::load(&base, dir).unwrap();
             assert_eq!(c.agents.len(), 4);
-            let text = "Skipped: the folder is a link.".to_string();
+            let text = "Skipped: agents in the studio is not a real folder.".to_string();
             assert_eq!(c.problems, [CatalogProblem { file: "studio-agents".to_string(), text }]);
-            assert!(matches!(write_agent(&dir, &new, &|_| false).unwrap_err(), AgentFileError::Io(_)));
-            assert!(matches!(update_agent(&dir, "private", &new).unwrap_err(), AgentFileError::Io(_)));
-            assert!(matches!(delete_agent(&dir, "private").unwrap_err(), AgentFileError::Io(_)));
-        }
+            let refused = [
+                write_agent(dir, &new, &|_| false).map(drop),
+                import_agent(dir, &outside.join("private.md"), &|_| false).map(drop),
+                update_agent(dir, "private", &new),
+                delete_agent(dir, "private"),
+            ];
+            for refusal in refused {
+                let text = refusal.unwrap_err().to_string();
+                assert_eq!(text, "agents in the studio is not a real folder. Make it a folder.");
+            }
+        };
+        std::os::unix::fs::symlink(&outside, &studio).unwrap();
+        not_a_folder(&studio);
+        not_a_folder(&d.path().join("studio-agents/")); // a `/` at the end changes nothing
+        std::fs::remove_file(&studio).unwrap();
+        std::fs::write(&studio, "a file, not a folder").unwrap();
+        not_a_folder(&studio);
         // A file is a link: no update through it, no new agent in its place, and no import of it.
         std::fs::remove_file(&studio).unwrap();
         std::fs::create_dir_all(&studio).unwrap();
@@ -523,6 +542,43 @@ mod tests {
         assert!(matches!(import_agent(&studio, &link, &|_| false).unwrap_err(), AgentFileError::BadFileName));
         assert_eq!(std::fs::read_to_string(outside.join("private.md")).unwrap(), agent_file("Private"));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_studio_file_reports_its_first_failed_check() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_d, base, studio) = dirs();
+        std::fs::create_dir_all(&studio).unwrap();
+        // Each file fails 2 checks or more. The problem names the check that comes first.
+        symlink(base.join("zk-steward.md"), studio.join("zk-steward.md")).unwrap(); // a link, a clash
+        symlink(base.join("zk-steward.md"), studio.join("Bad Link.md")).unwrap(); // a link, a bad id
+        std::fs::write(studio.join("Big Name.md"), "x".repeat(70_000)).unwrap(); // too large, a bad id
+        std::fs::write(base.join("Odd Id.md"), agent_file("Odd")).unwrap();
+        std::fs::write(studio.join("Odd Id.md"), agent_file("Odd")).unwrap(); // a bad id, a clash
+        std::fs::write(studio.join("product-manager.md"), "just text").unwrap(); // a clash, no front matter
+        let c = AgentCatalog::load(&base, &studio).unwrap();
+        let p: Vec<(&str, &str)> = c.problems.iter().map(|p| (p.file.as_str(), p.text.as_str())).collect();
+        assert_eq!(
+            p,
+            [
+                ("Bad Link.md", "Skipped: the file is a link."),
+                ("Big Name.md", "Skipped: the file is larger than 64 KB."),
+                ("Odd Id.md", "Skipped: the file name is not a valid id."),
+                ("product-manager.md", "Same id as a bundled agent. Rename the file."),
+                ("zk-steward.md", "Skipped: the file is a link."),
+            ]
+        );
+        // A file that cannot be read is a problem of that file, not of the load. Root reads every file: no check then.
+        let locked = studio.join("locked.md");
+        std::fs::write(&locked, agent_file("Locked")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&locked).is_err() {
+            let c = AgentCatalog::load(&base, &studio).unwrap();
+            let text = "Skipped: the file has no front matter.".to_string();
+            assert!(c.problems.contains(&CatalogProblem { file: "locked.md".to_string(), text }));
+            assert!(!c.contains("locked"));
+        }
     }
 
     #[test]
@@ -546,14 +602,20 @@ mod tests {
         write_agent(&studio, &NewAgent { name: "Wide", description: &wide, prompt: "p" }, &|_| false).unwrap();
         assert_eq!(AgentCatalog::load(&base, &studio).unwrap().get("wide").unwrap().def.description, wide);
         // An update adds a missing line and changes only the first `name:` line.
+        let ok = NewAgent { name: "N", description: "D", prompt: "P" };
         std::fs::write(studio.join("odd.md"), "---\nname: A\nname: B\n---\nOld.\n").unwrap();
-        update_agent(&studio, "odd", &NewAgent { name: "N", description: "D", prompt: "P" }).unwrap();
+        update_agent(&studio, "odd", &ok).unwrap();
         let odd = std::fs::read_to_string(studio.join("odd.md")).unwrap();
         assert_eq!(odd, "---\nname: \"N\"\nname: B\ndescription: \"D\"\n---\n\nP\n");
-        // An update refuses a file with no front matter, and no write leaves a temp file.
+        // An update refuses a file that the loader skips: no front matter, not UTF-8, or larger than 64 KB.
         std::fs::write(studio.join("plain.md"), "just text").unwrap();
-        assert!(matches!(update_agent(&studio, "plain", &two).unwrap_err(), AgentFileError::NoFrontMatter));
+        std::fs::write(studio.join("huge.md"), format!("{}{long}", agent_file("Huge"))).unwrap();
+        assert!(matches!(update_agent(&studio, "plain", &ok).unwrap_err(), AgentFileError::NoFrontMatter));
+        assert!(matches!(update_agent(&studio, "latin", &ok).unwrap_err(), AgentFileError::NoFrontMatter));
+        assert!(matches!(update_agent(&studio, "huge", &ok).unwrap_err(), AgentFileError::TooLarge));
         assert_eq!(std::fs::read_to_string(studio.join("plain.md")).unwrap(), "just text");
+        assert!(std::fs::read(studio.join("huge.md")).unwrap().len() > 70_000);
+        // No write leaves a temp file.
         let names: Vec<String> = std::fs::read_dir(&studio)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
