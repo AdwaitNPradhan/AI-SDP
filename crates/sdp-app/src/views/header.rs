@@ -10,7 +10,7 @@ use sdp_core::StageKind;
 use super::parts::{gate_line, score_ring};
 use super::right_panel::run_circle;
 use super::workspace::{Confirm, Workspace};
-use crate::state::header_actions;
+use crate::state::{LATER_BUTTON, header_actions, is_complete};
 use crate::theme::{MONO, Tokens};
 
 /// The right panel shows every run; the header has room for these.
@@ -96,6 +96,7 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
                 .small()
                 .label("Lock")
                 .disabled(!actions.lock)
+                .when(!is_complete(stage), |b| b.tooltip(LATER_BUTTON))
                 .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Lock), cx))),
         ),
     }
@@ -106,6 +107,7 @@ pub fn render_header(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx
                 .primary()
                 .label("Next stage ▸")
                 .disabled(!actions.pass)
+                .when(!is_complete(stage), |b| b.tooltip(LATER_BUTTON))
                 .on_click(cx.listener(|this, _, _, cx| this.set_confirm(Some(Confirm::Pass), cx))),
         )
     })

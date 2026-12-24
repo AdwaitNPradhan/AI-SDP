@@ -79,6 +79,18 @@ pub struct HeaderActions {
     pub unlock: bool,
 }
 
+/// The stages that this build can lock.
+pub fn is_complete(stage: StageKind) -> bool {
+    matches!(stage, StageKind::Discuss | StageKind::FeatureLock)
+}
+
+/// What an empty chat says in a stage that this build cannot lock.
+pub const LATER_STAGE: &str = "This stage is not complete in this build. You can chat with agents here, and they can \
+    use the files from the stage before. Lock and Next stage come in a later build.";
+
+/// Why Lock and Next stage are off there.
+pub const LATER_BUTTON: &str = "This stage is not complete in this build. Lock and Next stage come in a later build.";
+
 pub fn header_actions(state: &StageState, next: Option<&StageState>, live_runs: usize) -> HeaderActions {
     HeaderActions {
         lock: state.status == StageStatus::GatePassed && live_runs == 0,

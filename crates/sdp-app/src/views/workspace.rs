@@ -35,7 +35,7 @@ use crate::shell::history::History;
 use crate::shell::home_model::HomeModel;
 use crate::shell::pages::{Page, page_title, render_page};
 use crate::shell::store::SettingsStore;
-use crate::state::{Place, header_actions, open_args};
+use crate::state::{LATER_STAGE, Place, header_actions, is_complete, open_args};
 use crate::theme::Tokens;
 
 pub use crate::shell::actions::{CloseSheet, NextStage, PrevStage, SendMessage, ToggleRightPanel, bind_keys};
@@ -297,6 +297,7 @@ impl Workspace {
                     Memory::Shared => "The agents remember the other shared chats of this stage.",
                     Memory::Separate => "The agents start fresh here. They do not know the other chats.",
                 });
+                let hint = if is_complete(stage) { hint } else { Some(LATER_STAGE) };
                 let brief = meta.and_then(|c| c.brief.clone());
                 let bar = self.projects.iter().find(|p| p.config.slug == slug).map_or(80, |p| p.config.score_bar);
                 let features = view.review.as_ref().map_or(0, |r| r.features.len());
@@ -1225,6 +1226,22 @@ mod tests {
             assert_eq!(ws.confirm, Some(Confirm::Unlock));
             assert_eq!(ws.unlock_reason().unwrap().read(cx).value().as_ref(), "Now");
         });
+    }
+
+    /// The gate line says it too: the core gives these stages the check "Gate comes later".
+    #[gpui_kit::test]
+    fn a_later_stage_says_that_it_is_not_complete(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        for stage in StageKind::ALL {
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), stage, cx));
+            cx.run_until_parked();
+            let later = !matches!(stage, StageKind::Discuss | StageKind::FeatureLock);
+            ws.read_with(cx, |ws, cx| {
+                assert_eq!(ws.thread.read(cx).hint(), later.then_some(super::LATER_STAGE), "{stage:?}");
+                let gate = crate::views::parts::gate_text(&ws.view.as_ref().unwrap().gate);
+                assert_eq!(gate == "Gate comes later", later, "{stage:?}: {gate}");
+            });
+        }
     }
 
     /// The reason box takes the focus, and it goes away with the question.
