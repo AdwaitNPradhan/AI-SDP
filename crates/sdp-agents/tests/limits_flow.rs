@@ -363,6 +363,24 @@ async fn a_cancel_drops_what_the_budget_holds() {
     assert_eq!((h.engine.live_runs(SLUG, StageKind::Discuss), started(&h.thread()).len()), (0, 1));
 }
 
+/// The app builds a new engine after a change of a folder or of the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_engine_takes_the_research_that_waits_for_a_click() {
+    let h = with_held_research().await;
+    let label = |engine: &sdp_agents::Engine| {
+        let steps = engine.next_steps(SLUG, StageKind::Discuss).unwrap();
+        steps.into_iter().find(|s| s.action == StepAction::StartHeld).map(|s| s.label)
+    };
+    let before = label(&h.engine);
+    let new = h.restart();
+    assert_eq!(new.take_paused(&h.engine), 0);
+    assert_eq!((label(&new), label(&h.engine)), (before, None));
+    // Another studio has other projects.
+    let other = Harness::new(&[], &[]);
+    assert_eq!(other.engine.take_paused(&new), 2);
+    assert_eq!(label(&other.engine), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lock_drops_what_the_budget_holds() {
     let h = with_held_research().await;

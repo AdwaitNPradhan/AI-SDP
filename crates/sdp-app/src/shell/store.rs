@@ -31,6 +31,8 @@ impl Settings {
 pub struct SettingsStore {
     pub settings: Settings,
     pub problems: Vec<String>,
+    /// The settings of the newest edit by hand that came in while the app runs. A restart of the engine takes them.
+    pub by_hand: Option<Settings>,
     /// The newest copy of a file that a write of this session made.
     pub copy: Option<PathBuf>,
     path: PathBuf,
@@ -56,7 +58,7 @@ impl SettingsStore {
         } else {
             Loaded::Read { settings: settings.clone(), problems: problems.clone() }
         };
-        (SettingsStore { settings, problems, copy: None, path, table, disk }, loaded)
+        (SettingsStore { settings, problems, by_hand: None, copy: None, path, table, disk }, loaded)
     }
 
     pub fn settings(cx: &App) -> &Settings {
@@ -90,6 +92,7 @@ impl SettingsStore {
             let table = parse(bytes).ok_or("the file changed and it is not valid TOML now")?;
             (self.settings, self.problems) = Settings::read(&table);
             (self.table, self.disk) = (Some(table), now.clone());
+            self.by_hand = Some(self.settings.clone());
         }
 
         let mut settings = self.settings.clone();

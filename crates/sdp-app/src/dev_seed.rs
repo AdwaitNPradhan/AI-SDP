@@ -199,7 +199,8 @@ pub fn show_stage(
     }
 }
 
-/// `SDP_SEED_PAGE=home|office|agents|settings` opens that page, `=prototype` that stage.
+/// `SDP_SEED_PAGE=home|office|agents|settings` opens that page, `=prototype` that stage, and
+/// `=settings-look|studio|models|limits` that section.
 pub fn show_page(
     ws: &mut crate::views::workspace::Workspace,
     cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
@@ -213,6 +214,10 @@ pub fn show_page(
         Ok("office") => Page::Office,
         Ok("agents") => Page::Agents,
         Ok("settings") => Page::Settings(SettingsSection::General),
+        Ok("settings-look") => Page::Settings(SettingsSection::Look),
+        Ok("settings-studio") => Page::Settings(SettingsSection::Studio),
+        Ok("settings-models") => Page::Settings(SettingsSection::Models),
+        Ok("settings-limits") => Page::Settings(SettingsSection::Limits),
         _ => return,
     };
     ws.open_page(page, cx);

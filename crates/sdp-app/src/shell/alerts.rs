@@ -98,6 +98,7 @@ impl Alerts {
 impl Workspace {
     /// Keeps the alerts of the settings file and of the Claude CLI in step with the settings.
     pub fn watch_settings(&mut self, runner: Runner, cx: &mut Context<Self>) {
+        self.runner = Some(runner.clone());
         let mut program = SettingsStore::settings(cx).prefs.claude_program.clone();
         self.check_claude(runner.clone(), cx);
         self.show_settings_problems(cx);

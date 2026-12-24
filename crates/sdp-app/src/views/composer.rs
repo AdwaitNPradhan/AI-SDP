@@ -228,6 +228,19 @@ impl Composer {
         true
     }
 
+    /// What the closed box still holds, on 1 line. Without a way to give it up, it stops each restart.
+    fn closed_draft(&self, cx: &App) -> Option<String> {
+        let text = self.text(cx).split_whitespace().collect::<Vec<_>>().join(" ");
+        let holds = !text.is_empty() || !self.attachments.is_empty();
+        (self.closed.is_some() && self.edit.is_none() && holds).then_some(text)
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.swap(Draft::default(), cx);
+        self.update_fixed(cx);
+        cx.notify();
+    }
+
     /// Writes a waiting text into the box. Every use of the box with a window starts here.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.load.take() {
@@ -258,6 +271,15 @@ impl Composer {
             let draft = self.drafts.entry(place).or_default();
             draft.text = below(draft.text.trim_end());
         }
+    }
+
+    /// The place of a message that is not sent. A new engine would lose it.
+    pub fn unsent(&self, cx: &App) -> Option<Place> {
+        if !self.text(cx).trim().is_empty() || !self.attachments.is_empty() || self.edit.is_some() {
+            return self.target.clone();
+        }
+        let draft = |d: &Draft| !d.text.trim().is_empty() || !d.attachments.is_empty() || d.edit.is_some();
+        self.drafts.iter().find(|(_, d)| draft(d)).map(|(place, _)| place.clone())
     }
 
     /// Puts text in the box. The library sends no change event for this, so the target is read here.
@@ -545,14 +567,32 @@ impl Render for Composer {
             .child(if enabled {
                 div().child(Textarea::new(&self.input).appearance(false).h(px(72.)))
             } else {
+                let draft = self.closed_draft(cx).map(|text| {
+                    let discard = Button::new("discard-draft").xsmall().ghost().label("Discard draft");
+                    h_flex()
+                        .max_w_full()
+                        .gap_2()
+                        .text_xs()
+                        .child(div().min_w_0().truncate().child(format!("Not sent: {text}")))
+                        .child(
+                            div()
+                                .flex_none()
+                                .debug_selector(|| "discard-draft".to_string())
+                                .child(discard.on_click(cx.listener(|this, _, _, cx| this.discard(cx)))),
+                        )
+                });
                 div()
                     .h(px(72.))
                     .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
                     .items_center()
                     .justify_center()
                     .text_sm()
                     .text_color(t.mute)
                     .children(self.closed)
+                    .children(draft)
             })
             .child(bar);
         h_flex().flex_none().justify_center().px_6().pt_2().pb_4().child(field)

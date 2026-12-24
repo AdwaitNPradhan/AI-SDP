@@ -1,17 +1,26 @@
 # AI-SDP: Status
 
-Last update: 2026-12-24 16:52
+Last update: 2026-12-25 00:29
 
-**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). Not on `main`: Settings page, notifications, Agents page, the office view, and the stages from Prototype on.
+**The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page followed on 25 December. Not on `main`: notifications, Agents page, the office view, and the stages from Prototype on.
 
-| Part | State at 16:52 |
+| Part | State at 00:29 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
-| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 617 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **Settings page: built, not on `main`.** Its full run is green (632 tests), but its review found 3 faults to fix first: a restart of the engine loses typed answers with no word, half-typed text is saved when the person changes to another app, and a bad agents folder can lock the person out. **Not built:** notifications, agent tuning, Agents page, command palette. Until then, Office, Agents and Settings say in plain words that they are not in this build, and what works today. The empty stages from Prototype on say it too. |
-| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **The office view pauses now, because the allowance is used too fast (decision 28).** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
-| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 to 5 of 30 are built and reviewed one by one on their branch; task 6 is in work. A full review comes before the landing. With the yes of the owner, 1 test at 16:38 showed that a sandboxed run did not find a test item in the macOS Keychain, so the work on agents that write code goes on. The cause of the protection is not proven yet: the program `security` did start in the sandbox. The sandbox also lets a run write to the temporary folder of the CLI. Task B1 examines both. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
+| App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 649 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Not built:** notifications (in work), agent tuning, Agents page, command palette. Until then, Office and Agents say in plain words that they are not in this build, and what works today. The empty stages from Prototype on say it too. |
+| Office view | **New look, asked for by the owner at 13:35.** The first map (flat boxes) was rejected. The new map is pixel art: 6 furnished rooms and small people who walk in, sit down, type and leave. The rooms are bright in the light look and dark in the dark look. All art is our own; a script in the repository draws it. It works with demo data on branch `office-view` (`83831e3`), with drag, zoom, a card for each person, and a click that opens: 41 rule tests and 23 page tests pass, strict lint is clean. The fresh review found no critical fault, 3 important ones and 10 small ones; the fixes are listed and not started. The list, the keys and the top strip are built (33 page tests) and have no review yet. **All 15 review points are fixed on the branch; real projects and agents are in work.** The owner keeps this look for now. Not done: "You"; real data; the entry in the app. |
+| Prototype to Ship & Care | **In work since 16:05 in a session of its own, on the order of the owner.** Milestone 3 (Prototype, Prototype Lock, Build): the governor reviewed the plan and accepted its 7 choices, with 6 changes for the app shell, the security fix and the landings. Tasks 1 to 6 of 30 (A1 to A6) are built and reviewed one by one on their branch, and the whole workspace is green there (`14d9c52`, 734 tests, run by the builder); task 7 (A7) is in work. A full review comes before the landing. With the yes of the owner, 1 test at 16:38 showed that a sandboxed run did not find a test item in the macOS Keychain, so the work on agents that write code goes on. The cause of the protection is not proven yet: the program `security` did start in the sandbox. The sandbox also lets a run write to the temporary folder of the CLI. Task B1 examines both. Milestone 4 (Ship & Care) has no design yet; the same session writes it. |
 
-**Usage of the account at 16:46 (read from the app):** the 5-hour allowance is 92% used and resets at 18:20. At 93% the builders start no new task, and all work goes on after the reset. The weekly limit is 15% used and resets at 19:30. Extra usage stays off (the owner keeps the limit).
+**Usage of the account at 00:03 (read from the app):** the 5-hour allowance is 0% used and resets at 04:30; the weekly limit is 0% used and resets on 31 December. Extra usage stays off (the owner keeps the limit). The Mac restarted at about 18:30 on 24 December, so nobody worked until 00:02.
+
+**Next step of each builder (for a restart).** Timers do not survive a restart of the Mac or of the app: 1 message to the governor session starts all of them again.
+
+| Builder | Branch, last commit | Next step |
+|---|---|---|
+| Build stages | `claude/build-stages-4332e8`, `14d9c52` | A7: gates, next steps, levels. Then phase B, which starts with the sandbox tests (B1) |
+| App shell | `claude/app-shell-design-8caf6c`, `597cecc` | Notifications, then Agents page, agent tuning, command palette |
+| Office view | `office-view`, `9a8c552` | The page in the shell with real data (tasks E1 to E4) and the points of `fix-wave-2.md` in its work folder, then "You" (D1, D2) |
+| Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
 ## 1. Where the product stands
 
@@ -29,8 +38,9 @@ Last update: 2026-12-24 16:52
 | XP, levels, streak, achievements; artifact viewer | Done | Milestone 2, phase D, on `main` |
 | The "Quiet" look, light and dark | Done for the pages that exist | Milestone 2, phase A, on `main` |
 | Home page, first run, logo, script for the `.app` bundle | Done | App shell part 1, on `main` |
-| Settings page, notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
-| Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, task 1 of 30 built | Milestone 3 (section 4) |
+| Settings page | Done | App shell, on `main` |
+| Notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
+| Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, tasks 1 to 6 of 30 built | Milestone 3 (section 4) |
 | Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design follows milestone 3 | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
 | **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Map with own pixel art works with demo data; pointer, list, keys and real data are next | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); branch `office-view` |
@@ -202,11 +212,11 @@ Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Ki
 
 ## 6. Checks
 
-| Check | `main` at the code of `3cbdf96` (milestone 2, app shell part 1 and the fixes of its full review) |
+| Check | `main` at the code of `8e52b0a` (milestone 2, app shell part 1, Settings page) |
 |---|---|
 | `cargo fmt --check` | green |
 | `cargo clippy --workspace --all-targets -- -D warnings` | green |
-| `cargo test --workspace` | green: 617 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
+| `cargo test --workspace` | green: 649 passed, 0 failed, 6 ignored (5 are live tests that need `SDP_LIVE=1`; **they did not run**) |
 | App run, light and dark | chat, question cards, live runs, Summary, command pop-up, feature table, achievements and report viewer looked at in captures, with demo data. Not tried by hand: clicks and typing |
 | Pushed to `origin/main` | yes |
 

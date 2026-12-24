@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use crate::StoreError;
@@ -32,7 +33,7 @@ impl AgentLibrary {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
-            if let Some(def) = parse_agent(&id, &fs::read_to_string(&path)?) {
+            if let Some(def) = parse_agent(&id, &read_agent(&path)?) {
                 agents.insert(id, def);
             }
         }
@@ -55,6 +56,18 @@ impl AgentLibrary {
     pub fn is_empty(&self) -> bool {
         self.agents.is_empty()
     }
+}
+
+/// The text of an agent file. An error names the file: a folder can have hundreds.
+pub(crate) fn read_agent(path: &Path) -> io::Result<String> {
+    fs::read_to_string(path).map_err(|e| {
+        let name = path.file_name().unwrap_or_default().display();
+        let text = match e.kind() {
+            ErrorKind::InvalidData => format!("{name}: it is not UTF-8 text"),
+            _ => format!("{name}: {e}"),
+        };
+        io::Error::new(e.kind(), text)
+    })
 }
 
 /// Front matter is simple `key: value` lines between two `---` lines.
@@ -122,6 +135,14 @@ mod tests {
         let q = lib.get("q").unwrap();
         assert_eq!(q.name, "Quoted: Name");
         assert_eq!(q.body, "Body here.\n");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad.md"), b"---\nname: \xff\n---\nx\n").unwrap();
+        let text = AgentLibrary::load(dir.path()).unwrap_err().to_string();
+        assert_eq!(text, "bad.md: it is not UTF-8 text");
     }
 
     #[test]

@@ -24,12 +24,16 @@ use gpui_kit::*;
 use sdp_agents::{Engine, EngineConfig, EngineUpdate};
 
 use pages::about::Runner;
+use pages::settings::WorkspaceEvent;
 use settings::{Settings, run_limits};
 use shell::pages::Page;
 use shell::store::{Loaded, SettingsStore, keep_window, usable_place};
 use shell::{checks, programs};
 use views::setup::{SetupDone, SetupView};
 use views::workspace::Workspace;
+
+/// What to do about research that belongs to the studio folder of before.
+const PAUSED_BEHIND: &str = "To start it, open the old studio folder and score the plan again.";
 
 enum Screen {
     Setup(Entity<SetupView>),
@@ -46,6 +50,15 @@ struct AppRoot {
     screen: Screen,
     /// For the setup checks.
     runner: Runner,
+    /// What belongs to the engine of now; a restart drops it.
+    engine_subs: Vec<Subscription>,
+    /// The engine that a restart replaces. It stays until the new one is open: it has the research that waits for a
+    /// click.
+    old_engine: Option<Arc<Engine>>,
+    /// The page to open after a restart.
+    return_to: Option<Page>,
+    /// What the person must know after a restart.
+    restart_notice: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -69,7 +82,16 @@ impl AppRoot {
         });
         let look =
             cx.observe_window_appearance(window, |_, _, cx| theme::choose(SettingsStore::settings(cx).prefs.theme, cx));
-        let mut root = AppRoot { rt, screen: Screen::Opening, runner, _subs: vec![quit, look] };
+        let mut root = AppRoot {
+            rt,
+            screen: Screen::Opening,
+            runner,
+            engine_subs: vec![],
+            old_engine: None,
+            return_to: None,
+            restart_notice: None,
+            _subs: vec![quit, look],
+        };
         // Look checks: SDP_OFFICE=1 shows the office page with demo data. `OfficePage::look` reads other values.
         #[cfg(feature = "dev-seed")]
         if let Ok(id) = std::env::var("SDP_OFFICE") {
@@ -115,15 +137,22 @@ impl AppRoot {
     }
 
     fn start(&mut self, s: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        // A run can start between the check and the restart. 2 engines must not write the same files.
+        let old = self.old_engine.clone();
+        let closed = cx.background_spawn(async move { old.into_iter().for_each(|old| old.cancel_all()) });
         // The card says that the folder is not there. The engine would make it again.
         if !s.studio_repo.is_dir() {
+            closed.detach();
             return self.show_setup(None, Some(s.studio_repo), window, cx);
         }
         self.screen = Screen::Opening;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (claude_program, rt, studio) = (checks::claude_program(cx), self.rt.clone(), s.studio_repo.clone());
         let work = cx.background_spawn(async move {
+            closed.await;
             let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
+            // The setup card says why, next to the way out.
+            sdp_core::AgentLibrary::load(&agents_dir).map_err(|_| "The app cannot open with these agents.")?;
             let error = format!("Could not open the studio repo {}", s.studio_repo.display());
             let limits = run_limits(&s);
             let cfg = EngineConfig { studio_root: s.studio_repo, agents_dir, claude_program, limits, rt };
@@ -151,16 +180,32 @@ impl AppRoot {
             Ok(engine) => {
                 #[cfg(feature = "dev-seed")]
                 dev_seed::seed(&engine);
+                let mut notices: Vec<String> = self.restart_notice.take().into_iter().collect();
+                match self.old_engine.take().map_or(0, |old| engine.take_paused(&old)) {
+                    0 => {}
+                    1 => notices.push(format!("1 research run that waited for a click stays behind. {PAUSED_BEHIND}")),
+                    n => {
+                        notices.push(format!("{n} research runs that waited for a click stay behind. {PAUSED_BEHIND}"))
+                    }
+                }
                 let live = engine.clone();
                 // Blocks for up to 3 seconds: a run must not go on after the window is gone.
-                cx.on_app_quit(move |_, _| {
+                let quit = cx.on_app_quit(move |_, _| {
                     live.cancel_all();
                     async {}
-                })
-                .detach();
+                });
                 let ws = cx.new(|cx| Workspace::new(engine, window, cx));
                 // The top bar shows the selected project and stage.
-                self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
+                let shown = cx.observe(&ws, |_, _, cx| cx.notify());
+                let restart = cx.subscribe_in(&ws, window, |this, ws, event: &WorkspaceEvent, window, cx| {
+                    let WorkspaceEvent::Restart { notice } = event;
+                    this.restart_notice = notice.clone();
+                    this.return_to = Some(ws.read(cx).page.clone());
+                    this.old_engine = Some(ws.read(cx).engine.clone());
+                    this.start(SettingsStore::settings(cx).clone(), window, cx);
+                    cx.notify();
+                });
+                self.engine_subs = vec![quit, shown, restart];
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
                 // Look checks show a stage; SDP_SEED_PAGE picks another page at the end.
                 #[cfg(feature = "dev-seed")]
@@ -189,7 +234,18 @@ impl AppRoot {
                 #[cfg(feature = "dev-seed")]
                 ws.update(cx, dev_seed::show_page);
                 let runner = self.runner.clone();
-                ws.update(cx, |ws, cx| ws.watch_settings(runner, cx));
+                let back_to = self.return_to.take();
+                ws.update(cx, |ws, cx| {
+                    ws.watch_settings(runner, cx);
+                    ws.watch_restart(cx);
+                    if let Some(page) = back_to {
+                        ws.open_page(page, cx);
+                        ws.history = Default::default();
+                    }
+                    if !notices.is_empty() {
+                        ws.notice = Some(notices.join(" "));
+                    }
+                });
                 self.screen = Screen::Work(ws);
             }
             Err(error) => self.show_setup(Some(error), Some(studio), window, cx),
@@ -375,7 +431,137 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, px};
     use sdp_core::{ProjectConfig, StageKind, Track};
 
-    use super::{AppRoot, Screen, checks, shell, shell::pages::Page, views};
+    use super::{AppRoot, Screen, Settings, checks, shell, shell::pages::Page, views};
+
+    /// No program is there, so no test runs the real CLI.
+    struct NoProgram;
+    impl checks::CommandRunner for NoProgram {
+        fn run(&self, _: &str, _: &[&str]) -> Option<checks::RunOutput> {
+            None
+        }
+    }
+
+    /// A new agents folder builds the engine and the workspace again, on the same page.
+    #[gpui_kit::test]
+    fn a_new_agents_folder_restarts_the_engine(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let te = crate::test_util::test_engine();
+        let dir = te.dir.path().to_path_buf();
+        std::fs::create_dir(dir.join("more-agents")).unwrap();
+        cx.update(|cx| cx.set_global(shell::store::SettingsStore::open(dir.join("settings.toml")).0));
+        cx.update(|cx| {
+            shell::store::SettingsStore::change(cx, |s| {
+                s.studio_repo = dir.join("studio");
+                s.agents_dir = Some(dir.join("agents"));
+                s.prefs.claude_program = dir.join("no-such-claude").display().to_string();
+            })
+        })
+        .unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let loaded = Settings::load_from(&dir.join("settings.toml"));
+            AppRoot::new(rt.handle().clone(), Arc::new(NoProgram), loaded, window, cx)
+        });
+        cx.run_until_parked();
+        let workspace = |cx: &mut gpui_kit::VisualTestContext| {
+            root.read_with(cx, |root, _| match &root.screen {
+                Screen::Work(ws) => ws.clone(),
+                _ => panic!("no workspace"),
+            })
+        };
+        let first = workspace(cx);
+        let page = Page::Settings(shell::pages::SettingsSection::Models);
+        first.update(cx, |ws, cx| ws.open_page(page.clone(), cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| shell::store::SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("more-agents"))))
+            .unwrap();
+        cx.run_until_parked();
+        let second = workspace(cx);
+        assert_ne!(first.entity_id(), second.entity_id());
+        let old = first.read_with(cx, |ws, _| ws.engine.clone());
+        old.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let msg = sdp_agents::PersonMessage { text: "@product-manager hi".into(), ..Default::default() };
+        old.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        assert!(old.runs("acme-crm").unwrap().is_empty(), "the old engine starts no run");
+        second.read_with(cx, |ws, _| assert_eq!(ws.page, page));
+    }
+
+    /// The research that waits for a click goes on in the new engine. A change by hand in the file has a notice.
+    #[gpui_kit::test]
+    fn a_restart_says_what_changed_and_keeps_the_paused_research(cx: &mut TestAppContext) {
+        use sdp_core::StepAction;
+        use shell::store::SettingsStore;
+        cx.executor().allow_parking();
+        let te = crate::test_util::score_engine();
+        let dir = te.dir.path().to_path_buf();
+        for name in ["agents-2", "agents-3"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            for file in std::fs::read_dir(dir.join("agents")).unwrap() {
+                let file = file.unwrap();
+                std::fs::copy(file.path(), dir.join(name).join(file.file_name())).unwrap();
+            }
+        }
+        let file = dir.join("settings.toml");
+        let text = format!(
+            "studio_repo = {:?}\nagents_dir = {:?}\nclaude_program = {:?}\nday_pause_usd = 0.01\n",
+            dir.join("studio"),
+            dir.join("agents"),
+            dir.join("fake-cli")
+        );
+        std::fs::write(&file, &text).unwrap();
+        let (store, loaded) = SettingsStore::open(file.clone());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(store);
+        });
+        let handle = te._rt.handle().clone();
+        let (root, cx) = cx.add_window_view(|window, cx| AppRoot::new(handle, Arc::new(NoProgram), loaded, window, cx));
+        cx.run_until_parked();
+        let workspace = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| match &root.screen {
+                Screen::Work(ws) => ws.clone(),
+                _ => panic!("no workspace"),
+            })
+        };
+        let first = workspace(cx).read_with(cx, |ws, _| ws.engine.clone());
+        first.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let msg = sdp_agents::PersonMessage { text: "the plan".into(), ..Default::default() };
+        first.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        let waits = |engine: &sdp_agents::Engine| {
+            let steps = engine.next_steps("acme-crm", StageKind::Discuss).unwrap();
+            steps.iter().any(|s| s.action == StepAction::StartHeld)
+        };
+        for _ in 0..500 {
+            if waits(&first) && first.live_run_ids().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(waits(&first));
+
+        // A change in the app needs no notice.
+        cx.update(|_, cx| SettingsStore::change(cx, |s| s.agents_dir = Some(dir.join("agents-2")))).unwrap();
+        let ws = workspace(cx);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.notice, None);
+            assert!(waits(&ws.engine) && !Arc::ptr_eq(&ws.engine, &first));
+        });
+        // A change by hand comes in with the next change in the app.
+        std::fs::write(&file, text.replace("agents\"", "agents-3\"")).unwrap();
+        cx.update(|_, cx| SettingsStore::change(cx, |s| s.max_parallel = 2)).unwrap();
+        let notice = |cx: &mut gpui_kit::VisualTestContext| workspace(cx).read_with(cx, |ws, _| ws.notice.clone());
+        let folder = dir.join("agents-3").display().to_string();
+        let want =
+            format!("The settings file was changed by hand, so the engine started again. New agents folder: {folder}.");
+        assert_eq!(notice(cx), Some(want));
+        // Another studio does not have that research.
+        std::fs::create_dir(dir.join("studio-2")).unwrap();
+        cx.update(|_, cx| SettingsStore::change(cx, |s| s.studio_repo = dir.join("studio-2"))).unwrap();
+        let text = notice(cx).unwrap();
+        assert!(text.starts_with("2 research runs that waited for a click stay behind"), "{text}");
+    }
 
     #[gpui_kit::test]
     fn the_top_bar_has_back_on_every_page_but_a_first_home(cx: &mut TestAppContext) {
@@ -395,7 +581,16 @@ mod tests {
             cx.observe(&made, |_, _, cx| cx.notify()).detach();
             ws = Some(made.clone());
             let runner = Arc::new(checks::SystemRunner::default());
-            AppRoot { rt: rt.handle().clone(), screen: Screen::Work(made), runner, _subs: vec![] }
+            AppRoot {
+                rt: rt.handle().clone(),
+                screen: Screen::Work(made),
+                runner,
+                engine_subs: vec![],
+                old_engine: None,
+                return_to: None,
+                restart_notice: None,
+                _subs: vec![],
+            }
         });
         let ws = ws.unwrap();
         cx.run_until_parked();

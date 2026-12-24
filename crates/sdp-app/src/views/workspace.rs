@@ -28,7 +28,8 @@ use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
 use super::viewer::{MAX_BYTES, Viewer, ask_text, render_viewer};
-use crate::pages::about::Checks;
+use crate::pages::about::{Checks, Runner};
+use crate::pages::settings::{EngineKeys, SettingsPage};
 use crate::pages::shortcuts_sheet::render_shortcuts_sheet;
 use crate::shell::actions::on_page_actions;
 use crate::shell::alerts::{AlertId, Alerts, capped_text, close_button, engine_alert, push_alert, render_alert_line};
@@ -61,7 +62,7 @@ pub struct Workspace {
     /// The New project form on the screen.
     pub new_project: Option<Entity<NewProjectForm>>,
     /// The same form, also while it is closed. Only Create and Cancel empty it.
-    kept_form: Option<Entity<NewProjectForm>>,
+    pub kept_form: Option<Entity<NewProjectForm>>,
     pub notice: Option<String>,
     pub view: Option<StageView>,
     pub thread: Entity<ThreadView>,
@@ -85,6 +86,17 @@ pub struct Workspace {
     pub office: Entity<OfficePage>,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
+    /// The Settings page, made at its first use.
+    pub settings_page: Option<Entity<SettingsPage>>,
+    /// Runs the check of the Claude program.
+    pub runner: Option<Runner>,
+    /// The settings of the engine. None: no restart is watched.
+    pub built_with: Option<EngineKeys>,
+    /// Commits that wait for a push. 0 also when the count is unknown.
+    pub unpushed: usize,
+    /// The studio repo has no remote, so there is nothing to push to. False also when that is unknown.
+    pub no_remote: bool,
+    pub counting: Option<Task<()>>,
     /// The newest check of the Claude CLI.
     pub claude_check: Option<Task<()>>,
     /// The sheet with the keyboard shortcuts is open.
@@ -184,6 +196,12 @@ impl Workspace {
             home,
             office,
             checks: None,
+            settings_page: None,
+            runner: None,
+            built_with: None,
+            unpushed: 0,
+            no_remote: false,
+            counting: None,
             claude_check: None,
             sheet_open: false,
             sheet_focus: cx.focus_handle(),
@@ -209,6 +227,7 @@ impl Workspace {
         // Nothing of this start is a step of the person.
         ws.history = History::default();
         ws.home.update(cx, |home, cx| home.refresh(cx));
+        ws.count_unpushed(cx);
         ws
     }
 
@@ -737,6 +756,7 @@ impl Workspace {
             return;
         }
         self.show_right = !self.show_right;
+        self.count_unpushed(cx); // the remote can come from a terminal
         cx.notify();
     }
 
@@ -785,6 +805,7 @@ impl Workspace {
         };
         if updates.iter().any(earns) {
             self.read_progress(cx);
+            self.count_unpushed(cx);
         }
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         // Text of a reply changes nothing on Home.
@@ -876,6 +897,12 @@ impl Workspace {
         self.unlock_reasons.get(self.selected.as_ref()?)
     }
 
+    /// The stage with a reason that was typed and not used. A new engine would lose it.
+    pub fn unused_reason(&self, cx: &App) -> Option<&(String, StageKind)> {
+        let typed = |reason: &Entity<InputState>| !reason.read(cx).value().trim().is_empty();
+        self.unlock_reasons.iter().find(|(_, reason)| typed(reason)).map(|(place, _)| place)
+    }
+
     /// The person said yes to Lock, Pass or Unlock.
     pub fn confirmed(&mut self, what: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         self.set_confirm(None, cx);
@@ -925,6 +952,7 @@ impl Workspace {
                 if let Err(problem) = pushed {
                     this.alerts.raise(push_alert(&problem, this.engine.studio_root()));
                 }
+                this.count_unpushed(cx);
                 cx.notify();
             });
         })
@@ -2017,6 +2045,25 @@ mod tests {
             assert!(!t.is_dirty(cx));
             assert_eq!(t.draft_for_test().features[1].summary, "round 2");
         });
+    }
+
+    /// Changes that nobody can save or discard would stop each restart of the engine.
+    #[gpui_kit::test]
+    fn changes_on_a_locked_list_can_be_discarded(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, Column::Size, "L", cx));
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        let state = sdp_core::StageState { status: StageStatus::Locked, ..Default::default() };
+        studio.write_stage("acme-crm", StageKind::FeatureLock, &state).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        cx.run_until_parked();
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx)));
+        assert!(cx.debug_bounds("save-features").is_none());
+        let discard = cx.debug_bounds("discard-features").expect("a button to discard");
+        cx.simulate_click(discard.center(), Default::default());
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx)));
     }
 
     /// A lock comes in with a sync. The table takes no text any more, so the person gets it to copy, 1 time.

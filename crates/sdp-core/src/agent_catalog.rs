@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::agents::parse_agent;
+use crate::agents::{parse_agent, read_agent};
 use crate::{AgentDef, StoreError, slugify};
 
 pub const MAX_AGENT_FILE_BYTES: u64 = 64 * 1024;
@@ -46,7 +46,7 @@ impl AgentCatalog {
     pub fn load(base_dir: &Path, studio_agents_dir: &Path) -> Result<AgentCatalog, StoreError> {
         let mut found = BTreeMap::new();
         for (id, path) in md_files(base_dir)? {
-            if let Some(def) = parse_agent(&id, &fs::read_to_string(&path)?) {
+            if let Some(def) = parse_agent(&id, &read_agent(&path)?) {
                 found.insert(id, (def, AgentSource::Bundled));
             }
         }
