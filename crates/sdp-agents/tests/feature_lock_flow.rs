@@ -184,7 +184,7 @@ async fn no_second_pass_while_the_list_is_written() {
     assert!(told);
 }
 
-/// A lock is the person's word. A run that waited for the usage limit must not write after it.
+/// The lock of a teammate comes in with a sync. A run that waited for the usage limit must not write after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_run_does_not_write_into_a_locked_stage() {
     let mut h = in_feature_lock(&["feature-list.jsonl", "limit-rejected.jsonl", "feature-list.jsonl"]).await;
@@ -194,9 +194,13 @@ async fn a_waiting_run_does_not_write_into_a_locked_stage() {
     eventually(|| h.engine.live_runs(SLUG, FL) == 0).await;
     h.engine.rerun_feature_list(SLUG, "").unwrap();
     assert_eq!(h.calls().len(), 5, "the third run waits");
-    h.engine.lock(SLUG, FL).unwrap();
+    let file = h.root().join("projects").join(SLUG).join("stages").join(FL.dir_name()).join("state.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let locked = text.replace("status = \"gate_passed\"", "status = \"locked\"");
+    assert_ne!(text, locked);
+    std::fs::write(&file, locked).unwrap();
     let said = |h: &Harness| format!("{:?}", h.engine.chat_items(SLUG, FL, None).unwrap());
-    eventually(|| said(&h).contains("did not start, because the stage is locked")).await;
+    eventually(|| said(&h).contains("The waiting run of project-manager-senior does not start.")).await;
     assert_eq!((h.calls().len(), versions(&h)), (5, vec![1]));
     assert_eq!(fl_state(&h).status, StageStatus::Locked);
 }

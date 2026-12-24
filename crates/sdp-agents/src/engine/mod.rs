@@ -634,7 +634,7 @@ impl Engine {
             let RunInfo { project, stage, chat, agent, .. } = h.info.clone();
             let started = self.studio.read_stage(&project, stage).map_err(EngineError::from).and_then(|s| {
                 if s.status == StageStatus::Locked {
-                    let text = format!("The waiting run of {agent} did not start, because the stage is locked.");
+                    let text = notes::locked(&agent);
                     return self.note(&project, stage, chat.as_deref(), text);
                 }
                 self.start_run(h.info, h.message, h.policy, h.cwd)
@@ -656,8 +656,7 @@ impl Engine {
             dropped
         };
         for h in dropped {
-            let text = format!("The stage is locked. The waiting run of {} does not start.", h.info.agent);
-            self.note(project, stage, h.info.chat.as_deref(), text)?;
+            self.note(project, stage, h.info.chat.as_deref(), notes::locked(&h.info.agent))?;
         }
         Ok(())
     }
@@ -1530,6 +1529,9 @@ mod notes {
     /// Comes after a "sending" note, which ended the wait.
     pub fn not_started(agent: &str) -> String {
         format!("Not sent to {agent}: the run could not start. Send the message again.")
+    }
+    pub fn locked(agent: &str) -> String {
+        format!("The stage is locked. The waiting run of {agent} does not start.")
     }
     fn agent_in<'a>(text: &'a str, (pre, post): (&str, &str)) -> Option<&'a str> {
         text.strip_prefix(pre)?.strip_suffix(post)
