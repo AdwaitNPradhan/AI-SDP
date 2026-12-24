@@ -9,6 +9,7 @@ pub mod events;
 pub mod flow;
 pub mod level;
 pub mod machine;
+pub mod office;
 pub mod project;
 pub mod review;
 pub mod stage;
