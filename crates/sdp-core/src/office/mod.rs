@@ -3,8 +3,10 @@
 
 mod hue;
 pub mod map;
+mod scene;
 
 pub use hue::{Hue, hue};
+pub use scene::scene;
 
 use crate::{StageKind, StageStatus};
 
