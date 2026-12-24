@@ -24,6 +24,9 @@ pub fn install(dir: &Path) -> std::io::Result<()> {
 
 /// Why the engine cannot use the agents of a folder. Reads every file: call it off the UI thread.
 pub fn check_folder(dir: &Path) -> Result<(), String> {
+    if let Some(why) = crate::shell::checks::refusal(dir) {
+        return Err(why);
+    }
     match sdp_core::AgentLibrary::load(dir) {
         Ok(agents) if agents.is_empty() => Err("This folder has no agent files.".to_string()),
         Ok(_) => Ok(()),

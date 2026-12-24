@@ -13,6 +13,36 @@ use super::store::SettingsStore;
 
 pub const NOT_SIGNED_IN: &str = "Not signed in. Run `claude auth login` in a terminal.";
 
+/// Where the person can let the app use a folder.
+pub const PRIVACY_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+
+const REFUSED: &str = "macOS does not let AI-SDP use this folder: ";
+
+/// True for a text of `refused_text`: it needs the button to System Settings.
+pub fn is_refused(text: &str) -> bool {
+    text.starts_with(REFUSED)
+}
+
+/// What the person does when macOS keeps the app out of a folder.
+pub fn refused_text(dir: &Path, home: Option<&Path>) -> String {
+    let protected = ["Desktop", "Documents", "Downloads"];
+    let of_macos = protected.into_iter().find(|name| home.is_some_and(|home| dir.starts_with(home.join(name))));
+    let fix = match of_macos {
+        Some(name) => format!("turn on {name} for AI-SDP"),
+        None => "allow this folder for AI-SDP, or change its permissions in Finder".to_string(),
+    };
+    format!(
+        "{REFUSED}{}. Open System Settings → Privacy & Security → Files and Folders, {fix}, then start AI-SDP again.",
+        dir.display()
+    )
+}
+
+/// `refused_text`, when the app cannot read the folder. It can wait for the answer to the question of macOS:
+/// never call it on the UI thread.
+pub fn refusal(dir: &Path) -> Option<String> {
+    sdp_core::refused(dir).then(|| refused_text(dir, dirs::home_dir().as_deref()))
+}
+
 /// The Claude program of the settings, as a full path when it is found.
 pub fn claude_program(cx: &gpui_kit::App) -> PathBuf {
     let setting = &SettingsStore::settings(cx).prefs.claude_program;
@@ -150,13 +180,17 @@ pub struct ChecksInput<'a> {
 pub fn run_checks(input: &ChecksInput, runner: &dyn CommandRunner) -> Vec<Check> {
     let cli = claude_cli(input.claude_program, runner);
     let sign_in = claude_sign_in(input.claude_program, cli.state, runner);
+    // First the folder: git in a folder that macOS refuses gives no answer, or a wrong one.
+    let folder = studio_folder(input.studio);
+    let closed = is_refused(&folder.text);
+    let studio = input.studio.filter(|_| !closed);
     vec![
         git(runner),
-        git_identity(input.studio, runner),
+        git_identity(studio, runner),
         cli,
         sign_in,
-        studio_folder(input.studio),
-        remote(input.studio),
+        folder,
+        if closed { info(CheckId::Remote, "Needs the studio folder.") } else { remote(studio) },
         agents(&input.agents),
     ]
 }
@@ -262,6 +296,9 @@ fn studio_folder(studio: Option<&Path>) -> Check {
     let Some(studio) = studio else {
         return blocker(id, "Choose a folder.");
     };
+    if let Some(why) = refusal(studio) {
+        return blocker(id, why);
+    }
     if !studio.is_dir() {
         let path = studio.display();
         return blocker(
@@ -502,6 +539,35 @@ mod tests {
         );
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(texts(&c)[4], (CheckId::StudioFolder, CheckState::Bad, "The app cannot write to this folder."));
+    }
+
+    #[test]
+    fn a_refused_folder_says_what_to_do() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            refused_text(Path::new("/Users/me/Desktop/studio"), Some(home)),
+            "macOS does not let AI-SDP use this folder: /Users/me/Desktop/studio. Open System Settings → Privacy & \
+             Security → Files and Folders, turn on Desktop for AI-SDP, then start AI-SDP again."
+        );
+        assert!(refused_text(Path::new("/Users/me/Documents"), Some(home)).contains("turn on Documents for"));
+        let other = refused_text(Path::new("/srv/Desktop"), Some(home));
+        assert!(is_refused(&other) && !other.contains("turn on"), "{other}");
+
+        let d = tempfile::tempdir().unwrap();
+        // Git answers only about the person: in this folder it would fail, and the text would be wrong.
+        let fake = Fake::new(&[
+            ("git config user.name", true, "Test Person\n"),
+            ("git config user.email", true, "person@example.invalid\n"),
+        ]);
+        let closed = crate::test_util::Closed::new(d.path());
+        let input = ChecksInput { claude_program: "claude", studio: Some(d.path()), agents: Ok((1, 0)) };
+        let c = run_checks(&input, &fake);
+        drop(closed);
+        let text = refused_text(d.path(), None);
+        assert_eq!(texts(&c)[1], (CheckId::GitIdentity, CheckState::Good, "commits as Test Person"));
+        assert_eq!(texts(&c)[4], (CheckId::StudioFolder, CheckState::Bad, text.as_str()));
+        assert_eq!(texts(&c)[5], (CheckId::Remote, CheckState::Info, "Needs the studio folder."));
+        assert!(c[4].blocks_start);
     }
 
     #[test]

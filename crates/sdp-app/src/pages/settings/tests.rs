@@ -246,6 +246,29 @@ fn the_studio_folder_cannot_change_during_a_run(cx: &mut TestAppContext) {
     assert_eq!(restarts.get(), 1);
 }
 
+/// The app stays on the folder that works.
+#[gpui_kit::test]
+fn a_refused_folder_is_not_saved(cx: &mut TestAppContext) {
+    let (te, ws, page, cx) = start(SettingsSection::Studio, cx);
+    let restarts = watch_restarts(&ws, cx);
+    let (before, other) = (saved(&te), te.dir.path().join("other"));
+    std::fs::create_dir(&other).unwrap();
+    let closed = crate::test_util::Closed::new(&other);
+    for (folder, label) in [(Folder::Agents, "Agents folder"), (Folder::Studio, "Studio folder")] {
+        page.update(cx, |p, cx| p.use_folder(folder, Some(other.clone()), cx));
+        cx.run_until_parked();
+        let why = error(&page, label, cx).expect("a reason");
+        assert!(why.starts_with("macOS does not let AI-SDP use this folder: "), "{why}");
+    }
+    assert_eq!((saved(&te), restarts.get()), (before, 0));
+    click("open-privacy", cx);
+    assert!(cx.opened_url().unwrap().ends_with("?Privacy_FilesAndFolders"));
+    drop(closed);
+    page.update(cx, |p, cx| p.use_folder(Folder::Studio, Some(other.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!((error(&page, "Studio folder", cx), restarts.get()), (None, 1));
+}
+
 /// A run that waits for the usage limit is not live, but it starts by itself at the reset.
 #[gpui_kit::test]
 fn a_waiting_run_stops_a_restart(cx: &mut TestAppContext) {

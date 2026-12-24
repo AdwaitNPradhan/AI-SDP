@@ -8,7 +8,7 @@ use gpui_kit::*;
 use sdp_agents::{HomeData, HomeProject, RecentLine, WorkingRun};
 use sdp_core::{NeedItem, StageLine, StageStatus};
 
-use crate::shell::alerts::{Alert, AlertId, alert_button, alert_close, alert_text};
+use crate::shell::alerts::{Alert, AlertId, alert_buttons, alert_close, alert_text};
 use crate::state::time_label;
 use crate::theme::{MONO, Tokens};
 use crate::views::parts::{run_dot, stage_dots};
@@ -142,7 +142,7 @@ fn alert_row(alert: &Alert, full: Option<&str>, t: Tokens, cx: &mut Context<Work
         .text_color(t.warn)
         .child(div().w(px(230.)).flex_none().font_weight(FontWeight::MEDIUM).child(of))
         .child(alert_text(alert, full, t, cx))
-        .children(alert_button(alert, cx))
+        .children(alert_buttons(alert, cx))
         .child(alert_close(alert.id, cx))
 }
 

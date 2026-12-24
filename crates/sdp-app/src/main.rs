@@ -142,23 +142,24 @@ impl AppRoot {
         // A run can start between the check and the restart. 2 engines must not write the same files.
         let old = self.old_engine.clone();
         let closed = cx.background_spawn(async move { old.into_iter().for_each(|old| old.cancel_all()) });
-        // The card says that the folder is not there. The engine would make it again.
-        if !s.studio_repo.is_dir() {
-            closed.detach();
-            return self.show_setup(None, Some(s.studio_repo), window, cx);
-        }
         self.screen = Screen::Opening;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (claude_program, rt, studio) = (checks::claude_program(cx), self.rt.clone(), s.studio_repo.clone());
         let work = cx.background_spawn(async move {
             closed.await;
-            let agents_dir = s.agents().map_err(|e| format!("Could not set up the agents: {e}"))?;
+            // The first read of the studio: it waits while the question of macOS about the folder is open.
+            // The card says that the folder is refused or not there. The engine would make it again.
+            if sdp_core::refused(&s.studio_repo) || !s.studio_repo.is_dir() {
+                return Err(None);
+            }
+            let agents_dir = s.agents().map_err(|e| Some(format!("Could not set up the agents: {e}")))?;
             // The setup card says why, next to the way out.
-            sdp_core::AgentLibrary::load(&agents_dir).map_err(|_| "The app cannot open with these agents.")?;
+            sdp_core::AgentLibrary::load(&agents_dir)
+                .map_err(|_| Some("The app cannot open with these agents.".to_string()))?;
             let error = format!("Could not open the studio repo {}", s.studio_repo.display());
             let limits = run_limits(&s);
             let cfg = EngineConfig { studio_root: s.studio_repo, agents_dir, claude_program, limits, rt };
-            Engine::new(cfg, tx).map_err(|e| format!("{error}: {e}"))
+            Engine::new(cfg, tx).map_err(|e| Some(format!("{error}: {e}")))
         });
         cx.spawn_in(window, async move |this, cx| {
             let opened = work.await;
@@ -172,7 +173,7 @@ impl AppRoot {
 
     fn opened(
         &mut self,
-        opened: Result<Arc<Engine>, String>,
+        opened: Result<Arc<Engine>, Option<String>>,
         rx: tokio::sync::mpsc::UnboundedReceiver<EngineUpdate>,
         studio: PathBuf,
         window: &mut Window,
@@ -254,7 +255,7 @@ impl AppRoot {
                 });
                 self.screen = Screen::Work(ws);
             }
-            Err(error) => self.show_setup(Some(error), Some(studio), window, cx),
+            Err(error) => self.show_setup(error, Some(studio), window, cx),
         }
     }
 }

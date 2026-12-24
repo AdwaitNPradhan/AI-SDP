@@ -17,6 +17,8 @@ pub struct HomeModel {
     pub recent: Vec<RecentLine>,
     /// Why the last read failed.
     pub error: Option<String>,
+    /// macOS does not let the app read the studio. The alert says so.
+    pub refused: bool,
     /// "and 4 more" is open.
     pub all_needs: bool,
     limit: usize,
@@ -36,6 +38,7 @@ impl HomeModel {
             data: None,
             recent: vec![],
             error: None,
+            refused: false,
             all_needs: false,
             limit: RECENT,
             reading: false,
@@ -83,10 +86,12 @@ impl HomeModel {
 
     fn take(&mut self, read: Result<(HomeData, Vec<RecentLine>), sdp_agents::EngineError>, cx: &mut Context<Self>) {
         self.reading = false;
+        self.refused = read.as_ref().is_err_and(|e| e.refused());
         match read {
             Ok((data, recent)) => {
                 (self.data, self.recent, self.error) = (Some(data), recent, None);
             }
+            Err(_) if self.refused => self.error = None,
             Err(e) => self.error = Some(format!("Could not read the studio repo: {e}. Check the studio folder.")),
         }
         if self.working() && self.tick.is_none() {

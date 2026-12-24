@@ -83,7 +83,12 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
         list = list.child(block);
     }
     if ws.projects.is_empty() {
-        list = list.child(div().px_2().text_sm().text_color(t.mute).child("No projects yet."));
+        let (name, text) = match ws.folder_refused {
+            true => ("projects-refused", "The projects cannot be read."),
+            false => ("no-projects", "No projects yet."),
+        };
+        let line = div().debug_selector(|| name.to_string()).px_2().text_sm().text_color(t.mute).child(text);
+        list = list.child(line);
     }
     v_flex()
         .w(px(248.))

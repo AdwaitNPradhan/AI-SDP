@@ -11,9 +11,9 @@ use sdp_core::{Level, ModelChoice, Mute, NoteKind};
 
 use super::fields::{Control, Field, Folder, Row, SECTIONS, key_text, shown};
 use super::{ADD_REMOTE, SettingsPage, push_label};
-use crate::pages::about::{render_about, with_commands};
+use crate::pages::about::{privacy_button, render_about, with_commands};
 use crate::settings::Settings;
-use crate::shell::checks::{self, CheckState};
+use crate::shell::checks::{self, CheckState, is_refused};
 use crate::shell::deliver::{Permission, SYSTEM_SETTINGS};
 use crate::shell::notifier::{MuteChoice, mute_text};
 use crate::shell::pages::{Page, SettingsSection};
@@ -166,7 +166,10 @@ impl SettingsPage {
         };
         let control = self.control(row, t, cx);
         let below = self.below(row, t, cx);
-        let error = self.errors.get(label).map(|e| div().w_full().text_color(t.danger).child(e.clone()));
+        let error = self.errors.get(label).map(|e| {
+            let button = is_refused(e).then(|| h_flex().pt_1().child(privacy_button(format!("privacy-{label}"))));
+            div().w_full().text_color(t.danger).child(e.clone()).children(button)
+        });
         let needs_remote = matches!(row.control, Control::Push) && self.no_remote(cx);
         let name = v_flex()
             .when(needs_remote, |d| d.debug_selector(|| "push-needs-a-remote".to_string()))

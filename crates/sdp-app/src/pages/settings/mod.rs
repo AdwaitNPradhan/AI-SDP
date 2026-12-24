@@ -65,7 +65,7 @@ pub struct SettingsPage {
     /// The person clicked Remove. The row asks before the remote goes.
     asks_remove: bool,
     /// The number of the newest choice of an agents folder.
-    agents_read: u64,
+    folder_read: u64,
     claude: Option<Vec<Check>>,
     cost: Option<String>,
     /// The number of the newest read of the page.
@@ -129,7 +129,7 @@ impl SettingsPage {
             remote_status: None,
             remote_busy: false,
             asks_remove: false,
-            agents_read: 0,
+            folder_read: 0,
             claude: None,
             cost: None,
             read: 0,
@@ -232,36 +232,45 @@ impl SettingsPage {
             Folder::Studio => "Studio folder",
             Folder::Agents => "Agents folder",
         };
-        if folder == Folder::Agents {
-            self.agents_read += 1; // a check of an older choice is void
-        }
+        self.folder_read += 1; // a check of an older choice is void
         if self.blocked(label, cx) {
             return;
         }
         match (folder, path) {
-            (Folder::Studio, Some(path)) => _ = self.save(label, |s| s.studio_repo = path, cx),
             (Folder::Studio, None) => {}
             (Folder::Agents, None) => _ = self.save(label, |s| s.agents_dir = None, cx),
-            (Folder::Agents, Some(path)) => self.check_agents(label, path, cx),
+            (_, Some(path)) => self.check_folder(folder, label, path, cx),
         }
     }
 
-    /// The engine does not open with a bad agents folder, so the app reads the folder before it saves it.
-    fn check_agents(&mut self, label: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+    /// The engine does not open with a bad agents folder or a refused studio, so the app reads the folder
+    /// before it saves it.
+    fn check_folder(&mut self, folder: Folder, label: &'static str, path: PathBuf, cx: &mut Context<Self>) {
         self.errors.remove(label);
-        let (read, dir) = (self.agents_read, path.clone());
-        let work = cx.background_spawn(async move { crate::agents::check_folder(&dir) });
+        let (read, dir) = (self.folder_read, path.clone());
+        let work = cx.background_spawn(async move {
+            match folder {
+                Folder::Studio => checks::refusal(&dir).map_or(Ok(()), Err),
+                Folder::Agents => crate::agents::check_folder(&dir),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let checked = work.await;
             let _ = this.update(cx, |this, cx| {
-                if read != this.agents_read {
+                if read != this.folder_read {
                     return;
                 }
                 match checked {
                     Err(why) => _ = this.errors.insert(label, why),
                     // A run or typed work can be new since the check started.
                     Ok(()) if this.blocked(label, cx) => {}
-                    Ok(()) => _ = this.save(label, |s| s.agents_dir = Some(path), cx),
+                    Ok(()) => {
+                        let set = |s: &mut Settings| match folder {
+                            Folder::Studio => s.studio_repo = path,
+                            Folder::Agents => s.agents_dir = Some(path),
+                        };
+                        this.save(label, set, cx);
+                    }
                 }
                 cx.notify();
             });

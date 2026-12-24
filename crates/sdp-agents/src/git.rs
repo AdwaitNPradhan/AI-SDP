@@ -51,7 +51,8 @@ fn ok(root: &Path, args: &[&str]) -> Result<Output, GitError> {
 
 /// `git init` when `root/.git` is missing.
 pub fn ensure_repo(root: &Path) -> Result<(), GitError> {
-    if !root.join(".git").exists() {
+    // A folder that the app may not see can hold a repo.
+    if let Ok(false) = root.join(".git").try_exists() {
         ok(root, &["init", "-q"])?;
     }
     Ok(())

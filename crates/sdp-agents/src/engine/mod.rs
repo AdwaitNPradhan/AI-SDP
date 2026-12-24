@@ -106,6 +106,13 @@ pub enum EngineError {
     AnswersSaved(String),
 }
 
+impl EngineError {
+    /// macOS, or the permissions of the folder, keeps the app out.
+    pub fn refused(&self) -> bool {
+        matches!(self, EngineError::Store(e) if e.refused())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectSummary {
     pub config: ProjectConfig,

@@ -154,10 +154,14 @@ impl Render for Checks {
 fn agent_counts(settings: &Settings, studio: Option<&Path>) -> Result<(usize, usize), String> {
     let failed = |e: String| format!("The agents could not be loaded: {e}. Check the agents folder, then check again.");
     if let Some(dir) = &settings.agents_dir {
-        crate::agents::check_folder(dir).map_err(|why| format!("Agents folder {}: {why}", dir.display()))?;
+        crate::agents::check_folder(dir).map_err(|why| match checks::is_refused(&why) {
+            true => why,
+            false => format!("Agents folder {}: {why}", dir.display()),
+        })?;
     }
     let base = settings.agents().map_err(|e| failed(e.to_string()))?;
-    let own = studio.map(|s| s.join("agents")).unwrap_or_default(); // an empty path is a folder that is not there
+    // The check of the studio folder says that macOS refuses it.
+    let own = studio.filter(|s| !sdp_core::refused(s)).map(|s| s.join("agents")).unwrap_or_default(); // an empty path is a folder that is not there
     let catalog = AgentCatalog::load(&base, &own).map_err(|e| failed(e.to_string()))?;
     let yours = catalog.agents.iter().filter(|a| a.source == AgentSource::Studio).count();
     Ok((catalog.agents.len(), yours))
@@ -207,7 +211,9 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
                     CheckState::Info => ("–", t.mute, t.mute),
                     CheckState::Bad => ("✕", t.warn, t.warn),
                 };
+                let refused = checks::is_refused(&check.text);
                 let fix = match check.id {
+                    _ if refused => None,
                     CheckId::ClaudeCli if check.state == CheckState::Bad => Some(("choose-claude", "Choose…", false)),
                     CheckId::StudioFolder if check.state == CheckState::Bad && checks.first_run => {
                         Some(("choose-studio-again", "Choose folder…", true))
@@ -220,6 +226,16 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
                         .items_start()
                         .child(glyph(sign, sign_color))
                         .child(with_commands(&format!("{:?}", check.id), &check.text, text_color, t))
+                        .when(refused, |d| {
+                            d.child(privacy_button(format!("privacy-{:?}", check.id))).child(
+                                Button::new(SharedString::from(format!("try-again-{:?}", check.id)))
+                                    .debug_selector(|| "try-again".to_string())
+                                    .xsmall()
+                                    .outline()
+                                    .label("Try again")
+                                    .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                            )
+                        })
                         .children(fix.map(|(id, label, directory)| {
                             Button::new(id)
                                 .xsmall()
@@ -240,6 +256,17 @@ pub fn render_checks(checks: &Checks, t: Tokens, cx: &mut Context<Checks>) -> Di
                 .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
         ),
     )
+}
+
+/// Opens the place where the person lets the app use a folder.
+pub fn privacy_button(id: String) -> Button {
+    Button::new(SharedString::from(id))
+        .debug_selector(|| "open-privacy".to_string())
+        .xsmall()
+        .outline()
+        .label("Open System Settings")
+        .accessibility_label("Open Files and Folders in System Settings")
+        .on_click(|_, _, cx| cx.open_url(checks::PRIVACY_SETTINGS))
 }
 
 /// A part between backticks is a command: mono, with a button to copy it. `id` is for the buttons.
