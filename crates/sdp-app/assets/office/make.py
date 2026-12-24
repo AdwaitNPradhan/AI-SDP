@@ -287,7 +287,7 @@ def rack(p, x, y, rng):
 
 # ---------------------------------------------------------------- rooms
 
-def shell(wall, trim, night):
+def shell(wall, trim):
     p = Pen(W, H, (0, 0, 0, 255))
     p.box(0, 0, W, WALL, wall)
     p.box(0, 0, W, 2, lit(wall, 0.25))
@@ -308,7 +308,7 @@ def planks(p, c, rng):
             i += rng.randint(34, 60)
 
 
-def carpet(p, c, rng):
+def carpet(p, c):
     p.box(0, WALL, W, H - WALL, c)
     for j in range(WALL, H):
         for i in range(W):
@@ -318,7 +318,7 @@ def carpet(p, c, rng):
                 p.dot(i, j, lit(c, -0.1))
 
 
-def tiles(p, c, rng, step=20):
+def tiles(p, c, step=20):
     for n, j in enumerate(range(WALL, H, step // 2 + 2)):
         for m, i in enumerate(range(0, W, step)):
             p.box(i, j, step, step // 2 + 2, lit(c, 0.05 if (n + m) % 2 else -0.03))
@@ -338,7 +338,7 @@ def grid(p, wood, seat, kind, rng, twin=False):
 
 
 def discuss(night, rng):
-    p = shell((134, 168, 146), (92, 126, 110), night)
+    p = shell((134, 168, 146), (92, 126, 110))
     planks(p, (206, 154, 106), rng)
     window(p, 18, 5, 52, 28, night, rng)
     window(p, 252, 5, 52, 28, night, rng)
@@ -373,8 +373,8 @@ def discuss(night, rng):
 
 
 def feature(night, rng):
-    p = shell((78, 96, 140), (54, 66, 104), night)
-    carpet(p, (124, 138, 172), rng)
+    p = shell((78, 96, 140), (54, 66, 104))
+    carpet(p, (124, 138, 172))
     lanes(p, 104, 3, 114, 31, rng)
     poster(p, 72, 6, 24, 24, (222, 108, 92), "lock")
     window(p, 8, 5, 54, 28, night, rng)
@@ -388,7 +388,7 @@ def feature(night, rng):
 
 
 def prototype(night, rng):
-    p = shell((242, 178, 150), (214, 134, 112), night)
+    p = shell((242, 178, 150), (214, 134, 112))
     planks(p, (232, 204, 166), rng)
     window(p, 100, 4, 122, 30, night, rng)
     poster(p, 12, 6, 28, 25, (92, 100, 160), "shapes")
@@ -403,8 +403,8 @@ def prototype(night, rng):
 
 
 def review(night, rng):
-    p = shell((104, 72, 116), (76, 50, 90), night)
-    carpet(p, (146, 104, 146), rng)
+    p = shell((104, 72, 116), (76, 50, 90))
+    carpet(p, (146, 104, 146))
     # The large screen shows the prototype. The rows of seats look at it.
     p.shade(92, 44, 138, 34, (255, 236, 190), 0.16)
     p.solid(96, 1, 130, 40, (58, 44, 72))
@@ -432,8 +432,8 @@ def review(night, rng):
 
 
 def build(night, rng):
-    p = shell((92, 108, 120), (66, 78, 92), night)
-    tiles(p, (156, 172, 176), rng)
+    p = shell((92, 108, 120), (66, 78, 92))
+    tiles(p, (156, 172, 176))
     for x in (6, 30, 270, 294):
         rack(p, x, 50, rng)
     p.solid(98, 3, 126, 31, (40, 44, 64))
@@ -455,8 +455,8 @@ def build(night, rng):
 
 
 def ship(night, rng):
-    p = shell((110, 172, 190), (232, 226, 212), night)
-    tiles(p, (222, 218, 206), rng, 26)
+    p = shell((110, 172, 190), (232, 226, 212))
+    tiles(p, (222, 218, 206), 26)
     window(p, 84, 1, 154, 35, night, rng)
     # A rocket on its stand behind the glass.
     x, y = 140, 6

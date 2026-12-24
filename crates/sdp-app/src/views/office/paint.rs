@@ -1,9 +1,9 @@
 //! Draws the map: the pictures of the rooms and the people, and the text on top of them.
 
 use gpui_kit::*;
+use sdp_core::StageStatus;
 use sdp_core::office::map::{self, Rect};
 use sdp_core::office::{Person, PersonState, RoomView};
-use sdp_core::{StageKind, StageStatus};
 
 use super::art::{self, ArtSet};
 use super::camera::Camera;
@@ -124,7 +124,7 @@ impl Painter<'_> {
         let frame = self.frame;
         let t = frame.tokens;
         let block = self.area(map::room(room.stage));
-        let index = StageKind::ALL.iter().position(|s| *s == room.stage).unwrap_or(0);
+        let index = room.stage.index();
         let edge = block.dilate(px(3.0));
         let wall = if frame.dark { t.line } else { t.ink.opacity(0.85) };
         self.quad(edge, px(5.0), wall, 0.0, wall);

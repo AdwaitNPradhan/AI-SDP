@@ -118,13 +118,9 @@ fn plan(stage: StageKind) -> Plan {
     }
 }
 
-fn index(stage: StageKind) -> usize {
-    StageKind::ALL.iter().position(|s| *s == stage).unwrap_or(0)
-}
-
 /// The picture of the room.
 pub fn room(stage: StageKind) -> Rect {
-    let (col, row) = ((index(stage) % 2) as f32, (index(stage) / 2) as f32);
+    let (col, row) = ((stage.index() % 2) as f32, (stage.index() / 2) as f32);
     let y = PLATE_H + row * (PLATE_H + ROOM_H + GAP_Y);
     Rect { x: col * (ROOM_W + GAP_X), y, w: ROOM_W, h: ROOM_H }
 }
@@ -137,7 +133,7 @@ pub fn plate(stage: StageKind) -> Rect {
 
 /// Rooms on the right side have their door on the left, so every door is in the middle of the building.
 fn door_on_left(stage: StageKind) -> bool {
-    index(stage) % 2 == 1
+    stage.index() % 2 == 1
 }
 
 fn at(stage: StageKind, (x, y): (f32, f32), pose: Pose) -> Spot {

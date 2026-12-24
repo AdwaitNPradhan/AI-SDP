@@ -120,7 +120,9 @@ pub struct OfficePage {
     view: Bounds<Pixels>,
     /// True until the first layout. Then the camera fits the map.
     fit_pending: bool,
-    /// The id of the person under the pointer.
+    /// The place of the pointer on the map. The keys take it away, until the pointer moves again.
+    pointer: Option<Point<Pixels>>,
+    /// The id of the person under the pointer. Each render finds it again, because people and the map move.
     hover: Option<String>,
     /// The id of the person with the keyboard focus.
     focused: Option<String>,
@@ -156,6 +158,7 @@ impl OfficePage {
             camera: Camera { zoom: 1.0, x: 0.0, y: 0.0 },
             view: Bounds::default(),
             fit_pending: true,
+            pointer: None,
             hover: None,
             focused: None,
             drag: None,
@@ -220,7 +223,7 @@ impl OfficePage {
     }
 
     /// The window point of the middle of a person, also while the person walks.
-    pub(crate) fn person_point(&self, id: &str, _cx: &App) -> Option<Point<Pixels>> {
+    pub(crate) fn person_point(&self, id: &str) -> Option<Point<Pixels>> {
         let (x, y) = self.walkers.get(id)?.at;
         Some(self.window_point((x, y - map::PERSON_H / 2.0)))
     }
@@ -235,7 +238,7 @@ impl OfficePage {
                 self.focused = id.strip_prefix(':').map(str::to_string);
             }
             None if what == "menu" => self.menu_open = true,
-            None => self.hover = Some(what.to_string()),
+            None => self.focused = Some(what.to_string()),
         }
         let names = [("acme-crm", "Acme CRM"), ("north", "Northwind field service portal for partners")];
         self.projects = names.map(|(slug, name)| (slug.to_string(), name.to_string())).to_vec();
@@ -258,11 +261,18 @@ impl OfficePage {
         self.walkers.all().filter(body).max_by(|a, b| a.at.1.total_cmp(&b.at.1)).map(|w| &w.person)
     }
 
+    /// The id of the person under the pointer.
+    fn under_pointer(&self) -> Option<String> {
+        Some(self.person_at(self.pointer?)?.id.clone())
+    }
+
     /// What a click at a window point opens: the work of a person, or the stage of a name plate.
     fn open_at(&self, at: Point<Pixels>) -> Option<Open> {
         if let Some(person) = self.person_at(at) {
             return Some(person.open.clone());
         }
+        // No rooms: there is no project to open.
+        self.input.as_ref().filter(|input| !input.rooms.is_empty())?;
         let at = self.camera.to_map(self.view_point(at));
         StageKind::ALL.into_iter().find(|s| map::plate(*s).contains(at)).map(Open::Stage)
     }
@@ -282,16 +292,15 @@ impl OfficePage {
                     let step = e.position - drag.last;
                     drag.last = e.position;
                     self.camera.pan((f32::from(step.x), f32::from(step.y)), size);
-                    self.hover = None;
+                    self.pointer = None;
                     cx.notify();
                 }
             }
             _ => {
                 // The button went up outside the map.
                 self.drag = None;
-                let hover = self.person_at(e.position).map(|p| p.id.clone());
-                if self.hover != hover {
-                    self.hover = hover;
+                self.pointer = Some(e.position);
+                if self.hover != self.under_pointer() {
                     cx.notify();
                 }
             }
@@ -313,7 +322,7 @@ impl OfficePage {
         } else {
             self.camera.pan((f32::from(d.x), f32::from(d.y)), self.view_size());
         }
-        self.hover = None;
+        self.pointer = Some(e.position);
         cx.notify();
     }
 
@@ -356,7 +365,7 @@ impl OfficePage {
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.mode = mode;
-        self.hover = None;
+        self.pointer = None;
         self.drag = None;
         self.drop_lost_focus();
         if let Some(id) = self.focused.clone() {
@@ -543,7 +552,7 @@ impl OfficePage {
     /// Puts the focus on a person and moves the camera when the person is outside the view.
     fn set_focus(&mut self, id: String, cx: &mut Context<Self>) {
         // The keys now say who has the ring, not a pointer that rests on the map.
-        self.hover = None;
+        self.pointer = None;
         if self.mode == Mode::List {
             if let Some(at) = self.list_index(&id) {
                 self.list_scroll.scroll_to_item(at);
@@ -648,6 +657,12 @@ impl OfficePage {
             .role(Role::List)
             .aria_label("Office map")
             .when(self.hover.is_some(), |d| d.cursor_pointer())
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if !inside {
+                    this.pointer = None;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -754,6 +769,7 @@ fn dot_state(dot: Dot) -> RunDot {
 impl Render for OfficePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Tokens::get(cx);
+        self.hover = self.under_pointer();
         let body = match self.mode {
             Mode::Map => self.map_area(t, cx),
             Mode::List => self.list(t, cx),
@@ -787,12 +803,13 @@ mod tests {
     // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
     use gpui_kit::{
         AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-        ParentElement as _, PinchEvent, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+        ParentElement as _, PinchEvent, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px,
     };
     use sdp_core::StageKind;
-    use sdp_core::office::{Counts, OfficeInput, Open, PersonState, map};
+    use sdp_core::office::{Counts, OfficeInput, Open, PersonState, Place, map};
 
-    use super::{CountKind, Mode, OfficeEvent, OfficePage, bind_keys, camera, count_texts, demo};
+    use super::{CountKind, Mode, OfficeEvent, OfficePage, Walkers, bind_keys, camera, count_texts, demo};
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
 
@@ -820,11 +837,11 @@ mod tests {
     #[gpui_kit::test]
     fn the_page_opens_and_shows_a_person_for_a_running_run(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::input());
-        page.read_with(cx, |p, cx| {
+        page.read_with(cx, |p, _| {
             let person = p.scene().people.iter().find(|x| x.id == "03-prototype/run/r12").unwrap();
             assert_eq!(person.state, PersonState::Working);
             // The camera fits the map at the first layout, so the person is in the map area.
-            let at = p.person_point("03-prototype/run/r12", cx).unwrap();
+            let at = p.person_point("03-prototype/run/r12").unwrap();
             assert!(p.view.contains(&at));
             assert!(p.shapes > 50 && p.shapes < 500, "{} shapes", p.shapes);
         });
@@ -930,12 +947,12 @@ mod tests {
     #[gpui_kit::test]
     fn a_click_on_a_person_sends_the_open_event_with_its_stage_and_run(cx: &mut TestAppContext) {
         let (page, events, cx) = open(cx, demo::input());
-        let at = page.read_with(cx, |p, cx| p.person_point("03-prototype/run/r12", cx).unwrap());
+        let at = page.read_with(cx, |p, _| p.person_point("03-prototype/run/r12").unwrap());
         cx.simulate_click(at, Modifiers::none());
         let run = Open::Run { stage: StageKind::Prototype, chat: "main".into(), run_id: "r12".into() };
         assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
         // A person with no live run opens its stage.
-        let at = page.read_with(cx, |p, cx| p.person_point("01-discuss/plan-critic", cx).unwrap());
+        let at = page.read_with(cx, |p, _| p.person_point("01-discuss/plan-critic").unwrap());
         cx.simulate_click(at, Modifiers::none());
         assert_eq!(events.borrow()[1], OfficeEvent::Open(Open::Stage(StageKind::Discuss)));
     }
@@ -950,10 +967,113 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_office_with_no_rooms_opens_nothing(cx: &mut TestAppContext) {
+        let mut empty = demo::input();
+        empty.rooms.clear();
+        let (page, events, cx) = open(cx, empty);
+        for stage in StageKind::ALL {
+            let plate = map::plate(stage);
+            let at = page.read_with(cx, |p, _| p.window_point((plate.x + 10.0, plate.y + plate.h / 2.0)));
+            cx.simulate_click(at, Modifiers::none());
+        }
+        assert!(events.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_person_in_front_gets_the_click_when_2_people_overlap(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        page.update(cx, |p, _| {
+            let find = |id: &str| p.scene.people.iter().find(|x| x.id == id).unwrap().clone();
+            let mut people = [find("03-prototype/ux-architect"), find("03-prototype/run/r12")];
+            people[0].place = Place::Desk(5);
+            people[1].place = Place::Desk(0);
+            // The second person walks along the front of the room, past the first person at its desk.
+            p.walkers = Walkers::default();
+            p.walkers.update(&people[..1], true);
+            p.walkers.update(&people, false);
+            p.walkers.advance(200.0 / 230.0);
+            let [back, front] = [0, 1].map(|i| p.walkers.get(&people[i].id).unwrap().body());
+            assert!(front.y > back.y && front.y < back.y + back.h && (front.x - back.x).abs() < 5.0);
+            let at = p.window_point((back.x + back.w / 2.0, back.y + back.h - 4.0));
+            assert_eq!(p.person_at(at).map(|x| &x.id), Some(&people[1].id));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_scroll_pans_the_map_and_cmd_scroll_zooms_at_the_pointer(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let id = "03-prototype/run/r12";
+        let (at, before) = page.read_with(cx, |p, _| (p.person_point(id).unwrap(), p.camera()));
+        let scroll = |x: f32, y: f32, modifiers| ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            modifiers,
+            ..Default::default()
+        };
+        cx.simulate_event(scroll(-30.0, 20.0, Modifiers::none()));
+        page.read_with(cx, |p, _| {
+            let after = p.camera();
+            assert_eq!(after.zoom, before.zoom);
+            assert!((after.x - (before.x + 30.0 / before.zoom)).abs() < 0.01);
+            assert!((after.y - (before.y - 20.0 / before.zoom)).abs() < 0.01);
+        });
+        cx.simulate_event(scroll(30.0, -20.0, Modifiers::none()));
+        cx.simulate_event(scroll(0.0, 20.0, Modifiers::command()));
+        page.read_with(cx, |p, _| {
+            assert!(p.camera().zoom > before.zoom);
+            let now = p.person_point(id).unwrap();
+            assert!(f32::from(now.x - at.x).abs() < 0.5 && f32::from(now.y - at.y).abs() < 0.5);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_hover_follows_a_scroll_and_a_change_of_the_scene(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let id = "02-feature-lock/product-manager";
+        let hover = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.hover.clone());
+        let at = page.read_with(cx, |p, _| p.person_point(id).unwrap());
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        assert_eq!(hover(cx).as_deref(), Some(id));
+        // The scroll moves the person away from the pointer, and then back.
+        let scroll = |y: f32| ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            ..Default::default()
+        };
+        cx.simulate_event(scroll(70.0));
+        assert_eq!(hover(cx), None);
+        cx.simulate_event(scroll(-70.0));
+        assert_eq!(hover(cx).as_deref(), Some(id));
+        // The person goes: the way out starts under the pointer, but there is no card.
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |p, _| p.walkers.get(id).is_some()));
+        assert_eq!(hover(cx), None);
+        // The pointer leaves the map.
+        page.update(cx, |p, cx| p.set_input("beta", demo::input(), cx));
+        cx.run_until_parked();
+        assert_eq!(hover(cx).as_deref(), Some(id));
+        cx.simulate_mouse_move(point(px(4.), px(4.)), None, Modifiers::none());
+        assert_eq!(hover(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn reduced_motion_asks_for_no_picture(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (page, _events, cx) = open(cx, demo::small(false, &[]));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| {
+            assert!(!p.walkers.moving() && p.scene().counts.working > 0);
+            assert!(p.calm.is_none() && p.clock.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
     fn hover_shows_the_card_of_the_person_under_the_pointer(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::input());
         let id = "02-feature-lock/product-manager";
-        let at = page.read_with(cx, |p, cx| p.person_point(id, cx).unwrap());
+        let at = page.read_with(cx, |p, _| p.person_point(id).unwrap());
         cx.simulate_mouse_move(at, None, Modifiers::none());
         page.read_with(cx, |p, _| assert_eq!(p.hover.as_deref(), Some(id)));
         // The floor beside the rug, with nobody on it.
@@ -966,8 +1086,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_drag_pans_the_map_and_sends_no_open_event(cx: &mut TestAppContext) {
         let (page, events, cx) = open(cx, demo::input());
-        let (at, before) =
-            page.read_with(cx, |p, cx| (p.person_point("01-discuss/plan-critic", cx).unwrap(), p.camera()));
+        let (at, before) = page.read_with(cx, |p, _| (p.person_point("01-discuss/plan-critic").unwrap(), p.camera()));
         let to = at + point(px(40.), px(10.));
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -984,12 +1103,12 @@ mod tests {
     fn pinch_and_keys_zoom_and_0_fits(cx: &mut TestAppContext) {
         let (page, _events, cx) = open(cx, demo::input());
         let id = "03-prototype/run/r12";
-        let (at, fit) = page.read_with(cx, |p, cx| (p.person_point(id, cx).unwrap(), p.camera()));
+        let (at, fit) = page.read_with(cx, |p, _| (p.person_point(id).unwrap(), p.camera()));
         cx.simulate_event(PinchEvent { position: at, delta: 0.5, ..Default::default() });
-        page.read_with(cx, |p, cx| {
+        page.read_with(cx, |p, _| {
             assert!((p.camera().zoom - (fit.zoom * 1.5).min(camera::ZOOM_MAX)).abs() < 0.001);
             // The person stays under the pointer.
-            let now = p.person_point(id, cx).unwrap();
+            let now = p.person_point(id).unwrap();
             assert!(f32::from(now.x - at.x).abs() < 0.5 && f32::from(now.y - at.y).abs() < 0.5);
         });
         cx.simulate_keystrokes("0");
@@ -1031,12 +1150,12 @@ mod tests {
         let id = "05-build/run/r20";
         // Zoom in at the top left corner: the Build room leaves the view.
         page.update(cx, |p, _| p.camera.zoom_at(camera::ZOOM_MAX, (0.0, 0.0)));
-        page.read_with(cx, |p, cx| assert!(!p.view.contains(&p.person_point(id, cx).unwrap())));
+        page.read_with(cx, |p, _| assert!(!p.view.contains(&p.person_point(id).unwrap())));
         cx.simulate_keystrokes("shift-tab");
-        page.read_with(cx, |p, cx| {
+        page.read_with(cx, |p, _| {
             assert_eq!(p.focused.as_deref(), Some(id));
             assert_eq!(p.marked(), Some(id));
-            assert!(p.view.contains(&p.person_point(id, cx).unwrap()));
+            assert!(p.view.contains(&p.person_point(id).unwrap()));
         });
     }
 

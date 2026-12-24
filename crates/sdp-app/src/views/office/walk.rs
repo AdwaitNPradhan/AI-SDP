@@ -32,6 +32,13 @@ impl Walker {
         map::Rect { x, y, w: map::PERSON_W, h: map::PERSON_H }
     }
 
+    /// A person at the point (0, 0), on the way to `to`.
+    #[cfg(test)]
+    pub fn test(person: Person, pose: map::Pose, to: Option<(f32, f32)>) -> Walker {
+        let spot = Spot { x: 0.0, y: 0.0, pose, cover: None };
+        Walker { person, at: (0.0, 0.0), spot, path: to.into_iter().collect(), wait: 0.0, leaving: false }
+    }
+
     /// The direction of the walk, or `None` when the person is at its spot.
     pub fn heading(&self) -> Option<(f32, f32)> {
         self.path.first().map(|next| (next.0 - self.at.0, next.1 - self.at.1))

@@ -120,9 +120,14 @@ pub fn column(w: &Walker, time: f32) -> usize {
 #[cfg(test)]
 mod tests {
     // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
-    use gpui_kit::TestAppContext;
+    use std::collections::BTreeSet;
 
-    use super::{Art, COLUMNS, ROWS};
+    use gpui_kit::TestAppContext;
+    use sdp_core::office::map::Pose;
+    use sdp_core::office::{PersonState, map, scene};
+
+    use super::{Art, COLUMNS, ROWS, Walker, column};
+    use crate::views::office::demo;
 
     #[gpui_kit::test]
     fn every_picture_decodes_and_has_the_size_of_its_grid(cx: &mut TestAppContext) {
@@ -139,5 +144,25 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn the_frame_of_a_person_shows_the_direction_and_the_work() {
+        let mut person = scene(&demo::input(), map::CAPACITY).people.remove(0);
+        let times = || (0..60).map(|i| i as f32 / 20.0);
+        let frames =
+            |w: &Walker| times().map(|t| column(w, t)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        for (to, want) in
+            [((9.0, 1.0), [12, 13, 14]), ((-9.0, 1.0), [15, 16, 17]), ((1.0, 9.0), [0, 1, 2]), ((1.0, -9.0), [7, 8, 9])]
+        {
+            assert_eq!(frames(&Walker::test(person.clone(), Pose::Stand, Some(to))), want, "{to:?}");
+        }
+        for (pose, work, rest) in [(Pose::SitBack, [10, 11], 10), (Pose::SitFront, [5, 6], 5), (Pose::Stand, [3, 4], 0)]
+        {
+            person.state = PersonState::Working;
+            assert_eq!(frames(&Walker::test(person.clone(), pose, None)), work, "{pose:?}");
+            person.state = PersonState::Idle;
+            assert_eq!(frames(&Walker::test(person.clone(), pose, None)), [rest], "{pose:?}");
+        }
     }
 }

@@ -9,7 +9,8 @@ use crate::{StageKind, StageStatus};
 /// Builds everything that the map and the list show. It reads no clock and no file.
 pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene {
     // Runs in the order of their start, then by id: the input order never changes who a person is.
-    let mut runs: Vec<&OfficeRun> = input.runs.iter().collect();
+    // An office with no rooms has no data yet, so it has no people.
+    let mut runs: Vec<&OfficeRun> = input.runs.iter().filter(|_| !input.rooms.is_empty()).collect();
     runs.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
     let count = |state: Dot| runs.iter().filter(|r| r.state == state).count() as u32;
     let counts = Counts { working: count(Dot::Running), queued: count(Dot::Waiting), waiting_stages: 0 };
@@ -297,6 +298,14 @@ mod tests {
         assert_eq!((s.rooms[0].score, s.rooms[0].needs.as_str()), (Some(72), "answers to 3 questions"));
         assert_eq!(s.rooms[1].status, StageStatus::NotStarted);
         assert_eq!(s.rooms[2].status, StageStatus::Locked);
+    }
+
+    #[test]
+    fn an_office_with_no_rooms_has_no_people() {
+        let mut input = office(vec![run("r1", "b", Dot::Running, 10)]);
+        input.rooms.clear();
+        let s = scene(&input, CAP);
+        assert_eq!((s.rooms.len(), s.people.len(), s.counts), (6, 0, Counts::default()));
     }
 
     // Rule 2
