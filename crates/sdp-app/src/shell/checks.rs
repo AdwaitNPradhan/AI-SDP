@@ -40,9 +40,20 @@ pub struct RunOutput {
     pub stdout: String,
 }
 
+/// Why a program gave no output.
+pub enum NoAnswer {
+    NotStarted,
+    Timeout,
+}
+
 pub trait CommandRunner {
     /// None: the program was not found, or it gave no answer in time.
     fn run(&self, program: &str, args: &[&str]) -> Option<RunOutput>;
+
+    /// `run`, with the reason when there is no output.
+    fn answer(&self, program: &str, args: &[&str]) -> Result<RunOutput, NoAnswer> {
+        self.run(program, args).ok_or(NoAnswer::NotStarted)
+    }
 }
 
 pub struct SystemRunner {
@@ -57,6 +68,10 @@ impl Default for SystemRunner {
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str]) -> Option<RunOutput> {
+        self.answer(program, args).ok()
+    }
+
+    fn answer(&self, program: &str, args: &[&str]) -> Result<RunOutput, NoAnswer> {
         let mut cmd = Command::new(program);
         cmd.args(args).env_remove("CLAUDECODE");
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -64,30 +79,42 @@ impl CommandRunner for SystemRunner {
         #[cfg(unix)]
         cmd.process_group(0);
         let deadline = Instant::now() + self.timeout;
-        let mut child = cmd.spawn().ok()?;
-        let mut pipe = child.stdout.take()?;
+        let mut child = cmd.spawn().map_err(|_| NoAnswer::NotStarted)?;
+        let mut pipe = child.stdout.take().expect("stdout is piped");
         let (tx, rx) = mpsc::channel();
         // A thread reads the output, so that a long output cannot fill the pipe and stop the program.
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            let _ = tx.send(bytes);
-        });
-        let stdout = rx.recv_timeout(self.timeout).ok();
-        let status = stdout.as_ref().and_then(|_| {
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Some(status),
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                    _ => break None,
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                if tx.send(chunk[..n].to_vec()).is_err() {
+                    break;
                 }
             }
         });
-        let (Some(stdout), Some(status)) = (stdout, status) else {
-            stop(&mut child);
-            return None;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    stop(&mut child);
+                    return Err(NoAnswer::Timeout);
+                }
+            }
         };
-        Some(RunOutput { success: status.success(), stdout: String::from_utf8_lossy(&stdout).into_owned() })
+        // A program that the program started can keep the output open. Wait at most 1 s for the end, then kill it.
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut stdout = Vec::new();
+        loop {
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(chunk) if Instant::now() < end => stdout.extend(chunk),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {
+                    stop(&mut child);
+                    break;
+                }
+            }
+        }
+        Ok(RunOutput { success: status.success(), stdout: String::from_utf8_lossy(&stdout).into_owned() })
     }
 }
 
@@ -154,7 +181,11 @@ fn blocker(id: CheckId, text: impl Into<String>) -> Check {
 }
 
 fn version_of(program: &str, runner: &dyn CommandRunner) -> Option<String> {
-    runner.run(program, &["--version"]).filter(|out| out.success).and_then(|out| parse_version(&out.stdout))
+    runner.run(program, &["--version"]).and_then(version_in)
+}
+
+fn version_in(out: RunOutput) -> Option<String> {
+    out.success.then(|| parse_version(&out.stdout)).flatten()
 }
 
 fn git(runner: &dyn CommandRunner) -> Check {
@@ -187,7 +218,11 @@ fn git_identity(studio: Option<&Path>, runner: &dyn CommandRunner) -> Check {
 }
 
 fn claude_cli(program: &str, runner: &dyn CommandRunner) -> Check {
-    match version_of(program, runner) {
+    let answer = runner.answer(program, &["--version"]);
+    if let Err(NoAnswer::Timeout) = answer {
+        return blocker(CheckId::ClaudeCli, "The Claude CLI did not answer. Check again.");
+    }
+    match answer.ok().and_then(version_in) {
         Some(version) if program.contains('/') => {
             good(CheckId::ClaudeCli, format!("Claude CLI {version} at {program}"))
         }
@@ -488,6 +523,37 @@ mod tests {
         assert_eq!(
             texts(&checks)[2],
             (CheckId::ClaudeCli, CheckState::Good, "Claude CLI 2.1.357 at /opt/tools/claude")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_keeps_the_output_open_does_not_hide_the_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let (script, pid_file) = (d.path().join("cli.sh"), d.path().join("pid"));
+        std::fs::write(&script, format!("sleep 30 &\necho $! > '{}'\necho 2.1.357\n", pid_file.display())).unwrap();
+        let runner = SystemRunner::default();
+        let start = Instant::now();
+        let out = runner.run("sh", &[script.to_str().unwrap()]).expect("an answer");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!((out.success, out.stdout.as_str()), (true, "2.1.357\n"));
+        let pid = std::fs::read_to_string(pid_file).unwrap().trim().to_string();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!runner.run("/bin/kill", &["-0", &pid]).unwrap().success, "a process stayed behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_does_not_answer_is_not_a_missing_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let script = d.path().join("claude");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let check = claude_cli(script.to_str().unwrap(), &SystemRunner { timeout: Duration::from_millis(500) });
+        assert_eq!(
+            (check.state, check.blocks_start, check.text.as_str()),
+            (CheckState::Bad, true, "The Claude CLI did not answer. Check again.")
         );
     }
 }

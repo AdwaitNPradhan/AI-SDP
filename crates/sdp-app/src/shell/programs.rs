@@ -44,18 +44,18 @@ pub fn resolve_program(setting: &str, path_var: Option<&OsStr>, extra: &[PathBuf
     find_program(setting, path_var, extra)
 }
 
-/// `path_var`, then each folder of `extra` that exists and is not in it yet.
+/// `path_var`, then each folder of `extra` that exists and is not in it yet. Only full paths, as in `find_program`.
 pub fn run_path(path_var: Option<&OsStr>, extra: &[PathBuf]) -> OsString {
-    // An empty PATH has no folders. A split gives 1 empty part, which means the current folder.
     let mut dirs: Vec<PathBuf> =
-        path_var.into_iter().filter(|p| !p.is_empty()).flat_map(std::env::split_paths).collect();
+        path_var.into_iter().flat_map(std::env::split_paths).filter(|dir| dir.is_absolute()).collect();
     for dir in extra {
-        if dir.is_dir() && !dirs.contains(dir) {
+        // A folder with a `:` in its name cannot be in a PATH.
+        let fits = dir.is_absolute() && dir.is_dir() && std::env::join_paths([dir]).is_ok();
+        if fits && !dirs.contains(dir) {
             dirs.push(dir.clone());
         }
     }
-    // shortcut: a `:` in a folder name of `extra` keeps the PATH as it was, upgrade if a home folder has one.
-    std::env::join_paths(dirs).unwrap_or_else(|_| path_var.unwrap_or_default().to_os_string())
+    std::env::join_paths(dirs).unwrap_or_default() // no part holds a `:`, so the join works
 }
 
 /// A file can run when it is a file (after links are followed) and has an execute bit.
@@ -139,5 +139,13 @@ mod tests {
         assert_eq!(dirs.len(), 10);
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")) && dirs.contains(&PathBuf::from("/usr/local/bin")));
         assert!(dirs.iter().all(|d| d.is_absolute()));
+    }
+
+    #[test]
+    fn run_path_drops_folders_that_are_not_full_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([Path::new("."), Path::new("rel"), d.path()]).unwrap();
+        let out = run_path(Some(&path), &[PathBuf::from(".")]);
+        assert_eq!(std::env::split_paths(&out).collect::<Vec<_>>(), [d.path()]);
     }
 }

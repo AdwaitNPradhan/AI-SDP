@@ -96,6 +96,7 @@ impl ShellPrefs {
         self.day_warn_usd = amount(self.day_warn_usd);
         self.day_pause_usd = amount(self.day_pause_usd);
         self.question_research_max = self.question_research_max.min(5);
+        self.claude_program = self.claude_program.trim().to_string();
         if self.claude_program.is_empty() {
             self.claude_program = ShellPrefs::default().claude_program;
         }
@@ -289,5 +290,11 @@ mod tests {
         let file = t(&toml::to_string(&shell).unwrap());
         assert_eq!(ShellPrefs::read_lenient(&file), (shell, vec![]));
         assert_eq!(ShellPrefs::read_lenient(&toml::Table::new()), (ShellPrefs::default(), vec![]));
+    }
+
+    #[test]
+    fn the_program_name_is_trimmed() {
+        let name = |p: &str| ShellPrefs { claude_program: p.into(), ..Default::default() }.clamped().claude_program;
+        assert_eq!((name("   ").as_str(), name(" /opt/claude ").as_str()), ("claude", "/opt/claude"));
     }
 }

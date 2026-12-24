@@ -282,7 +282,30 @@ mod tests {
         assert_eq!((off[0].total, off[0].rows.len()), (2, 1));
         let yours = m.groups(AgentFilter::Yours, "");
         assert_eq!(yours.iter().flat_map(|g| &g.rows).map(|r| r.id.as_str()).collect::<Vec<_>>(), ["my-critic"]);
-        assert!(m.groups(AgentFilter::InUse, "").iter().flat_map(|g| &g.rows).all(|r| !r.used_in.is_empty()));
+        let in_use = m.groups(AgentFilter::InUse, "");
+        assert_eq!(
+            in_use.iter().flat_map(|g| &g.rows).map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            [
+                "design-ui-finish-gate-reviewer",
+                "design-ux-architect",
+                "engineering-code-reviewer",
+                "engineering-devops-automator",
+                "engineering-rapid-prototyper",
+                "engineering-senior-developer",
+                "engineering-software-architect",
+                "product-manager",
+                "product-sprint-prioritizer",
+                "product-trend-researcher",
+                "testing-evidence-collector",
+                "testing-reality-checker",
+                "testing-test-automation-engineer",
+                "agents-orchestrator",
+                "project-manager-senior",
+                "research-synthesist",
+                "security-senior-secops",
+                "specialized-master-plan-architect",
+            ]
+        );
         // Search: every word, any case, in name, id or description.
         let ids = |q: &str| {
             m.groups(AgentFilter::All, q).iter().flat_map(|g| g.rows.clone()).map(|r| r.id).collect::<Vec<_>>()

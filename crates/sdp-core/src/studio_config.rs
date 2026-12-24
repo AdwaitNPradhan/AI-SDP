@@ -6,9 +6,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::store::write_atomic;
-use crate::{MAX_AGENT_FILE_BYTES, StageKind, StoreError, Tuning, default_agents};
+use crate::{StageKind, StoreError, Tuning, default_agents};
 
 pub const STUDIO_FILE: &str = "studio.toml";
+
+/// The largest `studio.toml` that `load` reads and `save` writes.
+const MAX_STUDIO_FILE_BYTES: u64 = 1_048_576;
+const TOO_LARGE: &str = "is larger than 1 MB.";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StudioConfig {
@@ -47,9 +51,14 @@ pub struct ConfigProblem {
     pub text: String,
 }
 
+/// `Io` shows its text as it is.
+fn refuse<T>(why: &str) -> Result<T, StoreError> {
+    Err(std::io::Error::other(format!("{STUDIO_FILE} {why}")).into())
+}
+
 impl StudioConfig {
     /// Reads `<studio_root>/studio.toml`. A missing file is the default config. The file can come from a
-    /// teammate through git, so a link, a non-file and a file over 64 KB are refused before the read.
+    /// teammate through git, so a link, a non-file and a file over 1 MB are refused before the read.
     pub fn load(studio_root: &Path) -> Result<StudioConfig, StoreError> {
         let path = studio_root.join(STUDIO_FILE);
         let meta = match std::fs::symlink_metadata(&path) {
@@ -57,16 +66,14 @@ impl StudioConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StudioConfig::default()),
             Err(e) => return Err(e.into()),
         };
-        // `Io` shows its text as it is.
-        let refuse = |why: &str| Err(std::io::Error::other(format!("{STUDIO_FILE} {why}")).into());
         if meta.is_symlink() {
             return refuse("is a link. Make it a real file.");
         }
         if !meta.is_file() {
             return refuse("is not a file.");
         }
-        if meta.len() > MAX_AGENT_FILE_BYTES {
-            return refuse("is larger than 64 KB.");
+        if meta.len() > MAX_STUDIO_FILE_BYTES {
+            return refuse(TOO_LARGE);
         }
         let text = std::fs::read_to_string(&path)?;
         toml::from_str(&text).map_err(|e| StoreError::Toml(format!("{STUDIO_FILE}: {e}")))
@@ -82,6 +89,9 @@ impl StudioConfig {
             };
         }
         let text = toml::to_string(self).map_err(|e| StoreError::Toml(format!("{STUDIO_FILE}: {e}")))?;
+        if text.len() as u64 > MAX_STUDIO_FILE_BYTES {
+            return refuse(TOO_LARGE);
+        }
         write_atomic(&path, text.as_bytes())?;
         Ok(())
     }
@@ -281,14 +291,29 @@ model = "balanced"
     }
 
     #[test]
-    fn a_file_over_64_kb_is_refused() {
+    fn a_file_over_1_mb_is_refused() {
         let d = tempfile::tempdir().unwrap();
-        let limit = usize::try_from(MAX_AGENT_FILE_BYTES).unwrap();
-        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(limit)).unwrap();
+        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(1_048_576)).unwrap();
         assert_eq!(StudioConfig::load(d.path()).unwrap(), StudioConfig::default());
-        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(limit + 1)).unwrap();
+        std::fs::write(d.path().join(STUDIO_FILE), "#".repeat(1_048_577)).unwrap();
         let err = StudioConfig::load(d.path()).unwrap_err().to_string();
-        assert_eq!(err, "studio.toml is larger than 64 KB.");
+        assert_eq!(err, "studio.toml is larger than 1 MB.");
+    }
+
+    #[test]
+    fn many_tunings_save_and_a_text_over_1_mb_keeps_the_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = StudioConfig::default();
+        for i in 0..20 {
+            let tuning = Tuning { instructions: Some("y".repeat(4000)), ..Default::default() };
+            c.agents.tuning.insert(format!("agent-{i}"), tuning);
+        }
+        c.save(d.path()).unwrap();
+        assert_eq!(StudioConfig::load(d.path()).unwrap(), c);
+        let old = std::fs::read(d.path().join(STUDIO_FILE)).unwrap();
+        c.agents.off.insert("y".repeat(1_048_576));
+        assert_eq!(c.save(d.path()).unwrap_err().to_string(), "studio.toml is larger than 1 MB.");
+        assert_eq!(std::fs::read(d.path().join(STUDIO_FILE)).unwrap(), old);
     }
 
     #[test]

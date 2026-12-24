@@ -44,8 +44,8 @@ pub enum PushProblem {
 }
 
 /// Accepts only `https://[user@]host[:port]/…`, `ssh://[user@]host[:port]/…`, `user@host:path` and an absolute
-/// folder path. The user and the host are plain names, so a URL with a password is refused. Spaces at the ends
-/// do not count.
+/// folder path. The user and the host are plain names, so a URL with a password is refused. A token as the user
+/// name passes. Spaces at the ends do not count.
 pub fn check_remote_url(url: &str) -> Result<(), RemoteUrlError> {
     let url = url.trim();
     if url.is_empty() {
@@ -68,8 +68,9 @@ pub fn remote_host(url: &str) -> Option<String> {
 }
 
 /// The host of `https://[user@]host[:port]/…`, `ssh://[user@]host[:port]/…` or `user@host:path`. None for all else.
-/// The user and the host are plain names and the port is a number. So git, ssh and curl all read the same host,
-/// and the URL holds no password.
+/// The user and the host are plain names and the port is a number. So git, ssh and curl all read the same host.
+/// There is no password in such a URL, but the user name can be a token (`https://<token>@host/x`): never show
+/// the raw URL.
 fn host_of(url: &str) -> Option<&str> {
     let (user, host, port) = match url.strip_prefix("https://").or_else(|| url.strip_prefix("ssh://")) {
         Some(rest) => {
@@ -110,13 +111,22 @@ pub fn remote_url(root: &Path) -> Result<Option<String>, GitError> {
     }
 }
 
-/// Checks the URL, then adds `origin` or changes its URL. A refused URL gives `Other` with the text of the rule.
+/// Checks the URL, then adds `origin`, or makes it again when its URL or `pushurl` differs: a change in place keeps
+/// the tracking refs and `pushurl` of the old remote. A refused URL gives `Other` with the text of the rule.
 pub fn set_remote(root: &Path, url: &str) -> Result<(), PushProblem> {
     let url = url.trim();
     check_remote_url(url).map_err(|e| PushProblem::Other(e.to_string()))?;
-    let verb = if remote_url(root).map_err(problem)?.is_some() { "set-url" } else { "add" };
+    if remote_url(root).map_err(problem)?.is_some() {
+        // The raw values: `get-url` rewrites them with the `insteadOf` settings of the person.
+        let values = |key: &str| stdout(root, &["config", "--get-all", key]).unwrap_or_default();
+        let push = values("remote.origin.pushurl");
+        if values("remote.origin.url") == url && (push.is_empty() || push == url) {
+            return Ok(());
+        }
+        stdout(root, &["remote", "remove", "origin"]).map_err(problem)?;
+    }
     // The URL is 1 argument of its own after the name. No shell reads it.
-    stdout(root, &["remote", verb, "origin", url]).map_err(problem)?;
+    stdout(root, &["remote", "add", "origin", url]).map_err(problem)?;
     Ok(())
 }
 
@@ -146,16 +156,17 @@ pub fn unpushed_count(root: &Path) -> usize {
 
 /// `git push -u origin HEAD` when the branch has no upstream, else `git push`.
 pub fn push_checked(root: &Path, timeout: Duration) -> Result<(), PushProblem> {
-    if stdout(root, &["remote"]).map_err(problem)?.is_empty() {
+    let has_upstream = stdout(root, &["rev-parse", "--abbrev-ref", "@{u}"]).is_ok();
+    if !has_upstream && remote_url(root).map_err(problem)?.is_none() {
         return Err(PushProblem::NoRemote);
     }
-    let has_upstream = stdout(root, &["rev-parse", "--abbrev-ref", "@{u}"]).is_ok();
     run_until(root, if has_upstream { &["push"] } else { &["push", "-u", "origin", "HEAD"] }, timeout)
 }
 
 /// Names the problem in the error text of a git call that talks to the remote.
 pub fn classify_push_error(stderr: &str) -> PushProblem {
-    const SIGN_IN: [&str; 5] = [
+    const SIGN_IN: [&str; 6] = [
+        "The requested URL returned error: 403",
         "Authentication failed",
         "Permission denied",
         "could not read Username",
@@ -172,9 +183,15 @@ pub fn classify_push_error(stderr: &str) -> PushProblem {
     PushProblem::Other(first_line(stderr))
 }
 
-/// The first line that is not empty, without a leading "fatal: " or "error: ".
+/// The first line that says something, without a leading "fatal: " or "error: ".
 fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let says_nothing = |line: &str| {
+        line.is_empty()
+            || line == "remote:"
+            || line.starts_with("To ")
+            || line.starts_with("Warning: Permanently added")
+    };
+    let line = text.lines().map(str::trim).find(|line| !says_nothing(line)).unwrap_or_default();
     line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")).unwrap_or(line).to_string()
 }
 
@@ -483,5 +500,53 @@ mod tests {
             PushProblem::Other("unable to access 'https://x/': Could not resolve host: x".into())
         );
         assert_eq!(PushProblem::Behind.to_string(), "The remote has changes that you do not have.");
+    }
+
+    #[test]
+    fn a_new_url_has_everything_to_push_and_an_old_pushurl_goes_away() {
+        let (d, r1, r2) = (studio(), bare(), bare());
+        let (url1, url2) = (r1.path().to_string_lossy().to_string(), r2.path().to_string_lossy().to_string());
+        set_remote(d.path(), &url1).unwrap();
+        push_checked(d.path(), T).unwrap();
+        set_remote(d.path(), &url1).unwrap(); // the same URL: the upstream stays
+        assert_eq!(unpushed_count(d.path()), 0);
+        git(d.path(), &["config", "remote.origin.pushurl", &url1]);
+        set_remote(d.path(), &url2).unwrap();
+        assert_eq!(git(d.path(), &["remote", "get-url", "--push", "origin"]), url2);
+        assert_eq!(unpushed_count(d.path()), 1);
+        push_checked(d.path(), T).unwrap();
+        assert_eq!(git(r2.path(), &["log", "-1", "--format=%s", "--all"]), "one");
+        // The same URL with another pushurl: the remote is made again.
+        git(d.path(), &["config", "remote.origin.pushurl", &url1]);
+        set_remote(d.path(), &url2).unwrap();
+        assert_eq!(git(d.path(), &["remote", "get-url", "--push", "origin"]), url2);
+    }
+
+    #[test]
+    fn a_remote_with_another_name_and_no_upstream_is_no_remote() {
+        let (d, r) = (studio(), bare());
+        git(d.path(), &["remote", "add", "team", &r.path().to_string_lossy()]);
+        assert_eq!(push_checked(d.path(), T), Err(PushProblem::NoRemote));
+    }
+
+    #[test]
+    fn the_first_line_skips_lines_that_say_nothing() {
+        let text = "Warning: Permanently added 'x' to the list of known hosts.\nremote: \nTo https://x/y.git\n\
+                    ! [remote rejected] main -> main (pre-receive hook declined)";
+        assert_eq!(
+            classify_push_error(text),
+            PushProblem::Other("! [remote rejected] main -> main (pre-receive hook declined)".into())
+        );
+    }
+
+    #[test]
+    fn an_https_403_is_a_sign_in_problem_and_shows_no_login_or_url() {
+        let problem = classify_push_error(
+            "remote: Permission to acme/studio.git denied to someone.\n\
+             fatal: unable to access 'https://github.com/acme/studio.git/': The requested URL returned error: 403",
+        );
+        assert_eq!(problem, PushProblem::SignIn);
+        let shown = problem.to_string();
+        assert!(!shown.contains("someone") && !shown.contains("https"), "{shown}");
     }
 }

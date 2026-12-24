@@ -105,7 +105,10 @@ plutil -lint -s "$plist" || fail "check failed: $plist is not a valid property l
   fail "check failed: Contents/MacOS/sdp-app is missing or is not executable"
 [ -f "$app/Contents/Resources/AppIcon.icns" ] || fail "check failed: Contents/Resources/AppIcon.icns is missing"
 
-codesign --force --sign "${SDP_SIGN_ID:--}" --identifier "$bundle_id" "$app"
+sign=(--force --sign "${SDP_SIGN_ID:--}" --identifier "$bundle_id")
+# Notarization needs the hardened runtime and a secure timestamp. An ad hoc signature cannot have a timestamp.
+[ -z "${SDP_SIGN_ID:-}" ] || sign+=(--options runtime --timestamp)
+codesign "${sign[@]}" "$app"
 
 # Self-check, after the signature.
 codesign --verify --strict "$app" || fail "check failed: the signature of $app is not valid"
