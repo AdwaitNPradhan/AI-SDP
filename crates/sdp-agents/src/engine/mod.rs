@@ -280,6 +280,8 @@ impl RunInfo {
 
 #[derive(Default)]
 struct Inner {
+    /// Event files that cannot be read. The person hears of each one 1 time.
+    closed_files: HashSet<PathBuf>,
     live: HashMap<String, LiveRun>,
     queues: HashMap<SessionKey, VecDeque<Queued>>,
     /// The latest word of the CLI on the usage limit.
@@ -840,7 +842,13 @@ impl Engine {
     pub fn progress(&self) -> Result<sdp_core::game::Progress, EngineError> {
         let mut projects = vec![];
         for config in self.studio.list_projects()? {
-            let events = sdp_core::read_events(&self.studio.project_dir(&config.slug))?;
+            let (events, closed) = sdp_core::read_events(&self.studio.project_dir(&config.slug));
+            for file in closed {
+                if lock(&self.inner).closed_files.insert(file.clone()) {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.notice(format!("Could not read {name} of {}. Its events do not count.", config.name));
+                }
+            }
             projects.push((config.slug, events));
         }
         Ok(sdp_core::game::progress(projects, chrono::Local::now().fixed_offset()))
@@ -1360,7 +1368,10 @@ impl Engine {
         };
         // First the event: who hears the news below may read the events.
         let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
-        let data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
+        let mut data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
+        if info.retry {
+            data["retry"] = json!(true);
+        }
         self.event(&info.project, info.stage, Some(&info.run_id), kind, data);
         self.append(&info.project, info.stage, info.chat.as_deref(), ended)?;
 

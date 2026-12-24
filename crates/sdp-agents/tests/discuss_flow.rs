@@ -811,6 +811,9 @@ async fn bad_question_research_retries_once_then_reports() {
     assert!(calls[2].contains(&format!("--resume={session}")));
     assert!(cwds[1].contains("/runs/"), "{cwds:?}");
     assert_eq!(cwds[1], cwds[2], "the retry must run in the folder of the first run");
+    let xp = h.engine.progress().unwrap().projects[0].1;
+    let score = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().score().unwrap();
+    assert_eq!(xp, u32::from(score) + 25, "2 tries are 1 research");
 }
 
 /// The data of every event of one kind, from all event files.
@@ -1039,6 +1042,29 @@ async fn events_hold_what_the_game_layer_needs() {
     let xp = u32::from(review.total()) + 2 * 25 + 50 + 100;
     assert_eq!((progress.projects, progress.streak), (vec![(SLUG.to_string(), xp)], 1));
     assert!(progress.badges.iter().any(|b| b.id == "first-lock" && b.earned.is_some()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_file_that_cannot_be_read_is_told_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut h = Harness::new(&["low.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    let closed = h.root().join("projects").join(SLUG).join("events/old.jsonl");
+    std::fs::write(&closed, "").unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    while h.rx.try_recv().is_ok() {}
+    for _ in 0..2 {
+        assert_eq!(h.engine.progress().unwrap().projects.len(), 1);
+    }
+    let told: Vec<String> = std::iter::from_fn(|| h.rx.try_recv().ok())
+        .filter_map(|u| match u {
+            EngineUpdate::Notice(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("old.jsonl"), "{told:?}");
 }
 
 /// The person can also write another answer on a web card: that is a check too.

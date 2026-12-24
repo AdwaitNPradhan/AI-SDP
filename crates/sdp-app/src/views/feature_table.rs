@@ -189,14 +189,11 @@ pub fn cell_colors(f: &FeatureEstimate, col: Column, t: Tokens) -> (Hsla, Option
 /// Adds an empty feature at the end, with the next free id and the next order.
 pub fn add_feature(e: &mut Estimate) {
     let number = |f: &FeatureEstimate| f.id.strip_prefix('f').and_then(|n| n.parse::<u32>().ok());
-    let id = e.features.iter().filter_map(number).max().unwrap_or(0) + 1;
-    let order = e.features.iter().filter_map(|f| f.order).max().unwrap_or(0) + 1;
-    let new = FeatureEstimate {
-        id: format!("f{id}"),
-        name: "New feature".to_string(),
-        order: Some(order),
-        ..Default::default()
-    };
+    let last = u64::from(e.features.iter().filter_map(number).max().unwrap_or(0));
+    let taken = |id: &String| e.features.iter().any(|f| f.id == *id);
+    let id = (last + 1..).map(|n| format!("f{n}")).find(|id| !taken(id)).expect("unbounded range");
+    let order = e.features.iter().filter_map(|f| f.order).max().unwrap_or(0).saturating_add(1);
+    let new = FeatureEstimate { id, name: "New feature".to_string(), order: Some(order), ..Default::default() };
     e.features.push(new);
 }
 
@@ -259,15 +256,21 @@ impl FeatureTable {
 
     /// The saved list of the shown project. Changes that the person did not save stay.
     pub fn set_data(&mut self, project: &str, saved: Estimate, enabled: bool, cx: &mut Context<Self>) {
-        if self.project.as_deref() != Some(project) {
+        let leaves = self.project.as_deref() != Some(project);
+        // The cell closes below, so its text goes into the list first.
+        if (leaves || !enabled) && !self.commit(cx) {
+            let why = self.error.take().unwrap_or_default();
+            cx.emit(FeatureTableEvent::Notice(format!("The open cell was not kept. {why}")));
+        }
+        if leaves {
             if let Some(left) = self.project.replace(project.to_string())
-                && self.is_dirty()
+                && self.is_dirty(cx)
             {
                 self.drafts.insert(left, self.draft.clone());
             }
             (self.editing, self.open, self.error) = (None, None, None);
             self.draft = self.drafts.remove(project).unwrap_or_else(|| saved.clone());
-        } else if !self.is_dirty() {
+        } else if !self.is_dirty(cx) {
             if self.draft != saved {
                 self.editing = None;
             }
@@ -285,13 +288,23 @@ impl FeatureTable {
         self.project.is_none() || (self.saved.version == 0 && self.draft.version == 0)
     }
 
-    pub fn is_dirty(&self) -> bool {
-        self.draft.features != self.saved.features
+    /// There are changes that are not saved. The text of an open cell counts too.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        let typed = |e: &Editing| {
+            let f = self.draft.features.get(e.row);
+            f.is_some_and(|f| e.input.read(cx).value().as_ref() != cell_value(f, e.col).as_str())
+        };
+        self.draft.features != self.saved.features || self.editing.as_ref().is_some_and(typed)
     }
 
     /// A newer list came in while the person had changes.
-    pub fn is_behind(&self) -> bool {
-        self.is_dirty() && self.draft.version != self.saved.version
+    pub fn is_behind(&self, cx: &App) -> bool {
+        self.is_dirty(cx) && self.draft.version != self.saved.version
+    }
+
+    #[cfg(test)]
+    pub fn saved_for_test(&self) -> &Estimate {
+        &self.saved
     }
 
     #[cfg(test)]
@@ -358,7 +371,7 @@ impl FeatureTable {
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone().filter(|_| self.enabled) else { return };
-        if !self.commit(cx) || !self.is_dirty() {
+        if !self.commit(cx) || !self.is_dirty(cx) {
             return;
         }
         match self.engine.save_estimate(&project, self.draft.clone()) {
@@ -374,7 +387,7 @@ impl FeatureTable {
         if !self.commit(cx) {
             return;
         }
-        if self.is_dirty() {
+        if self.is_dirty(cx) {
             cx.emit(FeatureTableEvent::Notice("Save or discard your changes first.".to_string()));
             return;
         }
@@ -558,7 +571,7 @@ impl Render for FeatureTable {
         let mut checks = feature_lock_checks(Some(&self.draft));
         checks.sort_by_key(|c| c.ok);
         let report = GateReport { passed: checks.iter().all(|c| c.ok), checks };
-        let dirty = self.is_dirty();
+        let dirty = self.is_dirty(cx);
 
         let title = h_flex()
             .py_2()
@@ -575,7 +588,7 @@ impl Render for FeatureTable {
         }
         let rows: Vec<Div> =
             self.draft.features.iter().enumerate().map(|(i, f)| self.render_feature(i, f, t, cx)).collect();
-        let behind = self.is_behind().then(|| {
+        let behind = self.is_behind(cx).then(|| {
             let text = format!(
                 "Version {} came in while you changed version {}. Save keeps your list as the next version.",
                 self.saved.version, self.draft.version
@@ -729,5 +742,12 @@ mod tests {
         assert_eq!(e.features[2].id, "f4", "an id does not come back in the same list");
         remove_feature(&mut e, 9);
         assert_eq!(e.features.len(), 3);
+        // The file comes from a shared repo: a very large number must not stop the app.
+        e.features[2].id = format!("f{}", u32::MAX);
+        e.features[2].order = Some(u32::MAX);
+        add_feature(&mut e);
+        add_feature(&mut e);
+        assert_ne!(e.features[3].id, e.features[4].id);
+        assert!(e.features[..3].iter().all(|f| f.id != e.features[3].id));
     }
 }

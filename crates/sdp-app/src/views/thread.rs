@@ -12,10 +12,10 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine};
-use sdp_core::WebAnswer;
 use sdp_core::{
     Chapter, PlanReview, Question, RowKey, RunPurpose, RunState, RunStatus, RunView, ThreadEntry, ThreadItem,
 };
+use sdp_core::{StageKind, WebAnswer};
 
 use super::feature_table::{FeatureTable, FeatureTableEvent};
 use super::question_cards::{QuestionCards, QuestionCardsEvent};
@@ -756,14 +756,24 @@ impl Render for ThreadView {
             now: self.chapter_now(cx),
             open: self.chapters_open || seen,
         });
-        div()
-            .size_full()
+        // The table is in the row of the run that wrote the list. A list that came with a sync has none.
+        let main = self.place.as_ref().is_some_and(|p| p.stage == StageKind::FeatureLock && p.chat.is_none());
+        let table = (main && self.latest_list.is_none() && !self.table.read(cx).is_empty()).then(|| {
+            let table = div().w_full().max_w(px(760.)).child(self.table.clone());
+            let row = h_flex().justify_center().px_6().py_1().child(table);
+            div().id("lone-table").flex_none().max_h(relative(0.7)).overflow_y_scroll().child(row)
+        });
+        let hint = hint.filter(|_| table.is_none());
+        let chat = div()
+            .flex_1()
+            .min_h_0()
             .relative()
             .when_some(hint, |d, hint| {
                 d.flex().items_center().justify_center().text_sm().text_color(t.mute).child(hint)
             })
             .when(hint.is_none(), |d| d.child(rows))
-            .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)))
+            .children(rail.map(|r| render_rail(r, cx.weak_entity(), t)));
+        v_flex().size_full().child(chat).children(table)
     }
 }
 
@@ -777,11 +787,16 @@ fn real_link(url: &str) -> Option<String> {
 }
 
 /// Text of an agent as Markdown. The label of a link is free text, so the tooltip names the host.
+/// A picture shows its text only: its address could carry text of the project to another computer.
 pub fn markdown(id: SharedString, text: String) -> TextView {
-    TextView::markdown(id, text).link(|l, _| Some(l.clone().url(real_link(&l.url)?))).link_tooltip(|url, window, cx| {
-        let host = sdp_core::safe_link(url).map_or_else(|| url.to_string(), |l| l.host);
-        Tooltip::new(format!("Opens {host}")).build(window, cx)
-    })
+    let blocked = |_: &mut Window, _: &mut App| Some(Err(ImageCacheError::Asset("Pictures are not loaded.".into())));
+    TextView::markdown(id, text)
+        .image_source(move |_| ImageSource::from(blocked))
+        .link(|l, _| Some(l.clone().url(real_link(&l.url)?)))
+        .link_tooltip(|url, window, cx| {
+            let host = sdp_core::safe_link(url).map_or_else(|| url.to_string(), |l| l.host);
+            Tooltip::new(format!("Opens {host}")).build(window, cx)
+        })
 }
 
 #[cfg(test)]

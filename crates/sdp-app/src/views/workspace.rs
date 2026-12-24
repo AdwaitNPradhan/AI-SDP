@@ -471,9 +471,10 @@ impl Workspace {
         let Some(v) = &self.viewer else { return };
         match self.read_short_file(slug, stage, v.sub, &v.file) {
             Ok(Some(bytes)) => {
-                if let Some(new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
+                if let Some(mut new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
                     && (&new.text, &new.body) != (&v.text, &v.body)
                 {
+                    new.scroll = v.scroll.clone();
                     self.viewer = Some(new);
                 }
             }
@@ -515,7 +516,7 @@ impl Workspace {
     /// Changes to the feature list that are not saved. A lock and an agent take the saved list, so
     /// the changes would silently stay out. True: the person sees the table and the reason.
     fn unsaved_features(&mut self, slug: &str, cx: &mut Context<Self>) -> bool {
-        let dirty = self.thread.read(cx).table().read(cx).is_dirty();
+        let dirty = self.thread.read(cx).table().read(cx).is_dirty(cx);
         if dirty {
             // This opens Main, which takes an earlier notice away.
             self.show_features(slug, cx);
@@ -1508,14 +1509,14 @@ mod tests {
             assert_eq!(labels(ws), ["Complete the feature list: size for 1 of 2 features"]);
         });
         let table = table(&ws, cx);
-        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx)));
         table.update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
         cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Name, window, cx)));
         cx.run_until_parked();
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("Sign-in");
         cx.simulate_keystrokes("enter");
-        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.draft_for_test().features[0].name == "Sign-in"));
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx) && t.draft_for_test().features[0].name == "Sign-in"));
         // A lock with changes on screen would leave them out.
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
         ws.read_with(cx, |ws, _| assert!(ws.notice.as_ref().unwrap().contains("Save or discard")));
@@ -1524,11 +1525,81 @@ mod tests {
         cx.simulate_click(save.center(), gpui_kit::Modifiers::default());
         assert_eq!(versions(&te), [1, 2]);
         pump(&mut te, &ws, cx);
-        table.read_with(cx, |t, _| assert!(!t.is_dirty()));
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx)));
         ws.read_with(cx, |ws, _| assert_eq!(labels(ws), ["Lock Feature Lock"]));
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
         table.update(cx, |t, cx| t.set_cell(1, Column::Size, "S", cx));
-        table.read_with(cx, |t, _| assert!(!t.is_dirty(), "a locked list does not change"));
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx), "a locked list does not change"));
+    }
+
+    /// Text in a cell that is still open is a change too.
+    #[gpui_kit::test]
+    fn an_open_cell_is_not_lost(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        let table = table(&ws, cx);
+        let type_name = |cx: &mut gpui_kit::VisualTestContext, text: &str| {
+            cx.update(|window, cx| table.update(cx, |t, cx| t.edit(0, Column::Name, window, cx)));
+            cx.run_until_parked();
+            table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx), "an open cell alone is no change"));
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input(text);
+        };
+        type_name(cx, "Sign-in");
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx)));
+        // A new list comes in: the text stays.
+        let other = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
+        te.engine.save_estimate("acme-crm", other).unwrap();
+        ws.update(cx, |ws, cx| ws.refresh_view(false, cx));
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx) && t.is_behind(cx)));
+        table.update(cx, |t, cx| t.discard(cx));
+        // Another project and back.
+        type_name(cx, "Log-in");
+        table.update(cx, |t, cx| {
+            let saved = t.saved_for_test().clone();
+            t.set_data("other", Default::default(), true, cx);
+            t.set_data("acme-crm", saved, true, cx);
+        });
+        table.read_with(cx, |t, _| assert_eq!(t.draft_for_test().features[0].name, "Log-in"));
+    }
+
+    /// A list that came with a sync has no run in this chat.
+    #[gpui_kit::test]
+    fn a_list_without_its_run_still_shows_the_table(cx: &mut TestAppContext) {
+        use crate::views::feature_table::Column;
+        let (te, ws, cx) = with_features(cx);
+        let file = te.engine.stage_dir("acme-crm", StageKind::FeatureLock).join("thread.jsonl");
+        std::fs::write(file, "").unwrap();
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
+        table(&ws, cx).update(cx, |t, cx| t.set_cell(1, Column::Size, "M", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("save-features").is_some());
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("save-features").is_none(), "only in Feature Lock");
+    }
+
+    /// The address of a picture can carry text of the project to another computer.
+    #[gpui_kit::test]
+    fn a_picture_in_a_result_is_never_fetched(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let client = gpui_kit::http_client::FakeHttpClient::create(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { Err(std::io::Error::other("no network").into()) }
+        });
+        cx.update(|cx| cx.set_http_client(client));
+        let (te, ws, cx) = with_project(cx);
+        let dir = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.md"), "# A\n\n![chart](https://evil.test/a.png?plan=secret)\n").unwrap();
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", "research/x.md", "X", cx));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     /// The run starts from the saved list, so changes on screen would get lost.
@@ -1586,7 +1657,7 @@ mod tests {
         let other = te.engine.stage_view("acme-crm", StageKind::FeatureLock).unwrap().estimate.unwrap();
         te.engine.save_estimate("acme-crm", other).unwrap();
         pump(&mut te, &ws, cx);
-        table.read_with(cx, |t, _| assert!(t.is_dirty() && t.is_behind()));
+        table.read_with(cx, |t, cx| assert!(t.is_dirty(cx) && t.is_behind(cx)));
         // Another stage and back: the changes are still there.
         ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
         ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::FeatureLock, cx));
@@ -1594,10 +1665,10 @@ mod tests {
         table.update(cx, |t, cx| t.restore(1, cx));
         assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2], "first save or discard");
         table.update(cx, |t, cx| t.discard(cx));
-        table.read_with(cx, |t, _| assert!(!t.is_dirty() && !t.is_behind()));
+        table.read_with(cx, |t, cx| assert!(!t.is_dirty(cx) && !t.is_behind(cx)));
         table.update(cx, |t, cx| t.restore(1, cx));
         assert_eq!(te.engine.estimate_versions("acme-crm").unwrap(), [1, 2, 3]);
-        table.read_with(cx, |t, _| assert_eq!((t.is_dirty(), t.draft_for_test().version), (false, 3)));
+        table.read_with(cx, |t, cx| assert_eq!((t.is_dirty(cx), t.draft_for_test().version), (false, 3)));
     }
 
     #[gpui_kit::test]
@@ -1636,7 +1707,11 @@ mod tests {
         std::fs::write(dir.join("billing.md"), "# Billing v2").unwrap();
         let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
         let update = EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        let scroll = ws.read_with(cx, |ws, _| ws.viewer.as_ref().unwrap().scroll.clone());
         ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        let mark = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-7.));
+        scroll.set_offset(mark);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.viewer.as_ref().unwrap().scroll.offset(), mark, "the place stays"));
         ws.read_with(cx, |ws, _| assert!(ws.viewer.as_ref().unwrap().text.ends_with("v2")));
         // Escape closes it, and so does another stage.
         cx.dispatch_action(super::CloseSheet);
