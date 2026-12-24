@@ -1,10 +1,10 @@
 # AI-SDP: Status
 
-Last update: 2026-12-25 01:44
+Last update: 2026-12-25 01:57
 
 **The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page, the office view with real data, "You" in the office, and the notifications followed on 25 December. Not on `main`: Agents page, command palette, and the stages from Prototype on.
 
-| Part | State at 01:44 |
+| Part | State at 01:57 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
 | App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 823 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Notifications are on `main` since 01:44:** toasts, macOS notes, mute, the Dock number, a daily cost warning. The real macOS question and the notes were never seen on a screen. **Not built:** agent tuning, Agents page, command palette. Until then, Agents says in plain words that it is not in this build, and what works today. The empty stages from Prototype on say it too. |
@@ -17,10 +17,10 @@ Last update: 2026-12-25 01:44
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `build-a7` and `build-b4` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | A7 is built and reviewed; its 9 points and the 17 points of A1 to A6 get fixed. B4 (safe git layer) is in work. Then the sandbox exits test (needs an open screen), B2, B3 |
+| Build stages | `build-a7` (`8a64dfc`), `build-a7fix`, `build-b4` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | Phase A (records, gates, checks) is built, and its corrections are done; 5 last points are in work on `build-a7fix`. B2 (safety rules of the agent runs) is in work on `build-a7`, B4 (safe git layer) on `build-b4`. Then the sandbox exits test (needs an open screen), B3, B5 to B9 |
 | Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design is written, checked by a second reader (14 points) and corrected. 4 questions for the owner are in its section 14. Next: the plan, when phase B of the build stages shows the real engine code |
 | App shell | `claude/app-shell-design-8caf6c`, `db8c62c` | The agent catalog in the engine, then the Agents page, agent tuning, command palette |
-| Release safety | `build-ui`, `148f070` | A clear text when macOS refuses the studio folder, and the view of code changes with notes (task C5): built, in review |
+| Release safety | `build-ui`, `148f070` | A clear text when macOS refuses the studio folder, and the view of code changes with notes (task C5): built; the review found 4 important and 9 small points, in work |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
 ## 1. Where the product stands
@@ -93,6 +93,8 @@ Last update: 2026-12-25 01:44
 | 16:05 | The owner asked for all stages from Prototype to the end, in a new session. It started. |
 | 16:11 | Part 1 of the app shell is on `main`, before the Settings page, because the owner waits for the Back button. |
 | 25 Dec, 01:15 | The session of the build stages hangs since 00:23: its file calls do not return. A macOS permission window for the Desktop folder (opened by a test copy of the app at 00:20) is the likely cause; not proven. The app refused to stop that session, because a message of the owner waits there. Task A7 moved to the branch `build-a7` with all unsaved work. Rule: no app start while the screen is locked, and no test home below the Desktop. |
+| 25 Dec, 01:45 | Notifications and "You" landed on `main` (`7022609`), 823 tests. |
+| 25 Dec, 01:55 | Phase A of the build stages: all points of 2 reviews corrected (796 tests on its branch, run by the helper). A security check and the last review found 3 more gaps in the rule for test commands; the fixes are in work. |
 
 Sessions that work now:
 
@@ -189,27 +191,27 @@ The full note has 522 lines and 80 sources: [docs/research/2026-12-24-autonomous
 |---|---|---|
 | B1 | Stage gates in code; unlock with a reason and a record | Done (milestone 1) |
 | B2 | A rubric score for the pasted plan, for each criterion | Done (milestone 1) |
-| B3 | A question card for each gap; answers go back into the score | Milestone 2 (built on its branch tonight) |
-| B4 | Web research for each feature with sources, into an editable estimate table | Research: done. Estimate table: milestone 2 (in work) |
-| B5 | Automatic model choice for each run, with an override | Milestone 2 (in work); levels for build runs in milestone 3 (spec) |
+| B3 | A question card for each gap; answers go back into the score | Done (milestone 2) |
+| B4 | Web research for each feature with sources, into an editable estimate table | Done (milestones 1 and 2) |
+| B5 | Automatic model choice for each run, with an override | Done for the first 2 stages (milestone 2); levels for build runs: milestone 3, on its branch |
 | B6, B7 | No fixed model list; only the official CLI; the login token is never read | Done by design: the app passes only the CLI's own model names and starts the CLI as it is |
 | B8 | Unknown lines of the CLI do not break a run; each new CLI version is tested | Done for unknown lines (milestone 1). Milestone 3 (spec) proves the sandbox again for each new CLI version |
-| B9 | Work continues at the limit reset | Milestone 2 (in work), milestone 3 (spec), notification in the app shell (in work) |
+| B9 | Work continues at the limit reset | Done for the first 2 stages (milestone 2) and the notification; build runs: milestone 3 |
 | B10 | Restart from any stage with earlier results kept | Unlock: done. Stale stages and the second pass: milestone 3 (spec) |
 | B11 | Safe merge: fast-forward only, nothing cleaned, an undo point | Milestone 3 (spec, added tonight) |
 | B12, B14 | Evidence at each gate; feature → task → check → result | Milestone 3 (spec): check results read by the app, and a trace table in the test report |
 | B13 | A prototype stage with a lock before the build | Milestone 3 (spec) |
 | B15 | Compare the code with the locked features and add tasks for gaps | Milestone 3 (spec, added tonight) |
 | B16 | Process depth from size and risk | Later. Today the level of each run follows size and risk; the 6 stages are fixed |
-| B17 | Show the parallel build | Milestone 3 board (spec) and the **office view** (spec, must-have) |
+| B17 | Show the parallel build | The office view is on `main`; the task board: milestone 3 |
 | B18 | Outputs for the client: locked features, estimate, test report, release notes | Milestones 2 and 3; release notes in milestone 4 |
 | B19 | Ship & Care in the same project record | Milestone 4 |
 | B20 | Several repositories in 1 project | Later |
 | B21, B22 | Sandbox on for every run, proven by a real test; denied actions shown | Milestone 3 (spec) |
-| B23 | Keyboard and screen reader | Shortcuts and roles: app shell (in work). List view of the office: spec |
-| B24 | One native app with no Python or Node runtime; clear repair steps | Done by design; first-run checks in the app shell (in work) |
-| B25 | Tokens, time and model for each run, task and stage | Milestone 2 (in work), milestone 3 (spec) |
-| B26 | A notification when something waits for the person | App shell (in work) |
+| B23 | Keyboard and screen reader | Shortcuts, roles and the list view of the office: on `main`. Never tried with a screen reader |
+| B24 | One native app with no Python or Node runtime; clear repair steps | Done by design; first-run checks: on `main` |
+| B25 | Tokens, time and model for each run, task and stage | Done for each run (milestone 2); for each task: milestone 3 |
+| B26 | A notification when something waits for the person | Done; never seen on a screen |
 
 Ideas taken from rivals tonight: notes on diff lines (Vibe Kanban, Conductor, Kiro), a check list before the merge (Conductor), the gap loop after the build (GitHub Spec Kit), and "built" and "done" as 2 states with a person between them (BMAD), which the lock already gives.
 
@@ -227,7 +229,6 @@ Known limits on `main`: a copied chat also remembers messages that came after th
 
 For the owner to decide later: events do not record who did an action, so after a sync the locks of a teammate also give you XP and badges.
 
-`main` is now at a later commit that adds only files under `docs/` (this page, the 2 new specs and the research notes). No code changed after `2ee4180`, so the checks above still hold.
 
 ## 7. What the owner must do
 
