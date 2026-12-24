@@ -3,6 +3,7 @@
 #   bundle-macos.sh [--debug] [--out <dir>] [--no-build]
 #   --debug      use the debug profile, not the release profile
 #   --out <dir>  make <dir>/AI-SDP.app. The default is target/release/bundle (target/debug/bundle with --debug).
+#                It replaces an app of the same name in <dir>.
 #   --no-build   do not run cargo build. Use the binary that is there.
 # SDP_SIGN_ID names the certificate for the signature. With no SDP_SIGN_ID the signature is ad hoc.
 # The script writes only inside the repo or inside <dir>. It installs nothing.

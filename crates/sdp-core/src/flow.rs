@@ -63,8 +63,10 @@ pub struct FlowInput<'a> {
     pub web_answers: &'a BTreeMap<String, WebAnswer>,
     pub runs: &'a [RunBrief],
     pub limit: Option<&'a LimitStatus>,
-    /// Research runs that wait for a click, because today's cost passed the budget.
+    /// Research runs that wait for a click: today's cost passed the budget, or the start failed.
     pub paused: usize,
+    /// Of these, the runs that could not start.
+    pub not_started: usize,
 }
 
 fn check(label: impl Into<String>, ok: bool, needs: impl Into<String>) -> GateCheck {
@@ -134,7 +136,7 @@ pub enum StepAction {
     CheckWebAnswers,
     Rescore,
     RetryRun(String),
-    /// Start the research that today's budget paused.
+    /// Start the research that waits for a click.
     StartHeld,
     MakeFeatureList,
     /// The list has holes that the person can fill in the table.
@@ -225,7 +227,11 @@ fn discuss_steps(input: &FlowInput) -> Vec<Step> {
 
     if input.paused > 0 {
         let runs = count(input.paused, "research run", "research runs");
-        steps.push(Step::new(format!("Start {runs} (paused by today's budget)"), StepAction::StartHeld));
+        let why = match input.not_started {
+            0 => "paused by today's budget".to_string(),
+            n => format!("{n} could not start"),
+        };
+        steps.push(Step::new(format!("Start {runs} ({why})"), StepAction::StartHeld));
     }
 
     let running = |f: fn(&RunPurpose) -> bool| jobs.iter().filter(|r| live(r) && f(&r.purpose)).count();
@@ -487,6 +493,7 @@ pub(crate) mod tests {
         pub runs: Vec<RunBrief>,
         pub limit: Option<LimitStatus>,
         pub paused: usize,
+        pub not_started: usize,
     }
 
     impl Fx {
@@ -504,6 +511,7 @@ pub(crate) mod tests {
                 runs: vec![],
                 limit: None,
                 paused: 0,
+                not_started: 0,
             }
         }
 
@@ -519,6 +527,7 @@ pub(crate) mod tests {
                 runs: &self.runs,
                 limit: self.limit.as_ref(),
                 paused: self.paused,
+                not_started: self.not_started,
             }
         }
     }
@@ -534,6 +543,9 @@ pub(crate) mod tests {
         fx.paused = 1;
         let steps = next_steps(StageKind::Discuss, &fx.input());
         assert_eq!(steps[0].label, "Start 1 research run (paused by today's budget)");
+        (fx.paused, fx.not_started) = (3, 2);
+        let steps = next_steps(StageKind::Discuss, &fx.input());
+        assert_eq!(steps[0].label, "Start 3 research runs (2 could not start)");
     }
 
     #[test]

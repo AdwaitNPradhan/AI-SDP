@@ -151,7 +151,7 @@ pub(crate) struct FlowData {
     pub web_answers: BTreeMap<String, sdp_core::WebAnswer>,
     pub runs: Vec<sdp_core::RunBrief>,
     pub limit: Option<sdp_core::LimitStatus>,
-    pub paused: usize,
+    pub paused: (usize, usize),
 }
 
 impl FlowData {
@@ -166,7 +166,8 @@ impl FlowData {
             web_answers: &self.web_answers,
             runs: &self.runs,
             limit: self.limit.as_ref(),
-            paused: self.paused,
+            paused: self.paused.0,
+            not_started: self.paused.1,
         }
     }
 }
@@ -255,6 +256,8 @@ struct RunFacts {
     model: Option<String>,
     session: Option<String>,
     usage: Option<RunUsage>,
+    /// For a score: the day budget is used up, with the cost of this run.
+    over_budget: bool,
 }
 
 /// Names the conversation of an agent: 1 run at a time. The session id is not in the key, because
@@ -297,7 +300,7 @@ struct Inner {
     limit: Option<LimitStatus>,
     /// Runs that wait for the limit to reset, in start order. They live in memory only.
     held: VecDeque<Held>,
-    /// Research that today's budget paused. In memory only, too.
+    /// Research that waits for a click. In memory only, too.
     paused: Vec<limits::Paused>,
     commit_problem: Option<EngineProblem>,
     /// When the held runs start.
@@ -663,6 +666,8 @@ impl Engine {
     /// Starts the held runs in order. A run that the limit refuses again sets the limit again.
     /// A stage that the person locked meanwhile takes no run: its files are fixed.
     fn release_held(self: &Arc<Self>, at: chrono::DateTime<Utc>) {
+        // The cost of today can be higher than when these runs began to wait.
+        let over_budget = self.over_day_budget(0.0);
         let _io = lock(&self.io);
         // 1 look at the limit: a live run can bring another one at any time.
         let (later, held): (_, Vec<Held>) = {
@@ -680,8 +685,6 @@ impl Engine {
         if let Some(later) = later {
             return self.set_timer(later);
         }
-        // The cost of today can be higher than when these runs began to wait.
-        let over_budget = held.iter().any(|h| h.info.by_app) && self.over_day_budget();
         let (mut failed, mut locked) = (vec![], vec![]);
         for h in held {
             let RunInfo { project, stage, chat, agent, .. } = h.info.clone();
@@ -695,12 +698,15 @@ impl Engine {
                     return self.note(&project, stage, chat.as_deref(), notes::plan_open(&agent));
                 }
                 if h.info.by_app && over_budget {
-                    self.pause_research(&project, stage, &h.info.purpose, true);
+                    self.pause_research(&project, stage, &h.info.purpose, Some(limits::Why::Budget));
                     return self.note(&project, stage, chat.as_deref(), notes::over_budget(&agent));
                 }
                 self.start_run(h.info.clone(), h.message, h.policy, h.cwd)
             });
             if let Err(e) = started {
+                if matches!(h.info.purpose, RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. }) {
+                    self.pause_research(&project, stage, &h.info.purpose, Some(limits::Why::NotStarted));
+                }
                 self.notice(format!("Could not start the waiting run of {agent}: {e}"));
                 if let Err(e) = self.second_try_lost(&h.info) {
                     self.notice(format!("Could not write that the score round failed: {e}"));
@@ -1304,7 +1310,8 @@ impl Engine {
             session: info.session.clone(),
             run_dir,
             effort: None,
-            max_usd: limits.run_usd,
+            // A gate run that stops in the middle fails the round, so it has a time limit only.
+            max_usd: limits.run_usd.filter(|_| !is_gate_run(&info.purpose)),
             fallback_model: info.fallback.clone(),
         };
         let started = ThreadEntry::RunStarted {
@@ -1384,7 +1391,11 @@ impl Engine {
         let _ = tokio::task::spawn_blocking(move || engine.finish_run(info, last, facts)).await;
     }
 
-    fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>, facts: RunFacts) {
+    fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>, mut facts: RunFacts) {
+        if info.purpose == RunPurpose::Score && matches!(last, Some(AgentEvent::Done { .. })) {
+            let cost = facts.usage.as_ref().and_then(|u| u.cost_usd).unwrap_or(0.0);
+            facts.over_budget = self.over_day_budget(cost);
+        }
         let _io = lock(&self.io);
         let closing = {
             let mut inner = lock(&self.inner);
@@ -1480,7 +1491,7 @@ impl Engine {
             self.note(&info.project, info.stage, info.chat.as_deref(), text)?;
         }
         match &info.purpose {
-            RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref()),
+            RunPurpose::Score => discuss::after_score(self, info, status, text, structured.as_ref(), facts.over_budget),
             RunPurpose::Research { feature } => discuss::after_research(self, info, feature, status, text),
             RunPurpose::QuestionResearch { question_id } => {
                 discuss::after_question_research(self, info, question_id, status, text, structured.as_ref())
