@@ -53,6 +53,12 @@ fn short(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// The text of the tag of a queue, or `None` when it does not show. `drawn` people stand in the queue and `more`
+/// runs have no place in it. At a small zoom only a count that the map does not draw stays.
+fn queue_text(drawn: u32, more: u32, zoom: f32) -> Option<String> {
+    (drawn > 0 && (more > 0 || zoom >= TEXT_ZOOM)).then(|| format!("{} in the queue", drawn + more))
+}
+
 struct Painter<'a> {
     frame: &'a Frame,
     bounds: Bounds<Pixels>,
@@ -221,12 +227,10 @@ impl Painter<'_> {
     fn queue_tag(&mut self, room: &RoomView, people: &[&Walker]) {
         let t = self.frame.tokens;
         let queue: Vec<_> = people.iter().filter(|w| w.person.state == PersonState::Queued).collect();
-        if queue.is_empty() || self.frame.camera.zoom < TEXT_ZOOM {
-            return;
-        }
+        let text = queue_text(queue.len() as u32, room.more_queued, self.frame.camera.zoom);
+        let Some(text) = text else { return };
         let middle = queue.iter().map(|w| w.spot.x).sum::<f32>() / queue.len() as f32;
-        let count = queue.len() as u32 + room.more_queued;
-        let text = self.line(format!("{count} in the queue"), t.ink, false);
+        let text = self.line(text, t.ink, false);
         let r = map::room(room.stage);
         let half = f32::from(text.width() / 2.0 + self.line_height()) / self.frame.camera.zoom;
         let x = middle.clamp(r.x + half, r.x + r.w - half);
@@ -301,7 +305,17 @@ impl Painter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{TEXT_ZOOM, queue_text, short};
+
+    #[test]
+    fn the_queue_tag_counts_each_run_and_stays_at_a_small_zoom_when_runs_are_not_drawn() {
+        let small = TEXT_ZOOM - 0.1;
+        assert_eq!(queue_text(4, 2, 1.0).as_deref(), Some("6 in the queue"));
+        assert_eq!(queue_text(4, 2, small).as_deref(), Some("6 in the queue"));
+        assert_eq!(queue_text(2, 0, 1.0).as_deref(), Some("2 in the queue"));
+        assert_eq!(queue_text(2, 0, small), None);
+        assert_eq!(queue_text(0, 0, 1.0), None);
+    }
 
     #[test]
     fn a_long_text_is_cut_with_an_ellipsis() {

@@ -28,7 +28,9 @@ pub fn card_text(p: &Person, clock: fn(i64) -> String) -> CardText {
         if !how.is_empty() {
             lines.push(how.join(" · "));
         }
-        lines.push(format!("started {}", clock(run.started_at)));
+        // The app stores the time when the run came into the queue. A run that waits has not started.
+        let since = if run.state == Dot::Running { "started" } else { "waits since" };
+        lines.push(format!("{since} {}", clock(run.started_at)));
     } else {
         match &p.wait_text {
             Some(step) => lines.extend(["Waits on you".to_string(), step.clone()]),
@@ -83,7 +85,7 @@ mod tests {
         assert_eq!(working.role, "Designs the screens.");
         assert_eq!(working.lines, ["Working", "Research: Billing", "balanced · sonnet", "started 10:43"]);
 
-        assert_eq!(card(&s, "03-prototype/frontend-developer").lines, ["In the queue", "Chat", "started 10:44"]);
+        assert_eq!(card(&s, "03-prototype/frontend-developer").lines, ["In the queue", "Chat", "waits since 10:44"]);
         assert_eq!(
             card(&s, "02-feature-lock/product-manager").lines,
             ["Waits on you", "Answer 3 questions", "Feature list · done at 10:40 · 1 min 5 s · $0.42"]
@@ -105,7 +107,8 @@ mod tests {
         assert_eq!(live.len(), 9);
         for p in live {
             let lines = card_text(p, utc_clock).lines;
-            assert!(lines[lines.len() - 1].starts_with("started "), "{lines:?}");
+            let last = &lines[lines.len() - 1];
+            assert!(last.starts_with("started ") || last.starts_with("waits since "), "{lines:?}");
             assert!(lines.iter().all(|l| !l.contains('$') && !l.contains("min") && !l.ends_with(" s")), "{lines:?}");
         }
     }

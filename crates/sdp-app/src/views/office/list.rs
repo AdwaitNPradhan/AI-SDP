@@ -70,5 +70,7 @@ mod tests {
             row.label(),
             "🎨 UI Designer, Prototype, Working · Research: Billing · balanced · sonnet · started 10:43"
         );
+        let row = rows.iter().find(|r| r.id == "03-prototype/run/r18").unwrap();
+        assert_eq!(row.label(), "💻 Frontend Developer, Prototype, In the queue · Chat · waits since 10:44");
     }
 }

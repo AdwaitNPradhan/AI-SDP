@@ -136,7 +136,7 @@ In this example the critic asked 3 questions. 3 research runs look for answers o
   | Last run failed | at its desk | red dot in its run dots (the only red on the map) |
 
 - **Hover card:** emoji and name; the role (first sentence of the agent's description); and 1 of these blocks:
-  - a live run: "Working" or "In the queue", the label of the run as on its run card ("Research: Billing"), the level and the model when they are known ("balanced · sonnet"), and "started 10:41";
+  - a live run: "Working" or "In the queue", the label of the run as on its run card ("Research: Billing"), the level and the model when they are known ("balanced · sonnet"), and "started 10:41", or "waits since 10:41" in the queue;
   - no live run: "Idle", and the last run with its result as on its run card ("Plan review · done at 10:42 · 41 s · $0.18", or "Research: Billing · failed at 10:44");
   - waits on you: the full text of the next step ("Answer 3 questions").
   The card ends with "Open".
