@@ -2,7 +2,7 @@
 
 use super::{
     AgentFace, Capacity, Counts, Dot, Hue, OfficeInput, OfficeRun, Open, Person, PersonState, Place, RoomInput,
-    RoomView, Scene, hue,
+    RoomView, RunInfo, Scene, hue,
 };
 use crate::{StageKind, StageStatus};
 
@@ -21,6 +21,7 @@ pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene {
         let view = room_scene(stage, room, &in_stage, input, cap, &mut out.people);
         out.rooms.push(view);
     }
+    out.people.sort_by_key(|p| (p.stage, p.place));
     out
 }
 
@@ -98,6 +99,12 @@ fn room_scene(
             None if last.is_some_and(|r| r.state == Dot::Failed) => (PersonState::Failed, Place::Desk(i)),
             None => (PersonState::Idle, Place::Desk(i)),
         };
+        // The ended runs of the agent and its own live run. A live run with a character of its own is not here.
+        let dots: Vec<Dot> = theirs
+            .iter()
+            .filter(|r| !is_live(r.state) || live.is_some_and(|l| l.id == r.id))
+            .map(|r| r.state)
+            .collect();
         people.push(Person {
             id: format!("{}/{}", stage.dir_name(), face.id),
             stage,
@@ -110,10 +117,10 @@ fn room_scene(
             state,
             note: None,
             wait_text: None,
-            dots: Vec::new(),
-            live: None,
-            last: None,
-            open: Open::Stage(stage),
+            dots: dots[dots.len().saturating_sub(5)..].to_vec(),
+            live: live.map(info),
+            last: last.filter(|_| live.is_none()).map(info),
+            open: live.map_or(Open::Stage(stage), open_run),
         });
     }
 
@@ -154,11 +161,25 @@ fn room_scene(
             state: if run.state == Dot::Running { PersonState::Working } else { PersonState::Queued },
             note: None,
             wait_text: None,
-            dots: Vec::new(),
-            live: None,
+            dots: vec![run.state],
+            live: Some(info(run)),
             last: None,
-            open: Open::Stage(stage),
+            open: open_run(run),
         });
+    }
+
+    // The lead with no live run waits at the front. If not, the label is on the name plate.
+    if let Some(wait) = room.and_then(|r| r.wait.as_ref()) {
+        let lead = agents.first().map(|a| format!("{}/{}", stage.dir_name(), a.id));
+        match people.iter_mut().find(|p| Some(&p.id) == lead.as_ref() && p.live.is_none()) {
+            Some(p) => {
+                p.place = Place::Front;
+                p.state = PersonState::WaitsOnYou;
+                p.note = Some(wait.kind.label());
+                p.wait_text = Some(wait.text.clone());
+            }
+            None => view.plate_note = Some(wait.kind.label()),
+        }
     }
     view
 }
@@ -170,6 +191,26 @@ fn is_live(state: Dot) -> bool {
 /// True when the run has not ended at the time `t`. A run with an end state and no end time counts as ended.
 fn live_at(run: &OfficeRun, t: i64) -> bool {
     run.ended_at.map_or(is_live(run.state), |end| end > t)
+}
+
+/// The facts of a run. A live run has no end, no duration and no cost: the scene has no clock.
+fn info(run: &OfficeRun) -> RunInfo {
+    let ended = !is_live(run.state);
+    RunInfo {
+        run_id: run.id.clone(),
+        label: run.label.clone(),
+        state: run.state,
+        level: run.level.clone(),
+        model: run.model.clone(),
+        started_at: run.started_at,
+        ended_at: run.ended_at.filter(|_| ended),
+        duration_ms: run.duration_ms.filter(|_| ended),
+        cost_usd: run.cost_usd.filter(|_| ended),
+    }
+}
+
+fn open_run(run: &OfficeRun) -> Open {
+    Open::Run { stage: run.stage, chat: run.chat.clone(), run_id: run.id.clone() }
 }
 
 #[cfg(test)]
@@ -482,5 +523,137 @@ mod tests {
         assert!(s.people.iter().all(|p| !matches!(p.state, PersonState::Working | PersonState::Queued)));
         assert_eq!((s.counts.working, s.counts.queued), (0, 0));
         assert!(s.rooms.iter().all(|r| r.more_working == 0 && r.more_queued == 0));
+    }
+
+    // Rule 9
+    #[test]
+    fn the_lead_waits_at_the_front_with_a_fixed_label() {
+        let input =
+            waits(office(vec![ended("r1", "lead", Dot::Failed, 1, 2)]), WaitKind::Questions, "Answer 3 questions");
+        let s = scene(&input, CAP);
+        let lead = who(&s, "01-discuss/lead");
+        assert_eq!((lead.place, lead.state), (Place::Front, PersonState::WaitsOnYou));
+        assert_eq!((lead.note, lead.wait_text.as_deref()), (Some("Questions"), Some("Answer 3 questions")));
+        assert_eq!(lead.open, Open::Stage(Discuss));
+        assert_eq!(s.rooms[0].plate_note, None);
+        assert_eq!(s.counts.waiting_stages, 1);
+        assert!(s.people.iter().filter(|p| p.id != "01-discuss/lead").all(|p| p.note.is_none()));
+    }
+
+    // Rule 9
+    #[test]
+    fn the_lead_at_work_sends_the_label_to_the_name_plate() {
+        for state in [Dot::Running, Dot::Waiting] {
+            let input = waits(office(vec![run("r1", "lead", state, 1)]), WaitKind::Lock, "Lock Discuss");
+            let s = scene(&input, CAP);
+            let lead = who(&s, "01-discuss/lead");
+            assert_ne!(lead.place, Place::Front, "{state:?}");
+            assert_eq!((lead.note, lead.wait_text.as_deref()), (None, None));
+            assert_eq!(s.rooms[0].plate_note, Some("Ready to lock"));
+            assert_eq!(s.counts.waiting_stages, 1);
+        }
+    }
+
+    // Rule 9
+    #[test]
+    fn a_room_with_no_agent_character_shows_the_label_on_its_name_plate() {
+        let mut input = office(vec![]);
+        input.rooms[0].status = StageStatus::NotStarted;
+        let s = scene(&waits(input, WaitKind::Other, "Open the stage"), CAP);
+        assert!(s.people.is_empty());
+        assert_eq!(s.rooms[0].plate_note, Some("Needs you"));
+        assert_eq!(s.counts.waiting_stages, 1);
+    }
+
+    // Rule 10
+    #[test]
+    fn dots_are_the_last_5_runs_and_no_run_shows_2_times() {
+        let mut runs: Vec<OfficeRun> = (1..=6).map(|n| ended(&format!("e{n}"), "b", Dot::Done, n, n)).collect();
+        runs[4].state = Dot::Failed;
+        runs.push(run("own", "b", Dot::Running, 10));
+        runs.push(run("solo", "b", Dot::Waiting, 11));
+        let s = scene(&office(runs), CAP);
+        assert_eq!(who(&s, "01-discuss/b").dots, [Dot::Done, Dot::Done, Dot::Failed, Dot::Done, Dot::Running]);
+        assert_eq!(who(&s, "01-discuss/run/solo").dots, [Dot::Waiting]);
+        assert!(who(&s, "01-discuss/lead").dots.is_empty());
+    }
+
+    // Rules 11 and 15
+    #[test]
+    fn live_and_last_carry_the_run_facts_and_a_live_run_has_no_duration() {
+        let live = OfficeRun { cost_usd: Some(9.0), duration_ms: Some(9), ..run("r2", "b", Dot::Running, 30) };
+        let runs = vec![ended("r0", "c", Dot::Done, 1, 5), ended("r1", "c", Dot::Failed, 2, 4), live];
+        let s = scene(&office(runs), CAP);
+        let b = who(&s, "01-discuss/b");
+        let info = b.live.as_ref().unwrap();
+        assert_eq!((info.run_id.as_str(), info.label.as_str(), info.started_at), ("r2", "Research: r2", 30));
+        assert_eq!((info.level.as_deref(), info.model.as_deref()), (Some("balanced"), Some("sonnet")));
+        assert_eq!((info.ended_at, info.duration_ms, info.cost_usd), (None, None, None));
+        assert_eq!(b.last, None);
+        // The newest ended run is the run that ended last: r0.
+        let c = who(&s, "01-discuss/c");
+        let last = c.last.as_ref().unwrap();
+        assert_eq!((last.run_id.as_str(), last.state, last.ended_at), ("r0", Dot::Done, Some(5)));
+        assert_eq!((last.duration_ms, last.cost_usd, last.model.as_deref()), (Some(4), Some(0.18), Some("sonnet")));
+        assert_eq!((c.live.as_ref(), c.state), (None, PersonState::Idle));
+    }
+
+    // Rule 12
+    #[test]
+    fn a_person_with_a_live_run_opens_that_run_and_the_others_open_the_stage() {
+        let chat = |id: &str, start| OfficeRun { chat: format!("c-{id}"), ..run(id, "b", Dot::Running, start) };
+        let s = scene(&office(vec![chat("r1", 1), chat("r2", 2), ended("r0", "c", Dot::Done, 0, 1)]), CAP);
+        let open = |id: &str| Open::Run { stage: Discuss, chat: format!("c-{id}"), run_id: id.to_string() };
+        assert_eq!(who(&s, "01-discuss/b").open, open("r1"));
+        assert_eq!(who(&s, "01-discuss/run/r2").open, open("r2"));
+        assert_eq!(who(&s, "01-discuss/c").open, Open::Stage(Discuss));
+        assert_eq!(who(&s, "01-discuss/lead").open, Open::Stage(Discuss));
+    }
+
+    // Rule 14
+    #[test]
+    fn people_are_in_the_order_of_stage_then_place() {
+        let mut input = waits(
+            office(vec![
+                run("r1", "b", Dot::Running, 1),
+                run("r2", "b", Dot::Running, 2),
+                run("r3", "c", Dot::Waiting, 3),
+                OfficeRun { stage: FeatureLock, ..run("r4", "x", Dot::Running, 4) },
+            ]),
+            WaitKind::Questions,
+            "Answer 3 questions",
+        );
+        input.rooms.insert(0, room(FeatureLock, StageStatus::Active, &["x"]));
+        let s = scene(&input, CAP);
+        let order: Vec<(&str, Place)> = s.people.iter().map(|p| (p.id.as_str(), p.place)).collect();
+        let want = [
+            ("01-discuss/b", Place::Desk(1)),
+            ("01-discuss/run/r2", Place::Desk(3)),
+            ("01-discuss/c", Place::Queue(0)),
+            ("01-discuss/lead", Place::Front),
+            ("02-feature-lock/x", Place::Desk(0)),
+        ];
+        assert_eq!(order, want);
+    }
+
+    // Rule 14
+    #[test]
+    fn the_id_of_a_person_does_not_change_with_its_state_and_the_scene_is_stable() {
+        let cases = [
+            office(vec![]),
+            office(vec![run("r1", "lead", Dot::Waiting, 1)]),
+            office(vec![run("r1", "lead", Dot::Running, 1)]),
+            office(vec![ended("r1", "lead", Dot::Failed, 1, 2)]),
+            waits(office(vec![]), WaitKind::Rescore, "Score the plan again"),
+        ];
+        let mut states = Vec::new();
+        for input in &cases {
+            let s = scene(input, CAP);
+            assert_eq!(ids(&s), ["01-discuss/b", "01-discuss/c", "01-discuss/lead"]);
+            assert_eq!(s, scene(input, CAP));
+            states.push(who(&s, "01-discuss/lead").state);
+        }
+        use PersonState::{Failed, Idle, Queued, WaitsOnYou, Working};
+        assert_eq!(states, [Idle, Queued, Working, Failed, WaitsOnYou]);
     }
 }
