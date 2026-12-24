@@ -39,12 +39,13 @@ struct AppRoot {
 
 impl AppRoot {
     fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> AppRoot {
-        // Look checks: SDP_OFFICE=1 shows the office page with demo data.
+        // Look checks: SDP_OFFICE=1 shows the office page with demo data. The id of a person also shows its card.
         #[cfg(feature = "dev-seed")]
-        if std::env::var("SDP_OFFICE").is_ok_and(|v| v == "1") {
+        if let Ok(id) = std::env::var("SDP_OFFICE") {
             let page = cx.new(|cx| {
                 let mut page = views::office::OfficePage::new(cx);
                 page.set_input(views::office::demo::input(), cx);
+                page.show_card(id);
                 page
             });
             return AppRoot { rt, screen: Screen::Office(page), _subs: vec![] };
@@ -148,6 +149,7 @@ fn main() {
             gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         }
         views::workspace::bind_keys(cx);
+        views::office::bind_keys(cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("AI-SDP".into()),
