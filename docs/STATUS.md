@@ -18,7 +18,7 @@ Last update: 2026-12-25 01:03
 | Builder | Branch, last commit | Next step |
 |---|---|---|
 | Build stages | `build-a7`, `12b76da` (the branch `claude/build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | A7 is built (770 tests) and in review. Then: the fix round of A1 to A6 (17 points, in work), the sandbox exits test (needs an open screen), B2 to B4 |
-| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design has 14 points from its check to fix; then the plan |
+| Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design is written, checked by a second reader (14 points) and corrected. 4 questions for the owner are in its section 14. Next: the plan, when phase B of the build stages shows the real engine code |
 | App shell | `claude/app-shell-design-8caf6c`, `3b27769` | Notifications are built and in review. Next: the agent catalog in the engine, the Agents page, agent tuning, command palette |
 | Office view | `office-view` | "You" is built (782 tests); 2 important and 7 small review points get fixed, then it lands together with the notifications |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
@@ -42,7 +42,7 @@ Last update: 2026-12-25 01:03
 | Settings page | Done | App shell, on `main` |
 | Notifications, agents page, command palette | In work | Branch `claude/app-shell-design-8caf6c` |
 | Building follows by itself (Prototype, Prototype Lock, Build) | In work: plan reviewed, tasks 1 to 6 of 30 built | Milestone 3 (section 4) |
-| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design follows milestone 3 | Milestone 4 |
+| Ship & Care, change requests, Sync stages, retainer increments | Ordered; the design is written | Milestone 4 |
 | Codex and other agent CLIs | Not started | Milestone 5 |
 | **Office view**: an interactive office map of the agents, in the style of Gather (new must-have from the owner, 04:25) | Done with real data, except "You"; not looked at on a screen yet | `docs/superpowers/specs/2026-12-24-office-view-design.md` (section 12); on `main` |
 | **Back button on every page** (request of the owner, 15:15: "dont wanna get stuck just because i went into the chat screen") | Done: it goes back to the exact place before, and to Home when there is no earlier place; text that is not sent stays. Tested by program; nobody pressed it with a real mouse yet. The office view gets it too | On `main` |
