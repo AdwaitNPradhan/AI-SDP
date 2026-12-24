@@ -60,6 +60,11 @@ const ART: f32 = 2.0;
 pub const PERSON_W: f32 = 20.0 * ART;
 pub const PERSON_H: f32 = 32.0 * ART;
 
+/// The block of the picture of a person with the feet at this point.
+pub fn body((x, y): (f32, f32)) -> Rect {
+    Rect { x: x - PERSON_W / 2.0, y: y - PERSON_H, w: PERSON_W, h: PERSON_H }
+}
+
 // The numbers below are art pixels in a room. `assets/office/make.py` of the app draws the furniture
 // at the same places, so change both together.
 
@@ -196,6 +201,66 @@ pub fn way(stage: StageKind, from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)
     out
 }
 
+/// 1 press of a key moves "You" by this distance at most.
+const STEP: f32 = 20.0;
+
+/// The floor of a room where "You" can stand, for the middle of the feet: the front of the room, the aisle and
+/// the lane at the back. The art of the other parts is furniture.
+fn floor(stage: StageKind) -> [Rect; 3] {
+    let r = room(stage);
+    let block = |x: f32, y: f32, w: f32, h: f32| Rect { x: r.x + x * ART, y: r.y + y * ART, w: w * ART, h: h * ART };
+    // A plant stands in the front corner of Discuss. The front reaches the side with the door.
+    let front = if door_on_left(stage) { block(0.0, 146.0, 308.0, 12.0) } else { block(28.0, 146.0, 294.0, 12.0) };
+    if stage == StageKind::Discuss {
+        return [front, block(292.0, 72.0, 20.0, 86.0), block(14.0, 80.0, 298.0, 6.0)];
+    }
+    [front, block(124.0, 72.0, 74.0, 86.0), block(14.0, 92.0, 294.0, 6.0)]
+}
+
+/// The way between the doors, in the middle of the building.
+fn hall() -> Rect {
+    let (top, end) = (front_door(StageKind::Discuss).1, front_door(StageKind::Ship).1);
+    Rect { x: ROOM_W, y: top, w: GAP_X, h: end - top + ART }
+}
+
+/// The point of the hall at the door of a room.
+pub fn front_door(stage: StageKind) -> (f32, f32) {
+    (ROOM_W + GAP_X / 2.0, room(stage).y + FLOOR * ART)
+}
+
+/// True for a point where "You" can stand.
+pub fn is_floor(at: (f32, f32)) -> bool {
+    hall().contains(at) || StageKind::ALL.into_iter().flat_map(floor).any(|r| r.contains(at))
+}
+
+/// Where 1 step in a direction ends: at furniture and at a wall it is shorter, or it stays at `from`.
+pub fn step(from: (f32, f32), (dx, dy): (f32, f32)) -> (f32, f32) {
+    let at = |far: f32| (from.0 + dx * far, from.1 + dy * far);
+    let free = (1..=STEP as usize).map(|n| at(n as f32)).take_while(|p| is_floor(*p));
+    free.last().unwrap_or(from)
+}
+
+/// The points of a walk of "You" between 2 points of the floor, without `from`. Another room is behind the hall.
+pub fn walk(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    let room_of = |at| StageKind::ALL.into_iter().find(|s| room(*s).contains(at));
+    let (a, b) = (room_of(from), room_of(to));
+    if let (Some(a), true) = (a, a == b) {
+        return way(a, from, to);
+    }
+    let middle = ROOM_W + GAP_X / 2.0;
+    // The way out of the room, or to the middle of the hall. Then along the hall, and the same at the other end.
+    let mut out = a.map_or(vec![(middle, from.1)], |a| way(a, from, front_door(a)));
+    match b {
+        Some(b) => {
+            out.push(front_door(b));
+            out.extend(way(b, front_door(b), to));
+        }
+        None => out.extend([(middle, to.1), to]),
+    }
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,21 +340,26 @@ mod tests {
         }
     }
 
+    /// The desks or the table, in art pixels, as `make.py` draws them. The people behind the table have their feet
+    /// at its back edge.
+    fn furniture(stage: StageKind) -> Vec<(f32, f32, f32, f32)> {
+        if stage == StageKind::Discuss {
+            return vec![(40.0, 95.0, 242.0, 20.0)];
+        }
+        [58.0, 110.0].iter().flat_map(|y| [32.0, 88.0, 234.0, 290.0].map(|x| (x - 25.0, *y, 50.0, 19.0))).collect()
+    }
+
     #[test]
     fn no_way_crosses_a_desk_or_the_table() {
-        // In art pixels, as `make.py` draws them. The people behind the table have their feet at its back edge.
-        let table = [(40.0, 95.0, 242.0, 20.0)];
-        let desks: Vec<_> =
-            [58.0, 110.0].iter().flat_map(|y| [32.0, 88.0, 234.0, 290.0].map(|x| (x - 25.0, *y, 50.0, 19.0))).collect();
         for s in StageKind::ALL {
             let r = room(s);
-            let blocks = if s == StageKind::Discuss { &table[..] } else { &desks[..] };
+            let blocks = furniture(s);
             let mut stops: Vec<Spot> = places().into_iter().map(|p| spot(s, p).unwrap()).collect();
             stops.push(door(s));
             for (from, to) in stops.iter().flat_map(|a| stops.iter().map(move |b| (a, b))) {
                 let mut at = (from.x, from.y);
                 for next in way(s, at, (to.x, to.y)) {
-                    for &(x, y, w, h) in blocks {
+                    for &(x, y, w, h) in &blocks {
                         let (x, y) = (r.x + x * ART, r.y + y * ART);
                         let apart = at.0.max(next.0) <= x
                             || at.0.min(next.0) >= x + w * ART
@@ -300,6 +370,71 @@ mod tests {
                     at = next;
                 }
             }
+        }
+    }
+
+    /// Points of the floor, 1 for each 9 map pixels in both directions, and the doors.
+    fn floor_points() -> Vec<(f32, f32)> {
+        let grid = |to: f32| (0..(to / 9.0) as usize).map(|n| n as f32 * 9.0);
+        let doors = StageKind::ALL.into_iter().map(front_door);
+        grid(W).flat_map(|x| grid(H).map(move |y| (x, y))).filter(|p| is_floor(*p)).chain(doors).collect()
+    }
+
+    #[test]
+    fn the_floor_of_you_is_free_of_furniture() {
+        let points = floor_points();
+        // Each room has all of its 3 parts.
+        assert!(points.len() > 600, "{}", points.len());
+        for s in StageKind::ALL {
+            let r = room(s);
+            assert!(is_floor(front_door(s)));
+            for (x, y, w, h) in furniture(s) {
+                let block = Rect { x: r.x + x * ART, y: r.y + y * ART, w: w * ART, h: h * ART };
+                assert!(!points.iter().any(|p| block.contains(*p)), "{s:?} {block:?}");
+            }
+            let wall = Rect { h: 60.0 * ART, ..r };
+            assert!(!points.iter().any(|p| wall.contains(*p)), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_stops_at_a_wall_and_goes_on_through_a_door() {
+        let mut at = front_door(StageKind::Discuss);
+        assert_eq!(step(at, (0.0, -1.0)), at, "the wall at the end of the hall");
+        for _ in 0..200 {
+            at = step(at, (-1.0, 0.0));
+        }
+        let plant = room(StageKind::Discuss).x + 28.0 * ART;
+        assert_eq!(at, (plant, front_door(StageKind::Discuss).1));
+        // A key that a person holds goes through both rooms of a row.
+        for _ in 0..200 {
+            at = step(at, (1.0, 0.0));
+        }
+        assert!(room(StageKind::FeatureLock).contains(at), "{at:?}");
+        // Down the hall, to the last row.
+        let mut at = front_door(StageKind::Discuss);
+        for _ in 0..200 {
+            at = step(at, (0.0, 1.0));
+        }
+        let last = front_door(StageKind::Build).1;
+        assert!(at.1 >= last && at.1 < last + ART, "{at:?}");
+    }
+
+    #[test]
+    fn a_walk_of_you_stays_on_the_floor_between_all_points() {
+        let points: Vec<_> = floor_points().into_iter().step_by(13).chain(StageKind::ALL.map(front_door)).collect();
+        for (from, to) in points.iter().flat_map(|a| points.iter().map(move |b| (*a, *b))) {
+            let mut at = from;
+            for next in walk(from, to) {
+                assert!(at.0 == next.0 || at.1 == next.1, "{from:?} to {to:?}: {at:?} {next:?}");
+                for n in 0..=20 {
+                    let k = n as f32 / 20.0;
+                    let p = (at.0 + (next.0 - at.0) * k, at.1 + (next.1 - at.1) * k);
+                    assert!(is_floor(p), "{from:?} to {to:?} at {p:?}");
+                }
+                at = next;
+            }
+            assert_eq!(at, to, "from {from:?}");
         }
     }
 }
