@@ -8,9 +8,9 @@ use crate::{StageKind, StageStatus};
 
 /// Builds everything that the map and the list show. It reads no clock and no file.
 pub fn scene(input: &OfficeInput, cap: Capacity) -> Scene {
-    // Runs in the order of their start. The sort is stable: runs with the same start keep the input order.
+    // Runs in the order of their start, then by id: the input order never changes who a person is.
     let mut runs: Vec<&OfficeRun> = input.runs.iter().collect();
-    runs.sort_by_key(|r| r.started_at);
+    runs.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
     let count = |state: Dot| runs.iter().filter(|r| r.state == state).count() as u32;
     let counts = Counts { working: count(Dot::Running), queued: count(Dot::Waiting), waiting_stages: 0 };
     let mut out = Scene { rooms: Vec::new(), people: Vec::new(), counts };
@@ -403,6 +403,18 @@ mod tests {
         assert_eq!(who(&s, "01-discuss/run/r5").place, Place::Desk(3));
         assert_eq!(who(&s, "01-discuss/run/r3").place, Place::Extra(0));
         assert_eq!(who(&s, "01-discuss/run/r4").place, Place::Extra(1));
+    }
+
+    // Rules 3, 6 and 7
+    #[test]
+    fn runs_with_the_same_start_do_not_depend_on_the_input_order() {
+        let a = run("r1", "lead", Dot::Running, 1);
+        let b = run("r2", "lead", Dot::Running, 1);
+        let first = scene(&office(vec![a.clone(), b.clone()]), CAP);
+        assert_eq!(scene(&office(vec![b, a]), CAP), first);
+        assert_eq!(who(&first, "01-discuss/lead").state, PersonState::Working);
+        assert_eq!(who(&first, "01-discuss/run/r2").place, Place::Desk(3));
+        assert!(first.people.iter().all(|p| p.id != "01-discuss/run/r1"));
     }
 
     // Rule 7
