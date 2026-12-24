@@ -189,7 +189,7 @@ fn no_command(text: &str) -> String {
 }
 
 /// A path as 1 word of a shell command.
-fn shell_word(path: &Path) -> String {
+pub fn shell_word(path: &Path) -> String {
     let path = path.to_string_lossy();
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         return path.into_owned();

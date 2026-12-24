@@ -1,6 +1,5 @@
 //! The pages of the app, and the one place that draws each of them.
 
-use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use sdp_core::StageKind;
 
@@ -186,32 +185,21 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
     if let Some(form) = &ws.new_project {
         return div().size_full().child(form.clone()).into_any_element();
     }
-    let placeholder = |line: &'static str| {
-        v_flex()
-            .size_full()
-            .max_w(px(760.))
-            .mx_auto()
-            .p_6()
-            .gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(page_title(&ws.page)))
-            .child(div().text_sm().text_color(t.mute).child(line))
-            .into_any_element()
-    };
     match ws.page {
         Page::Stage => ws.render_main(t, cx),
-        Page::Office => crate::pages::office::render_office(t),
         Page::Home => crate::pages::home::render_home(ws, t, cx),
-        Page::Agents => placeholder("Your agents come here."),
         Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
-        Page::Settings(_) => placeholder("The settings come here."),
         Page::Achievements => crate::views::achievements::render_achievements(ws, t),
-        Page::ProjectSettings(_) => placeholder("The settings of this project come here."),
+        Page::Office | Page::Agents | Page::Settings(_) | Page::ProjectSettings(_) => {
+            crate::pages::unfinished::render_unfinished(&ws.page, t, cx)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Page, SettingsSection};
+    use crate::shell::store::SettingsStore;
     use crate::views::workspace::{Workspace, bind_keys};
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use sdp_core::{ProjectConfig, StageKind, Track};
@@ -224,6 +212,7 @@ mod tests {
             bind_keys(cx);
         });
         let te = crate::test_util::test_engine();
+        cx.update(|cx| cx.set_global(SettingsStore::open(te.dir.path().join("settings.toml")).0));
         te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
         let engine = te.engine.clone();
         let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
@@ -385,6 +374,20 @@ mod tests {
         assert_eq!(label(&ws, cx).as_deref(), Some("Back to Home"));
         back(cx);
         assert_eq!((page(&ws, cx), label(&ws, cx)), (Page::Home, None));
+    }
+
+    #[gpui_kit::test]
+    fn an_unfinished_page_shows_its_text_and_back_goes_home(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = start(cx);
+        let settings = SettingsSection::ALL.into_iter().filter(|s| *s != SettingsSection::About).map(Page::Settings);
+        let pages = [Page::Office, Page::Agents, Page::ProjectSettings("acme-crm".into())];
+        for open in pages.into_iter().chain(settings) {
+            ws.update(cx, |ws, cx| ws.open_page(open.clone(), cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("unfinished").is_some(), "{open:?}");
+            back(cx);
+            assert_eq!(page(&ws, cx), Page::Home, "{open:?}");
+        }
     }
 
     #[gpui_kit::test]

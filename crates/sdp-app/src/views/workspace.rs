@@ -1127,6 +1127,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             super::bind_keys(cx);
+            let file = te.dir.path().join("settings.toml");
+            cx.set_global(crate::shell::store::SettingsStore::open(file).0);
         });
         te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
         let engine = te.engine.clone();
