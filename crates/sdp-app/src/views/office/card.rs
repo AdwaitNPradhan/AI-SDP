@@ -12,7 +12,7 @@ pub struct CardText {
 }
 
 /// "10:41" in UTC.
-/// shortcut: no local time zone, the adapter gives the local clock in Task E2.
+/// Real data uses `adapter::local_clock`.
 pub fn utc_clock(ms: i64) -> String {
     let minutes = ms.div_euclid(60_000).rem_euclid(24 * 60);
     format!("{:02}:{:02}", minutes / 60, minutes % 60)

@@ -20,6 +20,7 @@ use super::composer::{Composer, ComposerEvent};
 use super::feature_table::FeatureTableEvent;
 use super::header::render_header;
 use super::new_project::{NewProjectEvent, NewProjectForm};
+use super::office::{OfficeEvent, OfficePage};
 use super::popups::Command;
 use super::question_cards::QuestionCardsEvent;
 use super::right_panel::render_right_panel;
@@ -81,6 +82,7 @@ pub struct Workspace {
     pub page: Page,
     pub alerts: Alerts,
     pub home: Entity<HomeModel>,
+    pub office: Entity<OfficePage>,
     /// The checks of Settings › About, after the person asks for them.
     pub checks: Option<Entity<Checks>>,
     /// The newest check of the Claude CLI.
@@ -153,6 +155,8 @@ impl Workspace {
         let focus = cx.focus_handle();
         let home = cx.new(|_| HomeModel::new(engine.clone()));
         let home_sub = cx.observe(&home, |_, _, cx| cx.notify());
+        let office = cx.new(OfficePage::new);
+        let office_sub = cx.subscribe(&office, |this, _, ev: &OfficeEvent, cx| this.on_office_event(ev, cx));
         window.focus(&focus, cx);
         let mut ws = Workspace {
             engine,
@@ -178,6 +182,7 @@ impl Workspace {
             page: Page::Home,
             alerts: Alerts::default(),
             home,
+            office,
             checks: None,
             claude_check: None,
             sheet_open: false,
@@ -193,7 +198,7 @@ impl Workspace {
             toast_timer: None,
             focus,
             me: cx.weak_entity(),
-            _subs: vec![sub, cards_sub, table_sub, thread_sub, home_sub],
+            _subs: vec![sub, cards_sub, table_sub, thread_sub, home_sub, office_sub],
         };
         ws.reload();
         if let Some(p) = ws.projects.first() {
@@ -784,7 +789,8 @@ impl Workspace {
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         // Text of a reply changes nothing on Home.
         let only_text = |u: &EngineUpdate| matches!(u, EngineUpdate::Run { event: AgentEvent::Text(_), .. });
-        if !updates.iter().all(only_text) {
+        let news = !updates.iter().all(only_text);
+        if news {
             self.home.update(cx, |home, cx| home.refresh(cx));
         }
         for u in updates {
@@ -833,6 +839,9 @@ impl Workspace {
         }
         if reload {
             self.reload();
+        }
+        if news && self.page == Page::Office {
+            self.load_office(cx);
         }
         if refresh {
             self.refresh_view(false, cx);
@@ -952,7 +961,7 @@ impl Workspace {
             self.viewer = None;
         }
         self.notice = None;
-        self.move_to(Page::Stage, Some((slug, stage)), chat);
+        self.move_to(Page::Stage, Some((slug, stage)), chat, cx);
         self.refresh_view(true, cx);
         cx.notify();
     }
@@ -965,6 +974,11 @@ impl Workspace {
         form.update(cx, |form, cx| form.focus_name(window, cx));
         self.new_project = Some(form);
         self.sheet_open = false;
+        if self.page == Page::Office {
+            // The form covers the office.
+            self.office.update(cx, |office, _| office.hidden());
+            self.load_office(cx);
+        }
         self.refocus = false;
         cx.notify();
     }
@@ -1034,7 +1048,13 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            window.focus(if self.sheet_open { &self.sheet_focus } else { &self.focus }, cx);
+            let office = self.page == Page::Office && !self.projects.is_empty() && self.new_project.is_none();
+            let to = match self.sheet_open {
+                true => self.sheet_focus.clone(),
+                false if office => self.office.read(cx).focus.clone(),
+                false => self.focus.clone(),
+            };
+            window.focus(&to, cx);
         }
         let t = Tokens::get(cx);
         let main = render_page(self, t, window, cx);

@@ -72,7 +72,7 @@ pub fn page_title(page: &Page) -> &'static str {
 impl Workspace {
     /// The person goes to a page. What belongs to the page before closes.
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.move_to(page, self.selected.clone(), self.chat.clone());
+        self.move_to(page, self.selected.clone(), self.chat.clone(), cx);
         self.new_project = None;
         self.summary = None;
         self.picked = None;
@@ -86,9 +86,21 @@ impl Workspace {
     }
 
     /// The only function that changes where the person is, so that Back knows each step.
-    pub(crate) fn move_to(&mut self, page: Page, selected: Option<(String, StageKind)>, chat: Option<String>) {
+    pub(crate) fn move_to(
+        &mut self,
+        page: Page,
+        selected: Option<(String, StageKind)>,
+        chat: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let from = self.place();
         (self.page, self.selected, self.chat) = (page, selected, chat);
+        if from.page == Page::Office {
+            self.office.update(cx, |office, _| office.hidden());
+        }
+        if self.page == Page::Office {
+            self.load_office(cx);
+        }
         self.history.push(from, &self.place());
     }
 
@@ -190,7 +202,8 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
         Page::Home => crate::pages::home::render_home(ws, t, cx),
         Page::Settings(SettingsSection::About) => crate::pages::about::render_about(ws, t, cx),
         Page::Achievements => crate::views::achievements::render_achievements(ws, t),
-        Page::Office | Page::Agents | Page::Settings(_) | Page::ProjectSettings(_) => {
+        Page::Office => crate::pages::office::render_office(ws, t, cx),
+        Page::Agents | Page::Settings(_) | Page::ProjectSettings(_) => {
             crate::pages::unfinished::render_unfinished(&ws.page, t, cx)
         }
     }
@@ -200,8 +213,11 @@ pub fn render_page(ws: &mut Workspace, t: Tokens, _window: &mut Window, cx: &mut
 mod tests {
     use super::{Page, SettingsSection};
     use crate::shell::store::SettingsStore;
+    use crate::views::office::{OfficeEvent, OfficePage};
     use crate::views::workspace::{Workspace, bind_keys};
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use sdp_agents::PersonMessage;
+    use sdp_core::office::Open;
     use sdp_core::{ProjectConfig, StageKind, Track};
 
     type Shown<'a> = (crate::test_util::TestEngine, Entity<Workspace>, &'a mut VisualTestContext);
@@ -255,6 +271,131 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("cmd-3");
         assert_eq!(page(&ws, cx), Page::Agents);
+    }
+
+    /// The office with 2 projects. Acme CRM is the last open one. In Beta Shop an agent works in a chat of its own.
+    /// Gives the chat too.
+    fn office(
+        cx: &mut TestAppContext,
+    ) -> (crate::test_util::TestEngine, Entity<Workspace>, String, &mut VisualTestContext) {
+        let te = crate::test_util::slow_engine();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            crate::views::office::bind_keys(cx);
+            cx.set_global(SettingsStore::open(te.dir.path().join("settings.toml")).0);
+        });
+        for name in ["Acme CRM", "Beta Shop"] {
+            te.engine.create_project(ProjectConfig::new(name, "Client", Track::Fixed)).unwrap();
+        }
+        let chat = te.engine.new_chat("beta-shop", StageKind::Discuss, sdp_core::Memory::Shared, None).unwrap().id;
+        let msg =
+            PersonMessage { text: "@product-manager hello".into(), chat: Some(chat.clone()), ..Default::default() };
+        te.engine.send_message("beta-shop", StageKind::Discuss, msg).unwrap();
+        let engine = te.engine.clone();
+        let (ws, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+        cx.simulate_keystrokes("cmd-2");
+        cx.run_until_parked();
+        (te, ws, chat, cx)
+    }
+
+    fn page_of(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<OfficePage> {
+        ws.read_with(cx, |ws, _| ws.office.clone())
+    }
+
+    fn select_beta(ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        page_of(ws, cx).update(cx, |_, cx| cx.emit(OfficeEvent::SelectProject("beta-shop".into())));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn back_from_the_chat_of_a_person_returns_to_the_same_office(cx: &mut TestAppContext) {
+        let (te, ws, chat, cx) = office(cx);
+        let office = page_of(&ws, cx);
+        let state = |cx: &mut VisualTestContext| {
+            office.read_with(cx, |o, _| (o.project().map(str::to_string), o.mode(), o.camera()))
+        };
+        assert_eq!(state(cx).0.as_deref(), Some("acme-crm"), "the first time, the last open project");
+        select_beta(&ws, cx);
+        assert_eq!(at(&ws, cx).1.unwrap().0, "acme-crm", "the office has a project of its own");
+        // The keys of the office work at once.
+        let fit = state(cx).2;
+        cx.simulate_keystrokes("=");
+        let person = office.read_with(cx, |o, _| {
+            let working = o.scene().people.iter().find(|p| p.live.is_some()).unwrap();
+            o.person_point(&working.id).unwrap()
+        });
+        cx.simulate_mouse_move(person, None, Modifiers::none());
+        let before = state(cx);
+        assert_ne!(before.2, fit);
+
+        cx.simulate_click(person, Modifiers::none());
+        cx.run_until_parked();
+        let there = (Page::Stage, Some(("beta-shop".to_string(), StageKind::Discuss)), Some(chat.clone()));
+        assert_eq!(at(&ws, cx), there);
+        assert_eq!(label(&ws, cx).as_deref(), Some("Back to Office"));
+        let run = te.engine.runs("beta-shop").unwrap().remove(0).run_id;
+        ws.read_with(cx, |ws, cx| assert!(ws.thread.read(cx).runs().any(|r| r.run_id == run)));
+        back(cx);
+        assert_eq!((page(&ws, cx), state(cx)), (Page::Office, before));
+
+        // The same from the list.
+        cx.simulate_keystrokes("l tab tab tab");
+        let before = state(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(page(&ws, cx), Page::Stage);
+        back(cx);
+        assert_eq!((page(&ws, cx), state(cx)), (Page::Office, before));
+        // A stage opens its Main chat.
+        office.update(cx, |_, cx| cx.emit(OfficeEvent::Open(Open::Stage(StageKind::Build))));
+        cx.run_until_parked();
+        let build = Some(("beta-shop".to_string(), StageKind::Build));
+        assert_eq!(at(&ws, cx), (Page::Stage, build, None));
+        te.engine.cancel_all();
+    }
+
+    #[gpui_kit::test]
+    fn the_office_reads_again_only_while_it_is_open(cx: &mut TestAppContext) {
+        let (te, ws, _chat, cx) = office(cx);
+        let office = page_of(&ws, cx);
+        let live = |cx: &mut VisualTestContext| {
+            let news = vec![sdp_agents::EngineUpdate::ProjectsChanged];
+            ws.update(cx, |ws, cx| ws.apply_updates(news, cx));
+            cx.run_until_parked();
+            office.read_with(cx, |o, _| o.scene().people.iter().filter(|p| p.live.is_some()).count())
+        };
+        assert_eq!(live(cx), 0);
+        let msg = PersonMessage { text: "@product-manager hello".into(), ..Default::default() };
+        te.engine.send_message("acme-crm", StageKind::Discuss, msg).unwrap();
+        cx.simulate_keystrokes("cmd-3");
+        assert_eq!(live(cx), 0, "nobody looks at it");
+        cx.simulate_keystrokes("cmd-2");
+        cx.run_until_parked();
+        assert_eq!(live(cx), 1);
+        te.engine.cancel_all();
+    }
+
+    #[gpui_kit::test]
+    fn an_office_with_no_run_and_with_no_project_says_what_to_do(cx: &mut TestAppContext) {
+        let (te, ws, _chat, cx) = office(cx);
+        assert!(cx.debug_bounds("office-note").is_some(), "Acme CRM has no run");
+        select_beta(&ws, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("office-note").is_none());
+        te.engine.cancel_all();
+
+        for slug in ["acme-crm", "beta-shop"] {
+            std::fs::remove_dir_all(te.dir.path().join("studio/projects").join(slug)).unwrap();
+        }
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![sdp_agents::EngineUpdate::ProjectsChanged], cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("office-empty").is_some());
+        let button = cx.debug_bounds("office-new-project").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        ws.read_with(cx, |ws, _| assert!(ws.new_project.is_some()));
     }
 
     #[gpui_kit::test]
@@ -380,7 +521,7 @@ mod tests {
     fn an_unfinished_page_shows_its_text_and_back_goes_home(cx: &mut TestAppContext) {
         let (_te, ws, cx) = start(cx);
         let settings = SettingsSection::ALL.into_iter().filter(|s| *s != SettingsSection::About).map(Page::Settings);
-        let pages = [Page::Office, Page::Agents, Page::ProjectSettings("acme-crm".into())];
+        let pages = [Page::Agents, Page::ProjectSettings("acme-crm".into())];
         for open in pages.into_iter().chain(settings) {
             ws.update(cx, |ws, cx| ws.open_page(open.clone(), cx));
             cx.run_until_parked();

@@ -1,6 +1,4 @@
 //! The office view: a map of the 6 stages with a character for each agent and each live run.
-// Used from the next office tasks on; remove this line when the page is wired.
-#![allow(dead_code)]
 
 mod adapter;
 mod art;
@@ -12,12 +10,14 @@ mod list;
 mod paint;
 mod walk;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sdp_agents::{Engine, EngineError};
 use sdp_core::office::{Capacity, Counts, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
 use sdp_core::{RunDot, StageKind};
 
@@ -115,6 +115,12 @@ pub struct OfficePage {
     /// The slug and the name of each project of the app, and the slug of the open project.
     projects: Vec<(String, String)>,
     project: Option<String>,
+    /// The project of the read that is not back yet. Without the task, its result goes away.
+    reading: Option<(String, Task<()>)>,
+    /// Something changed during a read: 1 more read follows it.
+    again: bool,
+    /// Why the last read failed.
+    error: Option<String>,
     menu_open: bool,
     walkers: Walkers,
     art: Art,
@@ -160,6 +166,9 @@ impl OfficePage {
             list_scroll: ScrollHandle::new(),
             projects: Vec::new(),
             project: None,
+            reading: None,
+            again: false,
+            error: None,
             menu_open: false,
             walkers: Walkers::default(),
             art: Art::default(),
@@ -178,6 +187,57 @@ impl OfficePage {
             shapes: 0,
             focus: cx.focus_handle().tab_stop(true),
         }
+    }
+
+    /// The project of the page, also while its first read runs.
+    pub fn project(&self) -> Option<&str> {
+        self.reading.as_ref().map(|(slug, _)| slug.as_str()).or(self.shown_project())
+    }
+
+    /// The project of the picture.
+    pub fn shown_project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// Reads a project off the UI thread and shows it, 1 read at a time.
+    pub fn load(&mut self, engine: Arc<Engine>, project: String, cx: &mut Context<Self>) {
+        if self.reading.as_ref().is_some_and(|(slug, _)| *slug == project) {
+            self.again = true;
+            return;
+        }
+        self.clock_text = adapter::local_clock;
+        self.again = false;
+        let (reader, slug) = (engine.clone(), project.clone());
+        let read = cx.background_spawn(async move { reader.office(&slug).map(|data| adapter::to_input(&data)) });
+        let slug = project.clone();
+        let task = cx.spawn(async move |page, cx| {
+            let read = read.await;
+            // The page is gone: there is nothing to show.
+            let _ = page.update(cx, |page, cx| page.take(engine, slug, read, cx));
+        });
+        self.reading = Some((project, task));
+    }
+
+    fn take(
+        &mut self,
+        engine: Arc<Engine>,
+        project: String,
+        read: Result<OfficeInput, EngineError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reading = None;
+        match read {
+            Ok(input) => {
+                self.error = None;
+                self.set_input(&project, input, cx);
+            }
+            // The picture of before stays.
+            Err(e) => self.error = Some(format!("Could not read the project {project}: {e}. Check the studio folder.")),
+        }
+        if std::mem::take(&mut self.again) {
+            self.load(engine, project, cx);
+        }
+        cx.notify();
     }
 
     /// Takes the slug and the data of the project. The scene is built again only when 1 of them changed.
@@ -222,8 +282,11 @@ impl OfficePage {
         self.pointer = None;
         self.drag = None;
         self.menu_open = false;
+        // The page reads again when it comes back.
+        self.reading = None;
     }
 
+    #[cfg(test)]
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
@@ -235,10 +298,12 @@ impl OfficePage {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
+    #[cfg(test)]
     pub fn camera(&self) -> Camera {
         self.camera
     }
@@ -250,6 +315,7 @@ impl OfficePage {
     }
 
     /// The window point of the middle of a person, also while the person walks.
+    #[cfg(test)]
     pub(crate) fn person_point(&self, id: &str) -> Option<Point<Pixels>> {
         let (x, y) = self.walkers.get(id)?.at;
         Some(self.window_point((x, y - map::PERSON_H / 2.0)))
@@ -735,6 +801,19 @@ impl OfficePage {
             }))
     }
 
+    /// 1 line at the bottom of the page: why there is no data, or what a new project is waiting for.
+    fn note(&self, t: Tokens) -> Option<AnyElement> {
+        let quiet = self.input.as_ref().is_some_and(|input| self.has_rooms() && input.runs.is_empty());
+        let (text, color) = match &self.error {
+            Some(error) => (error.clone(), t.warn),
+            None if quiet => ("Nobody works yet. Agents show here at work when a chat runs.".to_string(), t.mute),
+            None => return None,
+        };
+        let text = div().px_3().py_1().rounded(t.radius_btn).bg(t.card).text_sm().text_color(color).child(text);
+        let line = h_flex().debug_selector(|| "office-note".into()).absolute().bottom_3().left_0().right_0();
+        Some(line.justify_center().child(text).into_any_element())
+    }
+
     /// The map: 1 canvas, and above it 1 empty element for each person, so a screen reader has their names.
     fn map_area(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let (page, painted) = (cx.entity(), cx.entity());
@@ -912,6 +991,7 @@ impl Render for OfficePage {
             .on_action(cx.listener(|this, _: &ToggleList, _, cx| this.toggle_list(cx)))
             .child(self.strip(t, cx))
             .child(body)
+            .children(self.note(t))
             .children(self.menu_open.then(|| self.menu_back(cx)))
     }
 }
@@ -927,8 +1007,8 @@ mod tests {
         Modifiers, MouseButton, ParentElement as _, PinchEvent, Render, ScrollDelta, ScrollEvent, Styled as _,
         TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
-    use sdp_core::StageKind;
     use sdp_core::office::{AgentFace, Counts, Dot, OfficeInput, OfficeRun, Open, PersonState, Place, map};
+    use sdp_core::{ProjectConfig, StageKind, Track};
 
     use super::{
         CloseSheet, CountKind, Mode, OfficeEvent, OfficeMotion, OfficePage, SettingsStore, Walkers, bind_keys, camera,
@@ -1350,6 +1430,31 @@ mod tests {
         assert_eq!(hover(cx).as_deref(), Some(id));
         cx.simulate_mouse_move(point(px(4.), px(4.)), None, Modifiers::none());
         assert_eq!(hover(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_read_shows_local_times_and_a_failed_read_keeps_the_picture(cx: &mut TestAppContext) {
+        let te = crate::test_util::test_engine();
+        te.engine.create_project(ProjectConfig::new("Acme CRM", "Acme", Track::Fixed)).unwrap();
+        let (page, _events, cx) = open(cx, demo::input());
+        let load = |slug: &str, cx: &mut VisualTestContext| {
+            page.update(cx, |p, cx| p.load(te.engine.clone(), slug.into(), cx));
+            page.read_with(cx, |p, _| assert_eq!(p.project(), Some(slug)));
+            cx.run_until_parked();
+        };
+        load("gone", cx);
+        page.read_with(cx, |p, _| {
+            assert!(p.error.as_ref().unwrap().starts_with("Could not read the project gone: "));
+            assert_eq!((p.project(), p.scene().counts.working > 0), (Some("acme-crm"), true));
+        });
+        assert!(cx.debug_bounds("office-note").is_some());
+        // The answer for a project that the person left again does not show.
+        page.update(cx, |p, cx| p.load(te.engine.clone(), "gone".into(), cx));
+        load("acme-crm", cx);
+        page.read_with(cx, |p, _| {
+            assert_eq!((p.error.clone(), p.scene().counts.working), (None, 0));
+            assert_eq!((p.clock_text)(demo::T0), super::adapter::local_clock(demo::T0));
+        });
     }
 
     #[gpui_kit::test]

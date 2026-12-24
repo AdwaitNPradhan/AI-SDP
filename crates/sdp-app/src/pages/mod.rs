@@ -2,5 +2,6 @@
 
 pub mod about;
 pub mod home;
+pub mod office;
 pub mod shortcuts_sheet;
 pub mod unfinished;

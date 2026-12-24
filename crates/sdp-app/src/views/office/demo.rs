@@ -113,6 +113,7 @@ pub fn input() -> OfficeInput {
 
 /// A small input for the motion tests: Discuss with the agents lead and b. `waits` puts the lead at the front.
 /// Each run is a run of b.
+#[cfg(test)]
 pub fn small(waits: bool, runs: &[(&str, Dot)]) -> OfficeInput {
     let agents = vec![face("lead", "Lead", "", "blue", ""), face("b", "B", "", "green", "")];
     let mut discuss = room(StageKind::Discuss, StageStatus::Active, None, "", agents);

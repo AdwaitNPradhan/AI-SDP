@@ -158,7 +158,7 @@ fn start_block(t: Tokens, cx: &mut Context<Workspace>) -> impl IntoElement {
         .child(new_project_button(cx))
 }
 
-fn new_project_button(cx: &mut Context<Workspace>) -> Button {
+pub(super) fn new_project_button(cx: &mut Context<Workspace>) -> Button {
     Button::new("home-new-project")
         .small()
         .label("New project")
