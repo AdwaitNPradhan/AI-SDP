@@ -33,8 +33,9 @@ impl Camera {
         Camera { zoom, x: (map::W - w / zoom) / 2.0, y: (map::H - h / zoom) / 2.0 }
     }
 
-    /// Multiplies the zoom by `factor`. The map point under the view point `at` stays in its place.
-    pub fn zoom_at(&mut self, factor: f32, at: (f32, f32)) {
+    /// Multiplies the zoom by `factor`. The map point under the view point `at` stays in its place, when the
+    /// middle of the view stays on the map.
+    pub fn zoom_at(&mut self, factor: f32, at: (f32, f32), size: (f32, f32)) {
         if !factor.is_finite() {
             return;
         }
@@ -42,6 +43,7 @@ impl Camera {
         self.zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
         self.x = anchor.0 - at.0 / self.zoom;
         self.y = anchor.1 - at.1 / self.zoom;
+        self.pan((0.0, 0.0), size);
     }
 
     /// Moves the map by a distance in view pixels. The middle of the view stays on the map.
@@ -109,18 +111,24 @@ mod tests {
     #[test]
     fn zoom_keeps_the_point_under_the_pointer_and_stays_in_the_limits() {
         let mut cam = Camera { zoom: 1.0, x: 50.0, y: 20.0 };
-        let at = (400.0, 300.0);
+        let (at, view) = ((400.0, 300.0), (800.0, 600.0));
         let under = cam.to_map(at);
         for (factor, limit) in [(1.25, ZOOM_MAX), (0.8, ZOOM_MIN)] {
             for _ in 0..40 {
-                cam.zoom_at(factor, at);
+                cam.zoom_at(factor, at, view);
             }
             assert_eq!(cam.zoom, limit);
             assert!(near(cam.to_map(at), under));
         }
         let before = cam;
-        cam.zoom_at(f32::NAN, at);
+        cam.zoom_at(f32::NAN, at, view);
         assert_eq!(cam, before);
+        // A zoom at the empty border never loses the map.
+        let tall = (400.0, 900.0);
+        let mut cam = Camera::fit(tall);
+        cam.zoom_at(100.0, (0.0, 0.0), tall);
+        let (x, y) = cam.to_map((200.0, 450.0));
+        assert!((0.0..=map::W).contains(&x) && (0.0..=map::H).contains(&y), "{x} {y}");
     }
 
     #[test]

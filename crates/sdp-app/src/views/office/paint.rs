@@ -7,6 +7,7 @@ use sdp_core::office::{Person, PersonState, RoomView};
 
 use super::art::{self, ArtSet};
 use super::camera::Camera;
+use super::list::state_text;
 use super::walk::Walker;
 use crate::theme::{MONO, Tokens};
 
@@ -276,15 +277,8 @@ impl Painter<'_> {
         let on_wall = b.bottom() - px(3.0) - self.line_height();
         let top = (b.center().y - self.line_height() / 2.0).min(on_wall);
         let mut x = b.origin.x;
-        let state = match room.status {
-            // The note says what the stage waits for.
-            _ if room.plate_note.is_some() => "",
-            StageStatus::NotStarted => "Not started",
-            StageStatus::Active => "In progress",
-            StageStatus::GatePassed => "Ready to lock",
-            StageStatus::Locked => "Locked",
-            StageStatus::Stale => "Out of date",
-        };
+        // The note says what the stage waits for.
+        let state = if room.plate_note.is_some() { "" } else { state_text(room.status) };
         let score = room.score.map(|s| s.to_string());
         let parts =
             [(room.stage.label(), t.ink, false), (score.as_deref().unwrap_or(""), t.ink, true), (state, t.mute, false)];

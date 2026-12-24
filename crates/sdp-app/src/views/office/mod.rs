@@ -106,6 +106,9 @@ pub struct OfficePage {
     full: Scene,
     /// The rows of the list, 1 for each person of `full`.
     rows: Vec<ListRow>,
+    /// The names for a screen reader, 1 for each person of `scene`. A room with many agents has other people
+    /// on the map than in the list.
+    map_rows: Vec<ListRow>,
     list_scroll: ScrollHandle,
     /// The slug and the name of each project of the app, and the slug of the open project.
     projects: Vec<(String, String)>,
@@ -113,6 +116,8 @@ pub struct OfficePage {
     menu_open: bool,
     walkers: Walkers,
     art: Art,
+    /// The next data is the first since the page came on the screen, so it starts no walk.
+    fresh: bool,
     /// The start of the animation clock, and the time of the last frame.
     clock: Option<(Instant, Instant)>,
     /// Waits for the next picture of people who type or read.
@@ -149,12 +154,14 @@ impl OfficePage {
             scene: scene(&empty, map::CAPACITY),
             full: scene(&empty, Capacity::NO_LIMIT),
             rows: Vec::new(),
+            map_rows: Vec::new(),
             list_scroll: ScrollHandle::new(),
             projects: Vec::new(),
             project: None,
             menu_open: false,
             walkers: Walkers::default(),
             art: Art::default(),
+            fresh: true,
             clock: None,
             calm: None,
             camera: Camera { zoom: 1.0, x: 0.0, y: 0.0 },
@@ -174,12 +181,14 @@ impl OfficePage {
     /// Takes the slug and the data of the project. The scene is built again only when 1 of them changed.
     pub fn set_input(&mut self, project: &str, input: OfficeInput, cx: &mut Context<Self>) {
         let new_project = self.project.as_deref() != Some(project);
+        let fresh = std::mem::take(&mut self.fresh);
         if !new_project && self.input.as_ref() == Some(&input) {
             return;
         }
         self.scene = scene(&input, map::CAPACITY);
         self.full = scene(&input, Capacity::NO_LIMIT);
         self.rows = list::list_rows(&self.full, self.clock_text);
+        self.map_rows = list::list_rows(&self.scene, self.clock_text);
         let now = cx.background_executor().now();
         if let Some((_, last)) = &mut self.clock {
             if now.duration_since(*last) > PAUSE {
@@ -190,13 +199,27 @@ impl OfficePage {
         }
         // The people of a new project, and of the first picture, are in their places. Later people come in
         // through the door.
-        let still = new_project || self.clock.is_none() || cx.reduce_motion();
+        let still = new_project || fresh || self.clock.is_none() || cx.reduce_motion();
         self.walkers.update(&self.scene.people, still);
         self.project = Some(project.to_string());
+        if new_project {
+            self.focused = None;
+        }
         self.drop_lost_focus();
         self.builds += 1;
         self.input = Some(input);
         cx.notify();
+    }
+
+    /// The person goes to another page. The project, the mode and the camera stay for the way back.
+    pub fn hidden(&mut self) {
+        self.fresh = true;
+        self.clock = None;
+        self.walkers.settle();
+        self.calm = None;
+        self.pointer = None;
+        self.drag = None;
+        self.menu_open = false;
     }
 
     pub fn scene(&self) -> &Scene {
@@ -274,7 +297,7 @@ impl OfficePage {
             return Some(person.open.clone());
         }
         // No rooms: there is no project to open.
-        self.input.as_ref().filter(|input| !input.rooms.is_empty())?;
+        self.has_rooms().then_some(())?;
         let at = self.camera.to_map(self.view_point(at));
         StageKind::ALL.into_iter().find(|s| map::plate(*s).contains(at)).map(Open::Stage)
     }
@@ -310,17 +333,21 @@ impl OfficePage {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some_and(|d| !d.moved)
-            && let Some(open) = self.open_at(e.position)
-        {
+        if self.drag.take().is_none_or(|d| d.moved) {
+            return;
+        }
+        if let Some(open) = self.open_at(e.position) {
             cx.emit(OfficeEvent::Open(open));
+        } else {
+            self.focused = None;
+            cx.notify();
         }
     }
 
     fn scrolled(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = e.delta.pixel_delta(window.line_height());
         if e.modifiers.platform {
-            self.camera.zoom_at((f32::from(d.y) * 0.01).exp(), self.view_point(e.position));
+            self.camera.zoom_at((f32::from(d.y) * 0.01).exp(), self.view_point(e.position), self.view_size());
         } else {
             self.camera.pan((f32::from(d.x), f32::from(d.y)), self.view_size());
         }
@@ -329,34 +356,50 @@ impl OfficePage {
     }
 
     fn pinched(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.camera.zoom_at(1.0 + e.delta, self.view_point(e.position));
+        self.camera.zoom_at(1.0 + e.delta, self.view_point(e.position), self.view_size());
         cx.notify();
     }
 
     /// Zooms around the pointer, or around the middle when the pointer is not on the map.
     fn zoom_key(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::List {
+            return;
+        }
         let at = window.mouse_position();
         let at = if self.view.contains(&at) { at } else { self.view.center() };
-        self.camera.zoom_at(factor, self.view_point(at));
+        self.camera.zoom_at(factor, self.view_point(at), self.view_size());
         cx.notify();
     }
 
     fn fit(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Mode::List {
+            return;
+        }
         self.camera = Camera::fit(self.view_size());
         cx.notify();
     }
 
-    /// The people that the focus keys go through, in scene order.
-    fn people(&self) -> &[Person] {
-        match self.mode {
-            Mode::Map => &self.scene.people,
-            Mode::List => &self.full.people,
-        }
+    fn has_rooms(&self) -> bool {
+        self.input.as_ref().is_some_and(|input| !input.rooms.is_empty())
     }
 
-    /// The focus is only on a person that the page shows.
+    /// The ids that the focus keys go through: the people of the map, or the lines of the list in their order.
+    /// The id of a heading is the folder name of its stage.
+    fn stops(&self) -> Vec<String> {
+        if self.mode == Mode::Map {
+            return self.scene.people.iter().map(|p| p.id.clone()).collect();
+        }
+        let rooms = self.full.rooms.iter().filter(|_| self.has_rooms());
+        let lines = rooms.flat_map(|room| {
+            let people = self.rows.iter().filter(|r| r.stage == room.stage).map(|r| r.id.clone());
+            std::iter::once(room.stage.dir_name().to_string()).chain(people)
+        });
+        lines.collect()
+    }
+
+    /// The focus is only on something that the page shows.
     fn drop_lost_focus(&mut self) {
-        if self.focused.as_ref().is_some_and(|id| !self.people().iter().any(|p| p.id == *id)) {
+        if self.focused.as_ref().is_some_and(|id| !self.stops().contains(id)) {
             self.focused = None;
         }
     }
@@ -377,26 +420,30 @@ impl OfficePage {
     }
 
     /// Moves the focus to the next person in a state, after the focused person. It goes around.
-    /// A stage that waits with the label on its name plate gives the first person of its room.
+    /// A stage that waits with the label on its name plate gives its heading in the list. On the map it gives
+    /// the first person of its room, or the plate when nobody is there.
     pub fn focus_count(&mut self, kind: CountKind, cx: &mut Context<Self>) {
         let scene = if self.mode == Mode::Map { &self.scene } else { &self.full };
-        let people = &scene.people;
-        let plate = |p: &Person| scene.rooms.iter().any(|r| r.stage == p.stage && r.plate_note.is_some());
-        let hit = |i: usize| {
-            let p = &people[i];
-            match kind {
-                CountKind::Working => p.state == PersonState::Working,
-                CountKind::Queued => p.state == PersonState::Queued,
-                CountKind::Waits => {
-                    p.state == PersonState::WaitsOnYou
-                        || (plate(p) && people.iter().position(|q| q.stage == p.stage) == Some(i))
-                }
+        let mut stops: Vec<(String, bool)> = Vec::new();
+        for room in &scene.rooms {
+            let mut plate = kind == CountKind::Waits && room.plate_note.is_some();
+            let people: Vec<&Person> = scene.people.iter().filter(|p| p.stage == room.stage).collect();
+            if self.mode == Mode::List || people.is_empty() {
+                stops.push((room.stage.dir_name().to_string(), std::mem::take(&mut plate)));
             }
-        };
-        let n = people.len();
-        let from = self.focused.as_ref().and_then(|id| people.iter().position(|p| p.id == *id)).map_or(0, |i| i + 1);
-        if let Some(i) = (0..n).map(|k| (from + k) % n).find(|i| hit(*i)) {
-            self.set_focus(people[i].id.clone(), cx);
+            for p in people {
+                let hit = match kind {
+                    CountKind::Working => p.state == PersonState::Working,
+                    CountKind::Queued => p.state == PersonState::Queued,
+                    CountKind::Waits => p.state == PersonState::WaitsOnYou || std::mem::take(&mut plate),
+                };
+                stops.push((p.id.clone(), hit));
+            }
+        }
+        let from = self.focused.as_ref().and_then(|id| stops.iter().position(|(s, _)| s == id)).map_or(0, |i| i + 1);
+        let (before, after) = stops.split_at(from);
+        if let Some((id, _)) = after.iter().chain(before).find(|(_, hit)| *hit) {
+            self.set_focus(id.clone(), cx);
         }
     }
 
@@ -500,7 +547,11 @@ impl OfficePage {
             })))
         };
         let body = v_flex()
+            .id("office-menu")
+            .debug_selector(|| "office-menu".into())
             .occlude()
+            .max_h(px(320.0))
+            .overflow_y_scroll()
             .min_w(px(180.0))
             .p_1()
             .gap_0p5()
@@ -514,13 +565,15 @@ impl OfficePage {
         deferred(anchored().snap_to_window_with_margin(px(8.0)).child(body)).with_priority(3).into_any_element()
     }
 
-    /// The Escape key of the app closes the list of the projects first. With no list, the key is for the app.
-    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.menu_open {
+    /// The Escape key of the app closes the list of the projects first, and then the card of the focus.
+    /// With none of them, the key is for the app.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_open {
+            self.menu_open = false;
+            window.focus(&self.focus, cx);
+        } else if self.focused.take().is_none() {
             return cx.propagate();
         }
-        self.menu_open = false;
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -534,13 +587,6 @@ impl OfficePage {
         deferred(back).with_priority(2).into_any_element()
     }
 
-    /// The position of a row in the children of the list. Each stage with rows has a heading before its rows.
-    fn list_index(&self, id: &str) -> Option<usize> {
-        let at = self.rows.iter().position(|r| r.id == id)?;
-        let headings = self.rows[..=at].chunk_by(|a, b| a.stage == b.stage).count();
-        Some(at + headings)
-    }
-
     /// The person with the ring and the card: under the pointer, or else with the keyboard focus.
     fn marked(&self) -> Option<&str> {
         self.hover.as_deref().or(self.focused.as_deref())
@@ -549,64 +595,76 @@ impl OfficePage {
     /// Moves the focus to the next person or to the person before. Past the last person it goes through the
     /// buttons of the window, and then it comes back to the people.
     fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let people = self.people();
-        let at = self.focused.as_ref().and_then(|id| people.iter().position(|p| p.id == *id));
+        let stops = self.stops();
+        let at = self.focused.as_ref().and_then(|id| stops.iter().position(|s| s == id));
         let on_people = self.focus.is_focused(window) && !self.menu_open;
         let next = match (at, forward) {
-            (Some(i), true) => people.get(i + 1),
-            (Some(i), false) => i.checked_sub(1).map(|i| &people[i]),
-            (None, true) => people.first(),
-            (None, false) => people.last(),
+            (Some(i), true) => stops.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).map(|i| &stops[i]),
+            (None, true) => stops.first(),
+            (None, false) => stops.last(),
         };
         if let Some(next) = next.filter(|_| on_people) {
-            return self.set_focus(next.id.clone(), cx);
+            return self.set_focus(next.clone(), cx);
         }
         if forward {
             window.focus_next(cx);
         } else {
             window.focus_prev(cx);
         }
-        let end = if forward { people.first() } else { people.last() };
-        let end = end.filter(|_| self.focus.is_focused(window)).map(|p| p.id.clone());
         self.focused = None;
-        if let Some(id) = end {
-            self.set_focus(id, cx);
+        let end = if forward { stops.first() } else { stops.last() };
+        if let Some(id) = end.filter(|_| self.focus.is_focused(window)) {
+            self.set_focus(id.clone(), cx);
         }
         cx.notify();
     }
 
-    /// Puts the focus on a person and moves the camera when the person is outside the view.
+    /// Puts the focus on a person or a stage, and moves the camera or the list when it is outside the view.
     fn set_focus(&mut self, id: String, cx: &mut Context<Self>) {
         // The keys now say who has the ring, not a pointer that rests on the map.
         self.pointer = None;
         if self.mode == Mode::List {
-            if let Some(at) = self.list_index(&id) {
+            // Each stop is 1 child of the list.
+            if let Some(at) = self.stops().iter().position(|s| *s == id) {
                 self.list_scroll.scroll_to_item(at);
             }
-        } else if let Some(w) = self.walkers.get(&id) {
-            // With space for the speech bubble and the name tag.
-            let b = w.body();
-            let block = map::Rect { x: b.x - b.w / 2.0, y: b.y - 24.0, w: b.w * 2.0, h: b.h + 44.0 };
-            self.camera.keep_visible(block, self.view_size());
+        } else {
+            // Where the person is going, with space for the speech bubble and the name tag.
+            let block = self.walkers.get(&id).map(|w| map::Rect {
+                x: w.spot.x - map::PERSON_W,
+                y: w.spot.y - map::PERSON_H - 24.0,
+                w: map::PERSON_W * 2.0,
+                h: map::PERSON_H + 44.0,
+            });
+            if let Some(block) = block.or_else(|| stage_of(&id).map(map::plate)) {
+                self.camera.keep_visible(block, self.view_size());
+            }
         }
         self.focused = Some(id);
         cx.notify();
     }
 
     fn open_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) {
+        if self.menu_open || !self.focus.is_focused(window) {
             // The key is for the button with the focus.
             return cx.propagate();
         }
-        let open = self.focused.as_ref().and_then(|id| self.people().iter().find(|p| p.id == *id));
-        if let Some(open) = open.map(|p| p.open.clone()) {
+        // On the map, the person with the ring.
+        let (id, scene) = match self.mode {
+            Mode::Map => (self.marked(), &self.scene),
+            Mode::List => (self.focused.as_deref(), &self.full),
+        };
+        let Some(id) = id else { return };
+        let person = scene.people.iter().find(|p| p.id == id).map(|p| p.open.clone());
+        if let Some(open) = person.or_else(|| stage_of(id).map(Open::Stage)) {
             cx.emit(OfficeEvent::Open(open));
         }
     }
 
-    /// The list view: a heading for each stage with people, and 1 row for each person.
+    /// The list view: a heading for each stage, and 1 row for each person.
     fn list(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = v_flex()
+        let list = v_flex()
             .id("office-list")
             .track_focus(&self.focus)
             .flex_1()
@@ -619,46 +677,60 @@ impl OfficePage {
             .px_6()
             .pb_4()
             .text_sm();
-        if self.rows.is_empty() {
+        if !self.has_rooms() {
             return list.child(div().pt_4().text_color(t.mute).child("Nobody is in the office.")).into_any_element();
         }
-        let mut stage = None;
-        for row in &self.rows {
-            if stage != Some(row.stage) {
-                stage = Some(row.stage);
-                let heading =
-                    div().w_full().max_w(LIST_WIDTH).pt_4().pb_1().px_2().text_xs().font_weight(FontWeight::SEMIBOLD);
-                list = list.child(heading.text_color(t.mute).child(row.stage.label()));
+        let mut lines = Vec::new();
+        for room in &self.full.rooms {
+            let text = list::heading(room);
+            let note = room.plate_note.map(|note| format!("Waits on you: {note}"));
+            let label = [Some(text.clone()), note.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let id = room.stage.dir_name();
+            let heading = self.line(id.to_string(), format!("office-room-{id}"), Open::Stage(room.stage), t, cx);
+            lines.push(
+                heading
+                    .aria_label(label)
+                    .mt_3()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().min_w_0().truncate().text_color(t.mute).child(text))
+                    .children(note.map(|note| div().flex_none().text_color(t.warn).child(note))),
+            );
+            for row in self.rows.iter().filter(|r| r.stage == room.stage) {
+                let dots = h_flex().flex_none().gap_1().children(row.dots.iter().map(|d| run_dot(dot_state(*d), t)));
+                let line = self.line(row.id.clone(), format!("office-row-{}", row.id), row.open.clone(), t, cx);
+                lines.push(
+                    line.aria_label(row.label())
+                        .child(div().w(px(220.0)).flex_none().truncate().text_color(t.ink).child(row.title.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.mute).child(row.detail.clone()))
+                        .child(dots),
+                );
             }
-            let (id, open) = (row.id.clone(), row.open.clone());
-            let selector = format!("office-row-{}", row.id);
-            let dots = h_flex().flex_none().gap_1().children(row.dots.iter().map(|d| run_dot(dot_state(*d), t)));
-            let line = h_flex()
-                .id(SharedString::from(row.id.clone()))
-                .debug_selector(|| selector)
-                .role(Role::ListItem)
-                .aria_label(row.label())
-                .flex_none()
-                .h(px(32.0))
-                .w_full()
-                .max_w(LIST_WIDTH)
-                .px_2()
-                .gap_3()
-                .rounded(t.radius_btn)
-                .cursor_pointer()
-                .hover(|s| s.bg(t.soft))
-                .when(self.focused.as_ref() == Some(&row.id), |d| d.bg(t.wash))
-                .child(div().w(px(220.0)).flex_none().truncate().text_color(t.ink).child(row.title.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_color(t.mute).child(row.detail.clone()))
-                .child(dots)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.focused = Some(id.clone());
-                    cx.emit(OfficeEvent::Open(open.clone()));
-                    cx.notify();
-                }));
-            list = list.child(line);
         }
-        list.into_any_element()
+        list.children(lines).into_any_element()
+    }
+
+    /// 1 line of the list. A click on it gives it the focus and opens its work.
+    fn line(&self, id: String, selector: String, open: Open, t: Tokens, cx: &mut Context<Self>) -> Stateful<Div> {
+        h_flex()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| selector)
+            .role(Role::ListItem)
+            .flex_none()
+            .h(px(32.0))
+            .w_full()
+            .max_w(LIST_WIDTH)
+            .px_2()
+            .gap_3()
+            .rounded(t.radius_btn)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.soft))
+            .when(self.focused.as_ref() == Some(&id), |d| d.bg(t.wash))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.focused = Some(id.clone());
+                cx.emit(OfficeEvent::Open(open.clone()));
+                cx.notify();
+            }))
     }
 
     /// The map: 1 canvas, and above it 1 empty element for each person, so a screen reader has their names.
@@ -701,7 +773,7 @@ impl OfficePage {
             .on_scroll(cx.listener(Self::scrolled))
             .on_pinch(cx.listener(Self::pinched))
             .child(picture.size_full())
-            .children(self.rows.iter().filter_map(name))
+            .children(self.map_rows.iter().filter_map(name))
             .children(self.card(t))
             .into_any_element()
     }
@@ -787,6 +859,11 @@ impl OfficePage {
     }
 }
 
+/// The stage of the id of a heading.
+fn stage_of(id: &str) -> Option<StageKind> {
+    StageKind::ALL.into_iter().find(|s| s.dir_name() == id)
+}
+
 fn dot_state(dot: Dot) -> RunDot {
     match dot {
         Dot::Waiting => RunDot::Waiting,
@@ -819,7 +896,7 @@ impl Render for OfficePage {
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.step_focus(true, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPrev, window, cx| this.step_focus(false, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFocused, window, cx| this.open_focused(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseSheet, window, cx| this.close_menu(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseSheet, window, cx| this.escape(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleList, _, cx| this.toggle_list(cx)))
             .child(self.strip(t, cx))
             .child(body)
@@ -839,7 +916,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
     use sdp_core::StageKind;
-    use sdp_core::office::{Counts, OfficeInput, Open, PersonState, Place, map};
+    use sdp_core::office::{AgentFace, Counts, Dot, OfficeInput, OfficeRun, Open, PersonState, Place, map};
 
     use super::{CloseSheet, CountKind, Mode, OfficeEvent, OfficePage, Walkers, bind_keys, camera, count_texts, demo};
 
@@ -926,7 +1003,16 @@ mod tests {
         page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
         cx.run_until_parked();
         assert!(moving(cx));
-        // No frame for a long time in a walk: the page was not on the screen.
+        // The person goes to another page and comes back: the data of now shows with no walk.
+        page.update(cx, |p, _| p.hidden());
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
+        assert!(!moving(cx));
+        page.update(cx, |p, cx| p.set_input("acme-crm", demo::input(), cx));
+        cx.run_until_parked();
+        assert!(moving(cx));
+        // No frame for a long time in a walk: another window covered the app.
         cx.executor().advance_clock(super::PAUSE * 2);
         page.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -939,6 +1025,168 @@ mod tests {
         page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(true, &[]), cx));
         let out = page.read_with(cx, |p, _| p.walkers.get("03-prototype/run/r12").is_some());
         assert!(!out, "the walk to the door is over");
+    }
+
+    #[gpui_kit::test]
+    fn a_page_that_is_left_forgets_the_pointer_and_closes_its_menu(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let at = page.read_with(cx, |p, _| p.person_point("02-feature-lock/product-manager").unwrap());
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        page.update(cx, |p, _| {
+            assert!(p.hover.is_some());
+            p.menu_open = true;
+            p.hidden();
+        });
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert_eq!((p.hover.clone(), p.menu_open), (None, false)));
+    }
+
+    #[gpui_kit::test]
+    fn the_card_of_the_focus_goes_with_a_click_escape_or_another_project(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        let app_keys = Rc::new(Cell::new(0));
+        let count = app_keys.clone();
+        cx.update(|_, cx| {
+            crate::shell::actions::bind_keys(cx);
+            cx.on_action(move |_: &CloseSheet, _| count.set(count.get() + 1));
+        });
+        let focused = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.focused.is_some());
+        let room = map::room(StageKind::FeatureLock);
+        let floor = page.read_with(cx, |p, _| p.window_point((room.x + room.w / 2.0, room.y + room.h * 0.45)));
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx));
+        cx.simulate_click(floor, Modifiers::none());
+        assert!(!focused(cx) && events.borrow().is_empty());
+        cx.simulate_keystrokes("tab escape");
+        assert_eq!((focused(cx), app_keys.get()), (false, 0));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(app_keys.get(), 1);
+        // The next project has the same agent.
+        cx.simulate_keystrokes("tab");
+        page.update(cx, |p, cx| p.set_input("beta", demo::input(), cx));
+        assert!(!focused(cx));
+    }
+
+    #[gpui_kit::test]
+    fn enter_opens_the_person_with_the_ring(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        cx.simulate_keystrokes("tab");
+        // Not while the list of the projects covers the page.
+        page.update(cx, |p, _| p.menu_open = true);
+        cx.simulate_keystrokes("enter");
+        assert!(events.borrow().is_empty());
+        page.update(cx, |p, _| p.menu_open = false);
+        let at = page.read_with(cx, |p, _| p.person_point("03-prototype/run/r12").unwrap());
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        page.read_with(cx, |p, _| assert_eq!(p.marked(), Some("03-prototype/run/r12")));
+        cx.simulate_keystrokes("enter");
+        let run = Open::Run { stage: StageKind::Prototype, chat: None, run_id: "r12".into() };
+        assert_eq!(*events.borrow(), [OfficeEvent::Open(run)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_camera_shows_where_a_walking_person_goes(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::small(false, &[]));
+        cx.simulate_resize(size(px(500.0), px(300.0)));
+        page.update(cx, |p, cx| {
+            p.set_input("acme-crm", demo::input(), cx);
+            p.camera.zoom_at(camera::ZOOM_MAX, (0.0, 0.0), p.view_size());
+            let id = "03-prototype/run/r12";
+            p.set_focus(id.into(), cx);
+            let walker = p.walkers.get(id).unwrap();
+            assert!(walker.heading().is_some());
+            assert!(p.view.contains(&p.window_point((walker.spot.x, walker.spot.y - map::PERSON_H / 2.0))));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn each_person_on_the_map_has_a_name_for_a_screen_reader(cx: &mut TestAppContext) {
+        let mut input = demo::small(false, &[]);
+        let last = input.rooms[0].agents[1].clone();
+        input.rooms[0].agents.extend((0..8).map(|i| AgentFace { id: format!("more-{i}"), ..last.clone() }));
+        let mut run = demo::input().runs.remove(0);
+        (run.stage, run.agent) = (StageKind::Discuss, Some("more-7".into()));
+        input.runs = vec![OfficeRun { state: Dot::Running, ended_at: None, ..run }];
+        let (page, _events, cx) = open(cx, input);
+        page.read_with(cx, |p, _| {
+            assert!(p.scene.people.iter().any(|x| x.own_run), "agent 10 has no desk on the map");
+            for person in &p.scene.people {
+                assert!(p.map_rows.iter().any(|r| r.id == person.id), "{}", person.id);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_list_has_a_heading_for_each_stage(cx: &mut TestAppContext) {
+        let mut input = demo::input();
+        // Ship waits and has nobody.
+        let wait = input.rooms[1].wait.clone();
+        input.rooms[5].agents.clear();
+        input.rooms[5].wait = wait;
+        let (page, events, cx) = open(cx, input);
+        cx.simulate_resize(size(px(1100.0), px(500.0)));
+        cx.simulate_keystrokes("l");
+        cx.run_until_parked();
+        for stage in StageKind::ALL {
+            assert!(cx.debug_bounds(selector(stage)).is_some(), "{stage:?}");
+        }
+        // The count goes to the stages that wait: a heading, or the lead who waits.
+        let next = |cx: &mut VisualTestContext| {
+            page.update(cx, |p, cx| p.focus_count(CountKind::Waits, cx));
+            cx.run_until_parked();
+            page.read_with(cx, |p, _| p.focused.clone().unwrap())
+        };
+        assert_eq!([next(cx), next(cx), next(cx)], ["01-discuss", "02-feature-lock/product-manager", "06-ship"]);
+        let heading = cx.debug_bounds(selector(StageKind::Ship)).unwrap();
+        assert!(heading.top() > px(40.0) && heading.bottom() <= px(500.0), "{heading:?}");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_click(heading.center(), Modifiers::none());
+        let ship = OfficeEvent::Open(Open::Stage(StageKind::Ship));
+        assert_eq!(*events.borrow(), [ship.clone(), ship]);
+    }
+
+    fn selector(stage: StageKind) -> &'static str {
+        match stage {
+            StageKind::Discuss => "office-room-01-discuss",
+            StageKind::FeatureLock => "office-room-02-feature-lock",
+            StageKind::Prototype => "office-room-03-prototype",
+            StageKind::PrototypeLock => "office-room-04-prototype-lock",
+            StageKind::Build => "office-room-05-build",
+            StageKind::Ship => "office-room-06-ship",
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_zoom_keys_do_nothing_in_the_list(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        cx.simulate_keystrokes("=");
+        let before = page.read_with(cx, |p, _| p.camera());
+        cx.simulate_keystrokes("l = 0 - l");
+        page.read_with(cx, |p, _| assert_eq!(p.camera(), before));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_of_projects_stays_in_the_window(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        cx.simulate_resize(size(px(1000.0), px(600.0)));
+        let projects = (0..22).map(|i| (format!("p{i}"), format!("Project {i}"))).collect();
+        page.update(cx, |p, cx| {
+            p.menu_open = true;
+            p.set_projects(projects, cx);
+        });
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("office-menu").unwrap();
+        assert!(menu.top() > px(30.0) && menu.bottom() <= px(600.0), "{menu:?}");
+        let last = |cx: &mut VisualTestContext| cx.debug_bounds("office-project-p21").unwrap();
+        assert!(last(cx).top() > menu.bottom());
+        cx.simulate_event(ScrollEvent {
+            position: menu.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-900.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(last(cx).bottom() <= menu.bottom());
     }
 
     #[gpui_kit::test]
@@ -1192,7 +1440,7 @@ mod tests {
         let (page, _events, cx) = open(cx, demo::input());
         let id = "05-build/run/r20";
         // Zoom in at the top left corner: the Build room leaves the view.
-        page.update(cx, |p, _| p.camera.zoom_at(camera::ZOOM_MAX, (0.0, 0.0)));
+        page.update(cx, |p, _| p.camera.zoom_at(camera::ZOOM_MAX, (0.0, 0.0), p.view_size()));
         page.read_with(cx, |p, _| assert!(!p.view.contains(&p.person_point(id).unwrap())));
         cx.simulate_keystrokes("shift-tab");
         page.read_with(cx, |p, _| {
@@ -1215,7 +1463,7 @@ mod tests {
             assert_eq!(p.rows.len(), p.scene().people.len() + 2);
         });
         // Tab and Enter work on the rows.
-        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_keystrokes("tab tab tab enter");
         assert_eq!(*events.borrow(), [OfficeEvent::Open(Open::Stage(StageKind::Discuss))]);
         // A click on a row opens it.
         let row = cx.debug_bounds("office-row-03-prototype/run/r12").unwrap();
@@ -1376,11 +1624,16 @@ mod tests {
         let (page, _events, cx) = open(cx, demo::input());
         let long = "Northwind field service portal for partners".to_string();
         page.update(cx, |p, cx| p.set_projects(vec![("acme-crm".into(), long)], cx));
-        for width in [900.0, 760.0, 600.0, 480.0] {
+        // The smallest window of the app gives the page 752 px.
+        for width in [900.0, 752.0, 600.0, 480.0] {
             cx.simulate_resize(size(px(width), px(500.0)));
             cx.run_until_parked();
             let mut left = px(0.0);
-            for id in ["office-project", "office-mode-map", "office-mode-list", "office-zoom-out", "office-fit"] {
+            let counts = ["office-count-working", "office-count-queued", "office-count-waits"];
+            // The numbers have no place below 600 px.
+            let counts = counts.into_iter().filter(|_| width >= 600.0);
+            let zoom = ["office-zoom-out", "office-fit"];
+            for id in ["office-project", "office-mode-map", "office-mode-list"].into_iter().chain(counts).chain(zoom) {
                 let b = cx.debug_bounds(id).unwrap();
                 assert!(b.left() >= left && b.size.width > px(20.0), "{id} at {width}: {b:?}");
                 left = b.right();

@@ -1,7 +1,7 @@
 //! The rows of the list view. Pure. A row has the same text as the hover card of its person.
 
-use sdp_core::StageKind;
-use sdp_core::office::{Dot, Open, Person, Scene};
+use sdp_core::office::{Dot, Open, Person, RoomView, Scene};
+use sdp_core::{StageKind, StageStatus};
 
 use super::card::card_text;
 
@@ -23,6 +23,26 @@ impl ListRow {
     pub fn label(&self) -> String {
         format!("{}, {}, {}", self.title, self.stage.label(), self.detail)
     }
+}
+
+pub fn state_text(status: StageStatus) -> &'static str {
+    match status {
+        StageStatus::NotStarted => "Not started",
+        StageStatus::Active => "In progress",
+        StageStatus::GatePassed => "Ready to lock",
+        StageStatus::Locked => "Locked",
+        StageStatus::Stale => "Out of date",
+    }
+}
+
+/// "01 Discuss · In progress · 72 · Needs: answers to 3 questions".
+pub fn heading(room: &RoomView) -> String {
+    let mut parts = vec![format!("{:02} {}", room.stage.index() + 1, room.stage.label())];
+    parts.push(state_text(room.status).to_string());
+    parts.extend(room.score.map(|s| s.to_string()));
+    let needs = !room.needs.is_empty() && room.status != StageStatus::NotStarted;
+    parts.extend(needs.then(|| format!("Needs: {}", room.needs)));
+    parts.join(" · ")
 }
 
 /// One row for each person, in the order of the scene. Give it a scene with `Capacity::NO_LIMIT`.
@@ -60,6 +80,14 @@ mod tests {
         // The map shows 4 of the 6 runs that wait. The list shows all 6.
         assert_eq!(rows.len(), on_map.people.len() + 2);
         assert!(rows.iter().any(|r| r.id == "03-prototype/run/r18"));
+    }
+
+    #[test]
+    fn a_heading_has_the_facts_of_the_name_plate() {
+        let texts: Vec<String> = scene(&demo::input(), Capacity::NO_LIMIT).rooms.iter().map(heading).collect();
+        assert_eq!(texts[0], "01 Discuss · Ready to lock · 86");
+        assert_eq!(texts[1], "02 Feature Lock · In progress · Needs: answers to 3 questions");
+        assert_eq!(texts[4], "05 Build · Not started");
     }
 
     #[test]
