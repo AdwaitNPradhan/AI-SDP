@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use crate::remote::redact;
+
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("git not found. Install git.")]
@@ -39,7 +41,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Output, GitError> {
 }
 
 fn failed(args: &[&str], stderr: &str) -> GitError {
-    GitError::Failed { cmd: format!("git {}", args.join(" ")), stderr: stderr.trim().to_string() }
+    GitError::Failed { cmd: redact(&format!("git {}", args.join(" "))), stderr: redact(stderr.trim()) }
 }
 
 fn ok(root: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -124,5 +126,13 @@ mod tests {
         let d = studio();
         let err = commit_all(d.path(), Path::new("no/such/path"), "x").unwrap_err();
         assert!(matches!(err, GitError::Failed { ref cmd, .. } if cmd.starts_with("git add")), "{err:?}");
+    }
+
+    #[test]
+    fn an_error_shows_no_credential() {
+        let d = studio();
+        let url = "https://person:MADE-UP@host.test/x.git";
+        let err = ok(d.path(), &["add", "--", url]).unwrap_err().to_string();
+        assert!(err.contains("host.test") && !err.contains("MADE-UP") && !err.contains("person"), "{err}");
     }
 }

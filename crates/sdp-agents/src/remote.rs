@@ -197,7 +197,8 @@ pub(crate) fn first_line(text: &str) -> String {
     redact(line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")).unwrap_or(line))
 }
 
-/// `text` with each URL and each `user@host:path` word cut to its host, because a user name can be a token.
+/// `text` with each URL and each `user@host:path` or `user:secret@host` word cut to its host, because a user name
+/// can be a token. Use it before a text is cut: a part of a URL can look like a plain word.
 pub(crate) fn redact(text: &str) -> String {
     let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
     text.split_inclusive(ends)
@@ -216,10 +217,13 @@ fn redact_word(word: &str) -> String {
         let host = login.rsplit('@').next().unwrap_or_default();
         let (host, port) = host.split_once(':').unwrap_or((host, ""));
         // A port that is not a number means that the URL is not what it seems, so its "host" can be a user name.
-        return before.to_string() + &shown(host, port.bytes().all(|b| b.is_ascii_digit()));
+        return redact_word(before) + &shown(host, port.bytes().all(|b| b.is_ascii_digit()));
     }
-    match word.rsplit_once('@').and_then(|(user, rest)| Some((user, rest.split_once(':')?))) {
-        Some((user, (host, path))) if !user.contains('/') => shown(host, true) + if path.is_empty() { ":" } else { "" },
+    let Some((user, rest)) = word.rsplit_once('@') else { return word.to_string() };
+    match rest.split_once(':') {
+        Some((host, path)) if !user.contains('/') => shown(host, true) + if path.is_empty() { ":" } else { "" },
+        // `user:secret@host` with no scheme. An email address has no colon before the `@`.
+        _ if user.contains(':') => shown(rest.split([':', '/', '?', '#']).next().unwrap_or_default(), true),
         _ => word.to_string(),
     }
 }
@@ -600,6 +604,17 @@ mod tests {
         let e = failed(&["remote", "add", "origin", "https://TOKEN@host/x.git"], "error: 'me@host:x' is bad");
         assert!(matches!(&e, GitError::Failed { cmd, stderr }
             if cmd == "git remote add origin host" && stderr == "error: 'host' is bad"));
+    }
+
+    #[test]
+    fn a_login_with_no_scheme_loses_its_secret() {
+        assert_eq!(redact("no 'person:MADE-UP@host.test/x.git' here"), "no 'host.test' here");
+        assert_eq!(redact("person:MADE-UP@host.test:22/x.git"), "host.test");
+        assert_eq!(redact("person:a/b@host.test"), "host.test");
+        assert_eq!(redact("a:MADE-UP@one.test,https://two.test/x"), "the remotetwo.test");
+        // No secret: an ssh address shows its host as before, and an email address stays.
+        assert_eq!(redact("git@host.test:team/x.git"), "host.test");
+        assert_eq!(redact("mail person@host.test at 10:30"), "mail person@host.test at 10:30");
     }
 
     #[test]
