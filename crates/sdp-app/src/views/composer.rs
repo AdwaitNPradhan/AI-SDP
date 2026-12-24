@@ -192,7 +192,7 @@ impl Composer {
         cx.notify();
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.load.clone().unwrap_or_else(|| self.input.read(cx).value().to_string())
     }
 

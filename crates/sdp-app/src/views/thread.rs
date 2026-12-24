@@ -617,14 +617,14 @@ impl ThreadView {
             CardStatus::Done if run.purpose == RunPurpose::Score => match run.review() {
                 // The cards show the open questions, so the plain list stays only on earlier cards.
                 Some(review) => self.render_score(&review, cards.is_none(), t).into_any_element(),
-                None => markdown(run).into_any_element(),
+                None => run_text(run).into_any_element(),
             },
             CardStatus::Done if run.purpose == RunPurpose::FeatureList => {
                 let n = run.structured.as_ref().and_then(|s| s["features"].as_array()).map_or(0, Vec::len);
                 let text = if n == 1 { "1 feature".to_string() } else { format!("{n} features") };
                 div().text_sm().text_color(t.mute).child(text).into_any_element()
             }
-            _ => markdown(run).into_any_element(),
+            _ => run_text(run).into_any_element(),
         };
 
         let tools = (live.tool_calls > 0).then(|| {
@@ -743,10 +743,13 @@ impl Render for ThreadView {
     }
 }
 
-/// Run text as Markdown; links that are not http(s) are drawn as plain text.
-fn markdown(run: &RunView) -> TextView {
-    TextView::markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
-        .link(|l, _| crate::state::web_link(&l.url).then(|| l.clone()))
+fn run_text(run: &RunView) -> TextView {
+    markdown(SharedString::from(format!("md-{}", run.run_id)), run.text.clone())
+}
+
+/// Text of an agent as Markdown; links that are not http(s) are drawn as plain text.
+pub fn markdown(id: SharedString, text: String) -> TextView {
+    TextView::markdown(id, text).link(|l, _| crate::state::web_link(&l.url).then(|| l.clone()))
 }
 
 #[cfg(test)]

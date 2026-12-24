@@ -12,4 +12,5 @@ pub mod setup;
 pub mod sidebar;
 pub mod summary;
 pub mod thread;
+pub mod viewer;
 pub mod workspace;

@@ -189,6 +189,10 @@ pub fn show_chat(
     {
         ws.open_chat(slug, stage, chat.place().map(str::to_string), cx);
     }
+    // SDP_SEED_VIEW=<file under artifacts/> opens it in the viewer (with SDP_SEED_REVIEW=1).
+    if let Ok(file) = std::env::var("SDP_SEED_VIEW") {
+        ws.open_file("artifacts", &file, "Payments for EU B2B", cx);
+    }
     if std::env::var_os("SDP_SEED_PICK").is_some() {
         ws.pick_chats(cx);
         for chat in ws.chats.clone().iter().take(2) {
@@ -196,6 +200,8 @@ pub fn show_chat(
         }
     }
 }
+
+const RESEARCH: &str = "# Recommendation\n\nStart with **Stripe**. It covers cards, SEPA Direct Debit and recurring invoices in one account.\n\n## Invoices and SEPA\n\nMany EU business buyers pay by bank transfer or direct debit. Offer both next to cards.\n\n| Provider | SEPA | Invoices |\n|---|---|---|\n| Stripe | yes | yes |\n| Adyen | yes | no |\n\n## Card checks (SCA)\n\nThe bank asks the buyer to confirm. `3DS2` does this.\n\n```\n# not a heading\n```\n\n## Open points\n\n- Check the fees for the country of the client.\n- Check the expected volume before you lock.\n\n## Sources\n\n- [SEPA Direct Debit](https://stripe.com/payments/sepa-debit)\n- [Invoicing](https://stripe.com/invoicing)\n- https://www.adyen.com/payment-methods\n";
 
 /// `SDP_SEED_REVIEW=1`: the thread ends with a plan review that has 3 open questions, 1 of them
 /// with a web answer, so the question cards can be looked at without a real run.
@@ -234,6 +240,8 @@ fn seed_review(stage: &std::path::Path) -> String {
     std::fs::create_dir_all(artifacts.join("answers")).expect("artifacts folder");
     std::fs::write(artifacts.join("plan-review.json"), serde_json::to_vec_pretty(&review).expect("review"))
         .expect("write review");
+    std::fs::create_dir_all(artifacts.join("research")).expect("research folder");
+    std::fs::write(artifacts.join("research/payments.md"), RESEARCH).expect("research");
     std::fs::write(artifacts.join("answers/r1-q2.json"), serde_json::to_vec_pretty(&web).expect("answer"))
         .expect("write web answer");
     let ts = Utc::now();

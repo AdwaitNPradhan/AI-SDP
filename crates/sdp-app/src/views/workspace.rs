@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,8 +25,9 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
+use super::viewer::{Viewer, ask_text, render_viewer};
 use crate::settings::Settings;
-use crate::state::{Place, header_actions};
+use crate::state::{Place, header_actions, open_args};
 use crate::theme::Tokens;
 
 actions!(sdp, [SendMessage, NextStage, PrevStage, ToggleRightPanel, CloseSheet]);
@@ -80,6 +82,8 @@ pub struct Workspace {
     /// The achievements page is open.
     pub achievements: bool,
     pub toast: Option<String>,
+    /// The file in the wide pane, in place of the right panel.
+    pub viewer: Option<Viewer>,
     /// The settings file that keeps the seen badges. None: no toasts.
     settings: Option<PathBuf>,
     seen_badges: BTreeSet<String>,
@@ -155,6 +159,7 @@ impl Workspace {
             progress: None,
             achievements: false,
             toast: None,
+            viewer: None,
             settings: None,
             seen_badges: BTreeSet::new(),
             reading: None,
@@ -289,6 +294,7 @@ impl Workspace {
                     }
                 });
                 self.view = Some(view);
+                self.refresh_viewer(&slug, stage);
                 if self.limit.as_ref().and_then(|l| l.used_pct).is_none() {
                     self.today_cost = self.engine.cost_today(&slug).unwrap_or(0.0);
                 }
@@ -428,6 +434,52 @@ impl Workspace {
     pub fn show_features(&mut self, slug: &str, cx: &mut Context<Self>) {
         self.go_to(slug, StageKind::FeatureLock, None, cx);
         self.thread.update(cx, |th, cx| th.scroll_to_features(cx));
+    }
+
+    /// Opens a file of the shown stage in the viewer. A file that it cannot draw opens in another app.
+    pub fn open_file(&mut self, sub: &'static str, file: &str, title: &str, cx: &mut Context<Self>) {
+        let Some((slug, stage)) = &self.selected else { return };
+        self.viewer = None;
+        match self.engine.read_file(slug, *stage, sub, file) {
+            Ok(Some(bytes)) => match Viewer::new(sub, file, title, &bytes) {
+                Some(viewer) => self.viewer = Some(viewer),
+                None => {
+                    let path = self.engine.stage_dir(slug, *stage).join(sub).join(file);
+                    let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
+                }
+            },
+            Ok(None) => self.notice = Some(format!("{file} is gone.")),
+            Err(e) => self.notice = Some(format!("Could not read {file}: {e}")),
+        }
+        cx.notify();
+    }
+
+    /// A run can write the open file again.
+    fn refresh_viewer(&mut self, slug: &str, stage: StageKind) {
+        let Some(v) = &self.viewer else { return };
+        if let Ok(Some(bytes)) = self.engine.read_file(slug, stage, v.sub, &v.file)
+            && let Some(new) = Viewer::new(v.sub, &v.file, &v.title, &bytes)
+            && (&new.text, &new.body) != (&v.text, &v.body)
+        {
+            self.viewer = Some(new);
+        }
+    }
+
+    pub fn show_in_finder(&self) {
+        if let (Some(v), Some((slug, stage))) = (&self.viewer, &self.selected) {
+            let path = self.engine.stage_dir(slug, *stage).join(v.sub).join(&v.file);
+            let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+        }
+    }
+
+    /// Starts a question about the open file in the box; the person writes the rest.
+    pub fn ask_about_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = &self.viewer else { return };
+        self.composer.update(cx, |c, cx| {
+            let text = ask_text(&v.title, &c.text(cx));
+            c.set_text(&text, window, cx);
+            c.focus(window, cx);
+        });
     }
 
     fn make_feature_list(&mut self, slug: &str, note: &str) {
@@ -718,6 +770,10 @@ impl Workspace {
         self.confirm = None;
         self.summary = None;
         self.picked = None;
+        // The file belongs to the stage; another chat of the same stage keeps it open.
+        if !self.is_selected(&slug, stage) {
+            self.viewer = None;
+        }
         (self.selected, self.chat) = (Some((slug, stage)), chat);
         self.refresh_view(true, cx);
         cx.notify();
@@ -774,6 +830,13 @@ impl Workspace {
             .children(chips)
             .child(self.composer.clone())
             .children(sheet);
+        if let Some(v) = &self.viewer {
+            let pane = render_viewer(v, t, cx);
+            return h_resizable("viewer")
+                .child(resizable_panel().size_range(px(420.)..Pixels::MAX).child(center))
+                .child(resizable_panel().size(px(520.)).size_range(px(360.)..Pixels::MAX).child(pane))
+                .into_any_element();
+        }
         div()
             .flex()
             .size_full()
@@ -799,6 +862,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 Some(_) => this.set_summary_open(false, cx),
                 None if this.achievements => this.show_achievements(false, cx),
+                None if this.viewer.is_some() => {
+                    this.viewer = None;
+                    cx.notify();
+                }
                 None if this.picked.is_some() => this.close_picker(cx),
                 None if this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
                 None => cx.propagate(),
@@ -1442,6 +1509,40 @@ mod tests {
         assert!(said.iter().any(|i| matches!(i, ThreadItem::Person { text, .. } if text == "split the import")));
         let runs = te.engine.runs("acme-crm").unwrap();
         assert_eq!(runs.iter().filter(|r| r.purpose == RunPurpose::FeatureList).count(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_research_file_opens_in_the_viewer(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let dir = te.engine.stage_dir("acme-crm", StageKind::Discuss).join("artifacts/research");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("billing.md"), "# Billing\nUse [Stripe](https://stripe.com).\n## Fees\nLow.").unwrap();
+        let file = "research/billing.md";
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", file, "Billing", cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            let v = ws.viewer.as_ref().unwrap();
+            assert_eq!((v.title.as_str(), v.sources.len()), ("Billing", 1));
+        });
+        // The draft stays behind the question.
+        type_in(&ws, cx, "is this right?");
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.ask_about_file(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(box_text(&ws, cx), "@product-trend-researcher about \"Billing\": is this right?");
+        // A new result shows at once.
+        std::fs::write(dir.join("billing.md"), "# Billing v2").unwrap();
+        let state = te.engine.stage_view("acme-crm", StageKind::Discuss).unwrap().state;
+        let update = EngineUpdate::Stage { project: "acme-crm".into(), stage: StageKind::Discuss, state };
+        ws.update(cx, |ws, cx| ws.apply_updates(vec![update], cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.as_ref().unwrap().text.ends_with("v2")));
+        // Escape closes it, and so does another stage.
+        cx.dispatch_action(super::CloseSheet);
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none()));
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", file, "Billing", cx));
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none()));
+        ws.update(cx, |ws, cx| ws.open_file("artifacts", "../../../project.toml", "x", cx));
+        ws.read_with(cx, |ws, _| assert!(ws.viewer.is_none() && ws.notice.is_some()));
     }
 
     /// Types into the box like a person, key by key.

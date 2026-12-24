@@ -8,16 +8,16 @@ use sdp_core::{PlanReview, RunView, StageKind, research_file};
 
 use super::parts::run_dot;
 use super::workspace::Workspace;
-use crate::state::{CardStatus, dot_of, open_args, run_hint};
+use crate::state::{CardStatus, dot_of, run_hint};
 use crate::theme::Tokens;
 
 pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Tokens, cx: &mut Context<Workspace>) -> Div {
-    let dir = ws.engine.stage_dir(slug, stage);
     let section = |title: &'static str| div().pt_2().text_xs().text_color(t.mute).child(title);
     let file_rows = |sub: &'static str, files: &[String], review: Option<&PlanReview>| {
         let mut list = v_flex().gap_px();
         for f in files {
-            let path = dir.join(sub).join(f);
+            let title = if sub == "artifacts" { artifact_title(f, review) } else { f.clone() };
+            let (file, shown) = (f.clone(), title.clone());
             let (me, project) = (ws.me.clone(), slug.to_string());
             let is_table = stage == StageKind::FeatureLock && sub == "artifacts" && f == "estimate.json";
             list = list.child(
@@ -29,14 +29,13 @@ pub fn render_right_panel(ws: &Workspace, slug: &str, stage: StageKind, t: Token
                     .cursor_pointer()
                     .hover(|d| d.bg(t.soft))
                     .truncate()
-                    .child(if sub == "artifacts" { artifact_title(f, review) } else { f.clone() })
+                    .child(shown)
                     .on_click(move |_, _, cx| {
                         // The list opens as the table that the person can change.
-                        if is_table {
-                            let _ = me.update(cx, |ws, cx| ws.show_features(&project, cx));
-                            return;
-                        }
-                        let _ = std::process::Command::new("open").args(open_args(&path)).spawn();
+                        let _ = me.update(cx, |ws, cx| match is_table {
+                            true => ws.show_features(&project, cx),
+                            false => ws.open_file(sub, &file, &title, cx),
+                        });
                     }),
             );
         }

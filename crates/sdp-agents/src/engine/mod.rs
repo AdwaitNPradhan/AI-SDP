@@ -345,6 +345,20 @@ impl Engine {
         Ok(())
     }
 
+    /// A file of a stage: `sub` is "inputs" or "artifacts". None when it does not exist.
+    pub fn read_file(
+        &self,
+        project: &str,
+        stage: StageKind,
+        sub: &str,
+        rel: &str,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        Ok(match sub {
+            "inputs" => self.studio.read_input(project, stage, rel)?,
+            _ => self.studio.read_artifact(project, stage, rel)?,
+        })
+    }
+
     /// A stage input named in the thread, if it is a plain file inside the stage folder.
     pub fn input_path(&self, project: &str, stage: StageKind, rel: &str) -> Option<PathBuf> {
         self.studio.input_path(project, stage, rel).ok()
