@@ -824,6 +824,8 @@ impl Workspace {
     }
 
     pub fn set_confirm(&mut self, confirm: Option<Confirm>, cx: &mut Context<Self>) {
+        // A question can hold the focus, and the focus goes away with it.
+        self.refocus |= confirm.is_none();
         self.confirm = confirm;
         cx.notify();
     }
@@ -848,7 +850,7 @@ impl Workspace {
 
     /// The person said yes to Lock, Pass or Unlock.
     pub fn confirmed(&mut self, what: Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm = None;
+        self.set_confirm(None, cx);
         let Some((slug, stage)) = self.selected.clone() else { return };
         match what {
             Confirm::Lock if stage == StageKind::FeatureLock && self.unsaved_features(&slug, cx) => {}
@@ -921,7 +923,7 @@ impl Workspace {
 
     pub fn open_chat(&mut self, slug: String, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
         // The focus can sit on a part of the page that goes away.
-        self.refocus |= self.page != Page::Stage || self.new_project.is_some();
+        self.refocus |= self.page != Page::Stage || self.new_project.is_some() || self.confirm.is_some();
         self.new_project = None;
         self.confirm = None;
         self.summary = None;
@@ -1223,6 +1225,32 @@ mod tests {
             assert_eq!(ws.confirm, Some(Confirm::Unlock));
             assert_eq!(ws.unlock_reason().unwrap().read(cx).value().as_ref(), "Now");
         });
+    }
+
+    /// The reason box takes the focus, and it goes away with the question.
+    #[gpui_kit::test]
+    fn the_keys_work_after_the_unlock_question(cx: &mut TestAppContext) {
+        let (te, ws, cx) = with_project(cx);
+        let studio = sdp_core::Studio::open(&te.dir.path().join("studio")).unwrap();
+        for how in ["cancel", "unlock", "next stage", "page"] {
+            let locked = sdp_core::StageState { status: StageStatus::Locked, version: 1, ..Default::default() };
+            studio.write_stage("acme-crm", StageKind::Discuss, &locked).unwrap();
+            ws.update(cx, |ws, cx| ws.select("acme-crm".into(), StageKind::Discuss, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| ws.update(cx, |ws, cx| ws.ask_unlock(window, cx)));
+            cx.run_until_parked();
+            cx.simulate_input("the client added a feature");
+            match how {
+                "cancel" => ws.update(cx, |ws, cx| ws.set_confirm(None, cx)),
+                "unlock" => cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Unlock, window, cx))),
+                "next stage" => cx.simulate_keystrokes("cmd-]"),
+                _ => cx.simulate_keystrokes("cmd-2"),
+            }
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| assert!(how == "page" || ws.confirm.is_none(), "{how}"));
+            cx.simulate_keystrokes("cmd-3");
+            ws.read_with(cx, |ws, _| assert_eq!(ws.page, crate::shell::pages::Page::Agents, "{how}"));
+        }
     }
 
     #[gpui_kit::test]
