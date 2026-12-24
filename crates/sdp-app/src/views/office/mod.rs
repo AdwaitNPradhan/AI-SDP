@@ -717,7 +717,7 @@ impl OfficePage {
             camera: self.camera,
             tokens: Tokens::get(cx),
             dark,
-            art: self.art.get(dark, cx),
+            art: self.art.get(dark, window, cx),
             time,
             rooms: self.scene.rooms.clone(),
             people: self.walkers.all().cloned().collect(),

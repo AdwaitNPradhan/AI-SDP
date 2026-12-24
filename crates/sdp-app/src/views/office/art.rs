@@ -48,19 +48,24 @@ pub struct ArtSet {
     pub people: Pictures,
 }
 
-/// Decodes each picture 1 time, at its first use.
+/// Decodes the pictures at their first use, and keeps the rooms of 1 look only. In a release build the rooms
+/// take 12 to 20 ms and the people 20 to 23 ms, so this is not work for the background.
 #[derive(Default)]
 pub struct Art {
-    day: Option<Pictures>,
-    night: Option<Pictures>,
+    /// True for the night.
+    rooms: Option<(bool, Pictures)>,
     people: Option<Pictures>,
 }
 
 impl Art {
-    pub fn get(&mut self, dark: bool, cx: &App) -> ArtSet {
-        let (slot, files) = if dark { (&mut self.night, &NIGHT) } else { (&mut self.day, &DAY) };
+    pub fn get(&mut self, dark: bool, window: &mut Window, cx: &mut App) -> ArtSet {
+        if let Some((_, old)) = self.rooms.take_if(|(night, _)| *night != dark) {
+            // Also from the memory of the graphics card.
+            old.iter().for_each(|room| cx.drop_image(room.clone(), Some(window)));
+        }
+        let files = if dark { &NIGHT } else { &DAY };
         ArtSet {
-            rooms: slot.get_or_insert_with(|| decode(files, cx)).clone(),
+            rooms: self.rooms.get_or_insert_with(|| (dark, decode(files, cx))).1.clone(),
             people: self.people.get_or_insert_with(|| decode(&PEOPLE, cx)).clone(),
         }
     }
@@ -121,6 +126,7 @@ pub fn column(w: &Walker, time: f32) -> usize {
 mod tests {
     // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
     use gpui_kit::TestAppContext;
     use sdp_core::office::map::Pose;
@@ -131,10 +137,10 @@ mod tests {
 
     #[gpui_kit::test]
     fn every_picture_decodes_and_has_the_size_of_its_grid(cx: &mut TestAppContext) {
-        cx.update(|cx| {
+        cx.add_empty_window().update(|window, cx| {
             let mut art = Art::default();
             for dark in [false, true] {
-                let set = art.get(dark, cx);
+                let set = art.get(dark, window, cx);
                 for room in set.rooms.iter() {
                     assert_eq!((room.size(0).width.0, room.size(0).height.0), (322 * 4, 160 * 4));
                 }
@@ -143,6 +149,20 @@ mod tests {
                     assert_eq!(size, (COLUMNS as i32 * 20 * 3, ROWS as i32 * 32 * 3));
                 }
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_change_of_the_look_drops_the_rooms_of_the_other_look(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut art = Art::default();
+            let day = art.get(false, window, cx);
+            let (rooms, people) = (Arc::downgrade(&day.rooms), day.people.clone());
+            drop(day);
+            assert!(Arc::ptr_eq(&rooms.upgrade().unwrap(), &art.get(false, window, cx).rooms));
+            let night = art.get(true, window, cx);
+            assert!(rooms.upgrade().is_none());
+            assert!(Arc::ptr_eq(&people, &night.people));
         });
     }
 
