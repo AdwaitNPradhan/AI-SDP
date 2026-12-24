@@ -1798,7 +1798,7 @@ pub struct Shortcut { pub id: ShortcutId, pub keys: Option<&'static str>, pub la
 
 pub const SHORTCUTS: &[Shortcut];
 pub fn shortcut(id: ShortcutId) -> &'static Shortcut;
-/// "cmd-shift-m" -> "⌘⇧M", "cmd-enter" -> "⌘↩", "cmd-," -> "⌘,".
+/// "cmd-shift-m" -> "⇧⌘M", "cmd-enter" -> "⌘↩", "cmd-," -> "⌘,".
 pub fn display_keys(keys: &str) -> String;
 ```
 
