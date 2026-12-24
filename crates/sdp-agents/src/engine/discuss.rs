@@ -96,7 +96,9 @@ pub(super) fn after_score(
     };
     let round = score_round(engine, project, stage)?;
     let taken = answered(engine, project, stage)?;
-    rename_answered(&mut review, &info.answered, taken, round);
+    // A damaged earlier review gives no names, and it must not stop this one.
+    let before = read_review(engine, project, stage).ok().flatten();
+    rename_answered(&mut review, before.as_ref(), &info.answered, taken, round);
     let pretty = serde_json::to_string_pretty(&review).map_err(|e| sdp_core::StoreError::Json(e.to_string()))?;
     engine.studio.write_artifact(project, stage, REVIEW_JSON, pretty.as_bytes())?;
     engine.studio.write_artifact(project, stage, &format!("reviews/round-{round}.json"), pretty.as_bytes())?;
@@ -127,11 +129,23 @@ pub(super) fn after_score(
 /// The critic knew the answer and asks again, so the answer was not enough. An old id would hide
 /// the question from the person: it gets the first free id of this round. `known` holds the answers
 /// from before the run: one that came during the run still counts.
-fn rename_answered(review: &mut PlanReview, known: &BTreeSet<String>, mut taken: BTreeSet<String>, round: u32) {
-    taken.extend(review.questions.iter().map(|q| q.id.clone()));
+/// The critic never learns the new id. When it repeats the question, the question keeps the id that
+/// it got in the review `before`: the card keeps its text, and the web is not searched again.
+fn rename_answered(
+    review: &mut PlanReview,
+    before: Option<&PlanReview>,
+    known: &BTreeSet<String>,
+    mut taken: BTreeSet<String>,
+    round: u32,
+) {
+    let mut used: BTreeSet<String> = review.questions.iter().map(|q| q.id.clone()).collect();
+    taken.extend(used.iter().cloned());
     for q in review.questions.iter_mut().filter(|q| known.contains(&q.id)) {
-        let free = (1..).map(|n| format!("r{round}-q{n}")).find(|id| !taken.contains(id));
-        q.id = free.expect("unbounded range");
+        let mut old = before.iter().flat_map(|r| &r.questions).filter(|o| o.text == q.text).map(|o| &o.id);
+        let kept = old.find(|id| !known.contains(*id) && !used.contains(*id)).cloned();
+        let mut free = (1..).map(|n| format!("r{round}-q{n}")).filter(|id| !taken.contains(id));
+        q.id = kept.or_else(|| free.next()).expect("unbounded range");
+        used.insert(q.id.clone());
         taken.insert(q.id.clone());
     }
 }

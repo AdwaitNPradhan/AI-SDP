@@ -145,6 +145,10 @@ async fn run(
         }
     }
 
+    // The file writes in the background: without this the last line can come after the end of the run.
+    if let Some(f) = raw.as_mut() {
+        let _ = f.flush().await;
+    }
     let status = tokio::select! {
         s = child.wait() => s.ok(),
         _ = &mut deadline => {
