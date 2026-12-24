@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_core::{Memory, StageKind};
 
+use super::achievements::render_xp;
 use super::parts::stage_dots;
 use super::workspace::Workspace;
 use crate::state::{current_stage, stage_mark, status_name};
@@ -93,6 +94,7 @@ pub fn render_sidebar(ws: &Workspace, t: Tokens, cx: &mut Context<Workspace>) ->
                 .label("+ Project")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
         )
+        .children(render_xp(ws, t, cx))
 }
 
 /// The chats of the shown stage, and how to start another one.

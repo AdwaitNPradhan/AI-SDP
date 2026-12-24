@@ -115,9 +115,20 @@ fn seed_features(engine: &Engine, stage: &std::path::Path, slug: &str) {
         studio.append_thread(slug, StageKind::FeatureLock, &e).expect("thread line");
     }
     engine.save_estimate(slug, list).expect("list");
+    let log = sdp_core::EventLog::new(&studio.project_dir(slug), "seed");
+    let events = [
+        (3, sdp_core::EventKind::ScoreRecorded, serde_json::json!({ "total": 92 })),
+        (2, sdp_core::EventKind::AnswersSubmitted, serde_json::json!({ "count": 6 })),
+        (1, sdp_core::EventKind::StageLocked, serde_json::json!({ "version": 1, "score": 92, "open_questions": 0 })),
+    ];
+    for (days, kind, data) in events {
+        let ts = Utc::now() - chrono::Duration::days(days);
+        let (project, run_id) = (slug.to_string(), None);
+        log.append(&sdp_core::Event { ts, project, stage: StageKind::Discuss, run_id, kind, data }).expect("event");
+    }
 }
 
-/// SDP_SEED_FEATURES=1 opens Feature Lock; SDP_SEED_FEATURES=open also opens the first feature.
+/// SDP_SEED_FEATURES=1 opens Feature Lock; =open also opens the first feature, =badges the achievements page.
 pub fn show_features(
     ws: &mut crate::views::workspace::Workspace,
     cx: &mut gpui_kit::Context<crate::views::workspace::Workspace>,
@@ -125,6 +136,11 @@ pub fn show_features(
     let Ok(how) = std::env::var("SDP_SEED_FEATURES") else { return };
     let Some((slug, _)) = ws.selected.clone() else { return };
     ws.show_features(&slug, cx);
+    if how == "badges" {
+        ws.show_achievements(true, cx);
+        // Before the first frame: macOS draws no later frame while another window covers the app.
+        ws.set_progress(ws.engine.progress().expect("progress"), cx);
+    }
     if how == "open" {
         let table = ws.thread.read(cx).table();
         table.update(cx, |t, cx| t.toggle("f1", cx));

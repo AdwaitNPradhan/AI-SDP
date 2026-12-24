@@ -1,14 +1,19 @@
 //! The main window: sidebar on the left, the selected stage on the right.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sdp_agents::{AgentEvent, Engine, EngineUpdate, PersonMessage, ProjectSummary, StageView};
+use sdp_core::game::Progress;
 use sdp_core::{ChatMeta, Memory, RowKey, StageKind, StageStatus, Step, StepAction, Summary, ThreadEntry};
 
+use super::achievements::{new_badges, render_achievements, render_toast, toast_text};
 use super::composer::{Composer, ComposerEvent};
 use super::feature_table::FeatureTableEvent;
 use super::header::render_header;
@@ -19,6 +24,7 @@ use super::right_panel::render_right_panel;
 use super::sidebar::render_sidebar;
 use super::summary::{render_chips, render_sheet};
 use super::thread::{ThreadEvent, ThreadView};
+use crate::settings::Settings;
 use crate::state::{Place, header_actions};
 use crate::theme::Tokens;
 
@@ -69,6 +75,16 @@ pub struct Workspace {
     pub steps: Vec<Step>,
     /// Where the open project stands; read while the sheet is open.
     pub summary: Option<Summary>,
+    /// XP, streak and badges; read again after each event that can change them.
+    pub progress: Option<Progress>,
+    /// The achievements page is open.
+    pub achievements: bool,
+    pub toast: Option<String>,
+    /// The settings file that keeps the seen badges. None: no toasts.
+    settings: Option<PathBuf>,
+    seen_badges: BTreeSet<String>,
+    reading: Option<Task<()>>,
+    toast_timer: Option<Task<()>>,
     pub me: WeakEntity<Workspace>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -136,6 +152,13 @@ impl Workspace {
             today_cost: 0.0,
             steps: vec![],
             summary: None,
+            progress: None,
+            achievements: false,
+            toast: None,
+            settings: None,
+            seen_badges: BTreeSet::new(),
+            reading: None,
+            toast_timer: None,
             focus,
             me: cx.weak_entity(),
             _subs: vec![sub, cards_sub, table_sub, thread_sub],
@@ -145,6 +168,63 @@ impl Workspace {
             ws.select(p.config.slug.clone(), StageKind::Discuss, cx);
         }
         ws
+    }
+
+    /// Shows a toast for each badge that is new for this person.
+    pub fn watch_badges(&mut self, settings: PathBuf, cx: &mut Context<Self>) {
+        self.seen_badges = Settings::load_from(&settings).map(|s| s.seen_badges).unwrap_or_default();
+        self.settings = Some(settings);
+        self.read_progress(cx);
+    }
+
+    /// Reads the events of all projects away from the UI thread. The short wait puts many changes
+    /// into 1 read.
+    fn read_progress(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let progress = cx.background_spawn(async move { engine.progress() }).await;
+            let _ = this.update(cx, |this, cx| match progress {
+                Ok(progress) => this.set_progress(progress, cx),
+                Err(e) => {
+                    this.notice = Some(format!("Could not read the achievements: {e}"));
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn set_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
+        let new = new_badges(&progress.badges, &self.seen_badges);
+        if let Some(path) = self.settings.as_ref().filter(|_| !new.is_empty()) {
+            self.toast = Some(toast_text(&new));
+            self.seen_badges.extend(new.iter().map(|b| b.id.to_string()));
+            let saved = Settings::load_from(path).map(|mut s| {
+                s.seen_badges.extend(self.seen_badges.iter().cloned());
+                s.save_to(path)
+            });
+            if let Some(Err(e)) = saved {
+                self.notice = Some(format!("Could not save the settings: {e}"));
+            }
+            self.toast_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toast = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.progress = Some(progress);
+        cx.notify();
+    }
+
+    pub fn show_achievements(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.achievements = open;
+        if open {
+            (self.new_project, self.summary) = (None, None);
+            self.read_progress(cx);
+        }
+        cx.notify();
     }
 
     /// Reads the selected stage again. `with_thread` also rebuilds the thread rows from disk.
@@ -295,7 +375,7 @@ impl Workspace {
         self.summary = None;
         if open && let Some((slug, _)) = &self.selected {
             match self.engine.summary(slug) {
-                Ok(s) => self.summary = Some(s),
+                Ok(s) => (self.summary, self.achievements) = (Some(s), false),
                 Err(e) => self.notice = Some(format!("Could not read the summary: {e}")),
             }
         }
@@ -497,6 +577,15 @@ impl Workspace {
 
     pub fn apply_updates(&mut self, updates: Vec<EngineUpdate>, cx: &mut Context<Self>) {
         let (mut reload, mut refresh, mut steps) = (false, false, false);
+        // Only these can come with an event that gives XP.
+        let earns = |u: &EngineUpdate| match u {
+            EngineUpdate::Stage { .. } | EngineUpdate::ProjectsChanged => true,
+            EngineUpdate::Thread { entry, .. } => !matches!(entry, ThreadEntry::System { .. }),
+            _ => false,
+        };
+        if updates.iter().any(earns) {
+            self.read_progress(cx);
+        }
         let open = self.selected.as_ref().map(|(slug, _)| slug.clone());
         for u in updates {
             match u {
@@ -625,6 +714,7 @@ impl Workspace {
 
     pub fn open_chat(&mut self, slug: String, stage: StageKind, chat: Option<String>, cx: &mut Context<Self>) {
         self.new_project = None;
+        self.achievements = false;
         self.confirm = None;
         self.summary = None;
         self.picked = None;
@@ -649,6 +739,7 @@ impl Workspace {
             },
         });
         self._subs.push(sub);
+        self.achievements = false;
         self.new_project = Some(form);
         cx.notify();
     }
@@ -656,6 +747,9 @@ impl Workspace {
     fn render_main(&mut self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         if let Some(form) = &self.new_project {
             return div().size_full().child(form.clone()).into_any_element();
+        }
+        if self.achievements {
+            return render_achievements(self, t, cx);
         }
         let Some((slug, stage)) = &self.selected else {
             return v_flex()
@@ -704,6 +798,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_right_panel(cx)))
             .on_action(cx.listener(|this, _: &CloseSheet, _, cx| match this.summary {
                 Some(_) => this.set_summary_open(false, cx),
+                None if this.achievements => this.show_achievements(false, cx),
                 None if this.picked.is_some() => this.close_picker(cx),
                 None if this.composer.update(cx, |c, cx| c.cancel_edit(cx)) => {}
                 None => cx.propagate(),
@@ -711,12 +806,14 @@ impl Render for Workspace {
             .bg(t.bg)
             .text_color(t.ink)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(render_sidebar(self, t, cx))
-                    .child(div().flex_1().min_w_0().child(main)),
+                div().flex().flex_1().min_h_0().child(render_sidebar(self, t, cx)).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(main)
+                        .children(self.toast.clone().map(|text| render_toast(text, t))),
+                ),
             )
             .children(
                 self.notice.clone().map(|n| div().px_6().py_1p5().bg(t.warn_bg).text_xs().text_color(t.warn).child(n)),
@@ -1204,6 +1301,60 @@ mod tests {
         ws.update(cx, |ws, cx| ws.select(slug.into(), stage, cx));
         cx.run_until_parked();
         (te, ws, cx)
+    }
+
+    /// Lets the timers of the app run out.
+    fn wait(cx: &mut gpui_kit::VisualTestContext, ms: u64) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn toast_marks_seen(cx: &mut TestAppContext) {
+        use crate::settings::Settings;
+        let (mut te, ws, cx) = with_features(cx);
+        let path = te.dir.path().join("settings.toml");
+        Settings::new(te.dir.path().join("studio")).save_to(&path).unwrap();
+        ws.update(cx, |ws, cx| ws.watch_badges(path.clone(), cx));
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.toast, None);
+            assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 0)]);
+        });
+        let table = table(&ws, cx);
+        table.update(cx, |t, cx| t.set_cell(1, crate::views::feature_table::Column::Size, "M", cx));
+        table.update(cx, |t, cx| t.save(cx));
+        pump(&mut te, &ws, cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.confirmed(Confirm::Lock, window, cx)));
+        pump(&mut te, &ws, cx);
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.toast.as_deref(), Some("Badge unlocked: First Lock"));
+            // The gate and the lock of 1 stage.
+            assert_eq!(ws.progress.as_ref().unwrap().projects, [("acme-crm".to_string(), 150)]);
+        });
+        assert!(Settings::load_from(&path).unwrap().seen_badges.contains("first-lock"));
+        wait(cx, 4000);
+        ws.read_with(cx, |ws, _| assert_eq!(ws.toast, None, "it goes away by itself"));
+        // The next start does not show it again.
+        let engine = te.engine.clone();
+        let (again, cx) = cx.add_window_view(|window, cx| Workspace::new(engine, window, cx));
+        again.update(cx, |ws, cx| ws.watch_badges(path, cx));
+        wait(cx, 1000);
+        again.read_with(cx, |ws, _| assert!(ws.toast.is_none() && ws.progress.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_achievements_page_opens_and_closes(cx: &mut TestAppContext) {
+        let (_te, ws, cx) = with_project(cx);
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        wait(cx, 1000);
+        ws.read_with(cx, |ws, _| assert!(ws.achievements));
+        cx.dispatch_action(super::CloseSheet);
+        ws.read_with(cx, |ws, _| assert!(!ws.achievements));
+        ws.update(cx, |ws, cx| ws.show_achievements(true, cx));
+        cx.dispatch_action(super::NextStage);
+        ws.read_with(cx, |ws, _| assert!(!ws.achievements, "a stage closes the page"));
     }
 
     type Table = gpui_kit::Entity<crate::views::feature_table::FeatureTable>;

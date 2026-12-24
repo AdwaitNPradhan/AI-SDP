@@ -167,8 +167,9 @@ impl Studio {
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         let mut out = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
-            match serde_json::from_str(line) {
-                Ok(e) => out.push(e),
+            match serde_json::from_str::<ThreadEntry>(line) {
+                Ok(e) if crate::events::plausible(e.ts()) => out.push(e),
+                Ok(_) => {}
                 Err(_) if i + 1 == lines.len() => {}
                 Err(e) => return Err(StoreError::Json(format!("thread line {}: {e}", i + 1))),
             }
@@ -707,6 +708,19 @@ mod tests {
         let e = ThreadEntry::run_started(Utc::now(), "r1", "a", RunPurpose::Research { feature: "Login".into() });
         s.append_thread("acme-crm", StageKind::Discuss, &e).unwrap();
         assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), vec![e]);
+    }
+
+    /// Such a time panics when the app shows it in the local time zone.
+    #[test]
+    fn a_line_from_an_impossible_time_is_skipped() {
+        let (_d, s) = studio();
+        s.create_project(&acme()).unwrap();
+        let line = |ts| ThreadEntry::System { ts, text: "x".into() };
+        let now = Utc::now();
+        for ts in [now, chrono::DateTime::<Utc>::MAX_UTC, chrono::DateTime::<Utc>::MIN_UTC] {
+            s.append_thread("acme-crm", StageKind::Discuss, &line(ts)).unwrap();
+        }
+        assert_eq!(s.read_thread("acme-crm", StageKind::Discuss).unwrap(), [line(now)]);
     }
 
     #[test]

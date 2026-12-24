@@ -1,3 +1,4 @@
+pub mod achievements;
 pub mod composer;
 pub mod feature_table;
 pub mod header;

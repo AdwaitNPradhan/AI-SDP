@@ -1,6 +1,6 @@
 //! App settings, kept outside the studio repo: `<data dir>/AI-SDP/settings.toml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sdp_core::{Level, ModelChoice};
@@ -16,6 +16,9 @@ pub struct Settings {
     /// What a run gets when nothing else chooses its model: "auto", a level, or one model name.
     #[serde(default, deserialize_with = "default_model")]
     pub default_model: ModelChoice,
+    /// The ids of the badges whose toast was shown.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub seen_badges: BTreeSet<String>,
     /// A level for one purpose, for example `chat = "deep"`. Gate runs do not use it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub purpose_levels: BTreeMap<String, Level>,
@@ -34,6 +37,7 @@ impl Settings {
             agents_dir: None,
             max_parallel: 4,
             default_model: ModelChoice::Auto,
+            seen_badges: BTreeSet::new(),
             purpose_levels: BTreeMap::new(),
         }
     }
@@ -97,6 +101,18 @@ mod tests {
         std::fs::write(&path, old).unwrap();
         let s = Settings::load_from(&path).unwrap();
         assert_eq!(s.agents_dir, Some(PathBuf::from("/a")));
+    }
+
+    #[test]
+    fn seen_badges_are_optional() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.toml");
+        std::fs::write(&path, "studio_repo = \"/s\"\nmax_parallel = 4\n\n[purpose_levels]\nchat = \"deep\"\n").unwrap();
+        let mut s = Settings::load_from(&path).unwrap();
+        assert!(s.seen_badges.is_empty());
+        s.seen_badges.insert("first-lock".into());
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), Some(s));
     }
 
     /// "opus" was the fixed default of the first version: it now means Auto.

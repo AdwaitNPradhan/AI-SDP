@@ -86,6 +86,7 @@ impl AppRoot {
                 // The top bar shows the selected project and stage.
                 self._subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
                 bridge::spawn_update_pump(rx, ws.downgrade(), cx);
+                ws.update(cx, |ws, cx| ws.watch_badges(settings::Settings::path(), cx));
                 // Look checks: SDP_SEED_PANEL=1 starts with live runs and the right panel open.
                 #[cfg(feature = "dev-seed")]
                 if std::env::var_os("SDP_SEED_PANEL").is_some() {

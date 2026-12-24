@@ -7,8 +7,6 @@ pub mod run_dots;
 pub mod score_ring;
 pub mod stage_dots;
 
-// The badges wait for the achievements page (task D2).
-#[allow(unused_imports)]
 pub use badge::badge;
 pub use chip::chip;
 pub use gate_line::gate_line;
