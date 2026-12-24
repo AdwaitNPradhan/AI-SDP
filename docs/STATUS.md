@@ -4,14 +4,14 @@ Last update: 2026-12-24 11:15
 
 **The work is not finished.** At 05:05 the usage allowance of the account ran out and every session stood still. The allowance came back at 09:10; the sessions started again at 11:13. Nothing is broken: `main` is green at the code of `2ee4180` and holds only new docs after it.
 
-| Part | State at 12:04 |
+| Part | State at 13:31 |
 |---|---|
-| Milestone 2 | 12 of 23 tasks are on branch `milestone-2`, formatted and free of lint warnings. An early review found 10 things to fix before it lands. The builder works again and has priority. Not on `main`. |
-| App shell | Part 1 (the parts with no page) is mostly built on its branch: tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI when the PATH is short, and the bundle script. A debug `AI-SDP.app` builds and is ad-hoc signed. Not done: the release build, 5 smaller tasks of part 1, and all pages (Home, Settings, Agents, first run), which wait for milestone 2. Not on `main`. The builder paused at 11:57 to leave the allowance to milestone 2. |
+| Milestone 2 | The builder works again since 13:29, from commit `51cad41` on branch `milestone-2`. Built there: the rules and the engine of the Discuss quest, and the chat features up to the scroll rail (chats with shared or separate memory, a chat made from 2 chats, message actions, fork of a chat, chapters). Its own check at that point: 279 tests pass. Open: the rest of its plan, the fixes from the early review that are not done, its reviews, and the landing. Not on `main`. |
+| App shell | Part 1 (the parts with no page) is mostly built on its branch: tuning rules, agent catalog, notification rules, git remote rules, shortcuts table, icon set, the search for the CLI when the PATH is short, and the bundle script. A debug `AI-SDP.app` builds and is ad-hoc signed. Not done: the release build, 5 smaller tasks of part 1, and all pages (Home, Settings, Agents, first run), which wait for milestone 2. Not on `main`. The builder paused at 11:57 and continues since 13:35; it stops when 60% of the allowance is used, to leave the rest to milestone 2. |
 | Office view | Spec written and reviewed. Phase A (the rules: who sits where, the floor plan, the paths, the counts) is built and reviewed on branch `office-view`: 5 tasks, 49 tests. Phase B (the map page) is planned in 5 tasks; task 1 (camera and colours) is built and reviewed, 9 tests. Nothing shows in the app yet; the first screen comes with task 2 of phase B. The plan is complete: 18 tasks in 5 phases (rules, map page, list and keys, "You", real data). Its drawing code was not compiled yet, so small fixes are likely while it is built. |
 | Milestone 3 | Spec written and reviewed. No plan yet. |
 
-**Usage of the account (read from the app):** the 5-hour allowance was 71% used at 11:46 and 81% at 11:53, less than 45 minutes after the restart. It resets at 16:10. **So every session stops again at about 12:05 and stands still until 16:10.** The governor set a timer for 16:14 (and a second one for 16:47): it then continues its own work and tells both builders to continue. The timer works only while the app is open. If nothing moved by 17:00, open the governor session and write "continue". The weekly allowance was 69% used; it resets at 19:30. Extra usage is off. The owner decided at 11:58 to keep the limit, so the work continues in steps, 1 step in each 5-hour window. Until then the governor spends the allowance in this order: milestone 2, then the office view, then the app shell (decision 26).
+**Usage of the account at 13:29 (read from the app):** the 5-hour allowance is 0% used and resets at 18:20; the weekly limits are at 0%. Extra usage is off (the owner keeps the limit). The owner wrote "continue please" at about 13:25, so all 3 work lines run again. The last windows ran out in less than 1 hour, so the governor spreads the use: the app shell builder stops at 60% of the allowance, the office view at 80%, and milestone 2 runs to the end. New rule: only 1 build runs at a time on this Mac (a shared lock), because parallel builds filled the memory and the disk 3 times. Free disk at 13:30: 3.6 GiB.
 
 The owner has 1 decision to make before anything else: how to use the allowance (section 7, first point).
 
@@ -68,6 +68,7 @@ The owner has 1 decision to make before anything else: how to use the allowance 
 | 11:54 | Usage: 81%. Office view: phase A is complete and reviewed (49 tests); the branch now holds milestone 2 up to its formatted, lint-clean commit `a8196cc`; task 1 of phase B is built. A timer is set for 16:14 to continue after the allowance comes back. |
 | 11:58 | The owner answered: keep the limit. Extra usage stays off; the work continues in steps after each reset. |
 | 12:04 | The office view plan is complete (18 tasks) and committed. |
+| 13:31 | The owner wrote "continue please". Usage is at 0% (resets 18:20). The governor cancelled its 2 timers, released the app shell builder, set the build lock and the pace rule, and started task 2 of the office map page. Milestone 2 continues from `51cad41`. |
 
 Sessions that work now:
 
