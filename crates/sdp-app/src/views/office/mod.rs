@@ -20,6 +20,7 @@ use gpui_kit::*;
 use sdp_core::office::{Capacity, Counts, Dot, OfficeInput, Open, Person, PersonState, Scene, map, scene};
 use sdp_core::{RunDot, StageKind};
 
+use crate::shell::actions::CloseSheet;
 use crate::theme::Tokens;
 use crate::views::parts::run_dot;
 use art::Art;
@@ -165,7 +166,7 @@ impl OfficePage {
             clock_text: card::utc_clock,
             builds: 0,
             shapes: 0,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -442,10 +443,14 @@ impl OfficePage {
 
         let [working, queued, waits] = count_texts(self.scene.counts);
         let count = |id, text: String, tip, kind, cx: &mut Context<Self>| {
-            slot(id, Self::strip_button(id, text, tip, cx, move |this, _, cx| this.focus_count(kind, cx)))
+            let button = Self::strip_button(id, text, tip, cx, move |this, _, cx| this.focus_count(kind, cx));
+            // In a narrow strip the end of the text goes. The number is at the start.
+            slot(id, button).flex_shrink(1.0).min_w_0()
         };
         let counts = h_flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .justify_center()
             .gap_1()
             .child(count("office-count-working", working, "Go to the next person at work", CountKind::Working, cx))
             .child(count("office-count-queued", queued, "Go to the next person in the queue", CountKind::Queued, cx))
@@ -476,9 +481,7 @@ impl OfficePage {
             .border_color(t.line)
             .child(project)
             .child(modes)
-            .child(div().flex_1())
             .child(counts)
-            .child(div().flex_1())
             .child(zooms)
     }
 
@@ -510,6 +513,16 @@ impl OfficePage {
         deferred(anchored().snap_to_window_with_margin(px(8.0)).child(body)).with_priority(3).into_any_element()
     }
 
+    /// The Escape key of the app closes the list of the projects first. With no list, the key is for the app.
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.menu_open {
+            return cx.propagate();
+        }
+        self.menu_open = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Covers the page while the list of the projects is open. A click on it only closes the list.
     fn menu_back(&self, cx: &mut Context<Self>) -> AnyElement {
         let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -532,21 +545,33 @@ impl OfficePage {
         self.hover.as_deref().or(self.focused.as_deref())
     }
 
-    /// Moves the focus to the next or the last person. The ring goes around.
-    fn step_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// Moves the focus to the next person or to the person before. Past the last person it goes through the
+    /// buttons of the window, and then it comes back to the people.
+    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let people = self.people();
-        let n = people.len();
-        if n == 0 {
-            return;
-        }
         let at = self.focused.as_ref().and_then(|id| people.iter().position(|p| p.id == *id));
+        let on_people = self.focus.is_focused(window) && !self.menu_open;
         let next = match (at, forward) {
-            (Some(i), true) => (i + 1) % n,
-            (Some(i), false) => (i + n - 1) % n,
-            (None, true) => 0,
-            (None, false) => n - 1,
+            (Some(i), true) => people.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).map(|i| &people[i]),
+            (None, true) => people.first(),
+            (None, false) => people.last(),
         };
-        self.set_focus(people[next].id.clone(), cx);
+        if let Some(next) = next.filter(|_| on_people) {
+            return self.set_focus(next.id.clone(), cx);
+        }
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        let end = if forward { people.first() } else { people.last() };
+        let end = end.filter(|_| self.focus.is_focused(window)).map(|p| p.id.clone());
+        self.focused = None;
+        if let Some(id) = end {
+            self.set_focus(id, cx);
+        }
+        cx.notify();
     }
 
     /// Puts the focus on a person and moves the camera when the person is outside the view.
@@ -567,7 +592,11 @@ impl OfficePage {
         cx.notify();
     }
 
-    fn open_focused(&mut self, cx: &mut Context<Self>) {
+    fn open_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            // The key is for the button with the focus.
+            return cx.propagate();
+        }
         let open = self.focused.as_ref().and_then(|id| self.people().iter().find(|p| p.id == *id));
         if let Some(open) = open.map(|p| p.open.clone()) {
             cx.emit(OfficeEvent::Open(open));
@@ -578,6 +607,7 @@ impl OfficePage {
     fn list(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let mut list = v_flex()
             .id("office-list")
+            .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
             .items_center()
@@ -650,6 +680,7 @@ impl OfficePage {
         };
         div()
             .id("office-map")
+            .track_focus(&self.focus)
             .relative()
             .flex_1()
             .min_h_0()
@@ -780,14 +811,14 @@ impl Render for OfficePage {
             .relative()
             .size_full()
             .bg(t.bg)
-            .track_focus(&self.focus)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom_key(ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.zoom_key(1.0 / ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &Fit, _, cx| this.fit(cx)))
-            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_focus(true, cx)))
-            .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(false, cx)))
-            .on_action(cx.listener(|this, _: &OpenFocused, _, cx| this.open_focused(cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.step_focus(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrev, window, cx| this.step_focus(false, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFocused, window, cx| this.open_focused(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseSheet, window, cx| this.close_menu(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleList, _, cx| this.toggle_list(cx)))
             .child(self.strip(t, cx))
             .child(body)
@@ -797,19 +828,19 @@ impl Render for OfficePage {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     // Named imports: `gpui_kit::*` also holds a `test`, which hides the `#[test]` of the language.
     use gpui_kit::{
-        AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-        ParentElement as _, PinchEvent, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, point, px,
+        AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
+        Modifiers, MouseButton, ParentElement as _, PinchEvent, Render, ScrollDelta, ScrollEvent, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
     use sdp_core::StageKind;
     use sdp_core::office::{Counts, OfficeInput, Open, PersonState, Place, map};
 
-    use super::{CountKind, Mode, OfficeEvent, OfficePage, Walkers, bind_keys, camera, count_texts, demo};
+    use super::{CloseSheet, CountKind, Mode, OfficeEvent, OfficePage, Walkers, bind_keys, camera, count_texts, demo};
 
     type Events = Rc<RefCell<Vec<OfficeEvent>>>;
 
@@ -1134,9 +1165,20 @@ mod tests {
         cx.simulate_keystrokes("tab tab shift-tab enter");
         assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-critic"));
         assert_eq!(events.borrow()[1], OfficeEvent::Open(Open::Stage(StageKind::Discuss)));
-        // The ring goes around: Shift+Tab from the first person gives the last person.
+        // Shift+Tab from the first person goes to the last button of the strip, and Tab comes back.
         cx.simulate_keystrokes("shift-tab shift-tab");
-        assert_eq!(focused(cx).as_deref(), Some("05-build/run/r20"));
+        assert_eq!(focused(cx), None);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
+        // Tab from the last person goes through the 9 buttons of the strip to the first person.
+        cx.simulate_keystrokes("shift-tab");
+        page.update(cx, |p, cx| p.set_focus("05-build/run/r20".into(), cx));
+        cx.update(|window, cx| {
+            let handle = page.read(cx).focus.clone();
+            window.focus(&handle, cx);
+        });
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+        assert_eq!(focused(cx), None);
         cx.simulate_keystrokes("tab");
         assert_eq!(focused(cx).as_deref(), Some("01-discuss/plan-architect"));
         // A person who is no longer in the office loses the focus.
@@ -1273,6 +1315,78 @@ mod tests {
         page.update(cx, |p, cx| p.set_input("acme-crm", demo::small(false, &[]), cx));
         page.update(cx, |p, cx| p.focus_count(CountKind::Queued, cx));
         page.read_with(cx, |p, _| assert_eq!(p.focused, None));
+    }
+
+    /// Goes `n` steps back from the first person, to a button of the strip, and presses Enter.
+    fn press_strip(page: &Entity<OfficePage>, n: usize, cx: &mut VisualTestContext) {
+        page.update(cx, |p, _| p.focused = None);
+        cx.simulate_keystrokes(&format!("tab{}", " shift-tab".repeat(n)));
+        press_enter(cx);
+    }
+
+    /// A button does its work when the key goes up.
+    fn press_enter(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_reach_the_buttons_of_the_strip(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        page.update(cx, |p, cx| p.set_projects(vec![("beta".into(), "Beta".into())], cx));
+        cx.run_until_parked();
+        let fit = page.read_with(cx, |p, _| p.camera());
+        press_strip(&page, 1, cx);
+        page.read_with(cx, |p, _| assert!(p.camera().zoom > fit.zoom));
+        press_strip(&page, 5, cx);
+        page.read_with(cx, |p, _| assert_eq!(p.focused.as_deref(), Some("03-prototype/frontend-developer")));
+        assert!(events.borrow().is_empty(), "Enter on a button opens no person");
+        // The project button is the first. Its list is reachable too.
+        press_strip(&page, 9, cx);
+        page.read_with(cx, |p, _| assert!(p.menu_open));
+        cx.simulate_keystrokes("tab");
+        press_enter(cx);
+        assert_eq!(*events.borrow(), [OfficeEvent::SelectProject("beta".into())]);
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_project_menu(cx: &mut TestAppContext) {
+        let (page, events, cx) = open(cx, demo::input());
+        let app_keys = Rc::new(Cell::new(0));
+        let count = app_keys.clone();
+        cx.update(|_, cx| {
+            crate::shell::actions::bind_keys(cx);
+            cx.on_action(move |_: &CloseSheet, _| count.set(count.get() + 1));
+        });
+        let state = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| (p.menu_open, app_keys.get()));
+        press_strip(&page, 9, cx);
+        assert_eq!(state(cx), (true, 0));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (false, 0));
+        assert!(events.borrow().is_empty());
+        // With no menu, Escape goes on to the app.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (false, 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_strip_keeps_its_zoom_buttons(cx: &mut TestAppContext) {
+        let (page, _events, cx) = open(cx, demo::input());
+        let long = "Northwind field service portal for partners".to_string();
+        page.update(cx, |p, cx| p.set_projects(vec![("acme-crm".into(), long)], cx));
+        for width in [900.0, 760.0, 600.0, 480.0] {
+            cx.simulate_resize(size(px(width), px(500.0)));
+            cx.run_until_parked();
+            let mut left = px(0.0);
+            for id in ["office-project", "office-mode-map", "office-mode-list", "office-zoom-out", "office-fit"] {
+                let b = cx.debug_bounds(id).unwrap();
+                assert!(b.left() >= left && b.size.width > px(20.0), "{id} at {width}: {b:?}");
+                left = b.right();
+            }
+            let last = cx.debug_bounds("office-zoom-in").unwrap();
+            assert!(last.left() >= left && last.right() <= px(width), "at {width}: {last:?}");
+        }
     }
 
     #[gpui_kit::test]

@@ -234,7 +234,7 @@ Static things (plants, a rug, a board on a wall) are part of the layout. They ne
 | Click on a character | Open (§9.1) |
 | Click on a name plate | Open the stage |
 | Click on a count in the top strip | Move the view to the first such character and put the focus on it |
-| `Tab`, `Shift+Tab` | Move the focus ring from person to person, in scene order. The card shows for the focused person. |
+| `Tab`, `Shift+Tab` | Move the focus ring from person to person, in scene order. The card shows for the focused person. Past the last person, the focus goes through the buttons of the window, and then it comes back to the people. |
 | `Enter` | Open the focused person, or the person next to "You" |
 | Arrow keys, `W` `A` `S` `D` | "You" walks 1 tile. It cannot walk through walls, desks or people. The camera keeps "You" on screen. |
 | Double click on the floor | "You" walks there along a path |
