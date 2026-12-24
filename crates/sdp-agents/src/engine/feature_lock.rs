@@ -53,6 +53,7 @@ pub(super) fn start_feature_list(engine: &Arc<Engine>, project: &str, note: &str
         retry: false,
         // A second try sends the same note again.
         person: Some((note.to_string(), None)),
+        question: None,
     };
     start(engine, run, message)
 }

@@ -18,6 +18,9 @@ pub const RUBRIC: [(&str, &str, u8); 8] = [
 
 /// The most features that a review may list. One research run starts for each feature.
 pub const MAX_FEATURES: usize = 60;
+/// The most characters in the text of a question and in 1 suggested answer.
+pub const QUESTION_MAX: usize = 500;
+pub const OPTION_MAX: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CriterionScore {
@@ -114,6 +117,8 @@ pub enum ReviewError {
     DuplicateQuestion(String),
     #[error("question id `{0}` is not valid: use 1 to 24 characters of a-z, 0-9 and `-`, like r2-q1")]
     BadQuestionId(String),
+    #[error("{0} is longer than {1} characters")]
+    TooLong(String, usize),
 }
 
 impl PlanReview {
@@ -165,6 +170,28 @@ impl PlanReview {
             if !ids.insert(q.id.as_str()) {
                 return Err(ReviewError::DuplicateQuestion(q.id.clone()));
             }
+        }
+        self.check_lengths()
+    }
+
+    /// The values go to git and to the views as they are, so a very long one is refused.
+    fn check_lengths(&self) -> Result<(), ReviewError> {
+        let check = |text: &str, max: usize, field: &dyn Fn() -> String| {
+            if text.chars().count() > max { Err(ReviewError::TooLong(field(), max)) } else { Ok(()) }
+        };
+        check(&self.summary, 4000, &|| "the summary".into())?;
+        for c in &self.criteria {
+            check(&c.reason, 1000, &|| format!("the reason of `{}`", c.id))?;
+        }
+        for q in &self.questions {
+            check(&q.text, QUESTION_MAX, &|| format!("the text of question `{}`", q.id))?;
+            for option in &q.options {
+                check(option, OPTION_MAX, &|| format!("an option of question `{}`", q.id))?;
+            }
+        }
+        for (f, n) in self.features.iter().zip(1..) {
+            check(&f.name, 120, &|| format!("the name of feature {n}"))?;
+            check(&f.summary, 1000, &|| format!("the summary of feature {n}"))?;
         }
         Ok(())
     }
@@ -434,6 +461,31 @@ mod tests {
         let mut twice = with_question(q("goal", 5, 2));
         twice.questions.push(q("users", 1, 0));
         assert!(matches!(twice.validate(), Err(ReviewError::DuplicateQuestion(_))));
+    }
+
+    /// A long value goes to git and can freeze a view. The message names the field for the critic.
+    #[test]
+    fn validate_rejects_long_text() {
+        let long = |n: usize| "x".repeat(n);
+        let with = |set: &dyn Fn(&mut PlanReview, usize), n: usize| {
+            let mut r = with_question(q("goal", 5, 2));
+            set(&mut r, n);
+            r.validate()
+        };
+        type Set = Box<dyn Fn(&mut PlanReview, usize)>;
+        let fields: [(&str, usize, Set); 6] = [
+            ("the summary", 4000, Box::new(move |r, n| r.summary = long(n))),
+            ("the reason of `goal`", 1000, Box::new(move |r, n| r.criteria[0].reason = long(n))),
+            ("the text of question `r1-q9`", 500, Box::new(move |r, n| r.questions[1].text = long(n))),
+            ("an option of question `r1-q9`", 120, Box::new(move |r, n| r.questions[1].options[0] = long(n))),
+            ("the name of feature 1", 120, Box::new(move |r, n| r.features[0].name = long(n))),
+            ("the summary of feature 1", 1000, Box::new(move |r, n| r.features[0].summary = long(n))),
+        ];
+        for (field, max, set) in &fields {
+            assert_eq!(with(set, *max), Ok(()), "{field}");
+            let message = with(set, max + 1).unwrap_err().to_string();
+            assert_eq!(message, format!("{field} is longer than {max} characters"));
+        }
     }
 
     #[test]

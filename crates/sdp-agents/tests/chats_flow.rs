@@ -338,7 +338,7 @@ async fn brief_chat_starts_separate_with_brief() {
         assert!(message.contains(part), "{part} in {message}");
     }
     let call = h.calls().pop().unwrap();
-    assert!(call.contains(&"haiku".to_string()) && !call.iter().any(|a| a.contains("Web")));
+    assert!(call.contains(&"--model=haiku".to_string()) && !call.iter().any(|a| a.contains("Web")));
     assert_eq!(h.engine.runs(SLUG).unwrap().last().unwrap().chat, Some(c.id.clone()));
     // It is no message: nobody has said anything in the new chat, and no agent knows it yet.
     assert!(h.meta(&c.id).sessions.is_empty());

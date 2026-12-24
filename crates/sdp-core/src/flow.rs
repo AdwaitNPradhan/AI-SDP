@@ -596,7 +596,7 @@ pub(crate) mod tests {
         let mut r = review(72, 0);
         r.questions = vec![question("r1-q1", 5, false), question("r1-q2", 3, true), question("r1-q3", 4, false)];
         let mut fx = Fx::new(Some(r), 0, false);
-        fx.web_answers.insert("r1-q2".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        fx.web_answers.insert("r1-q2".into(), WebAnswer { answer: "Stripe".into(), ..Default::default() });
         fx
     }
 
@@ -680,7 +680,7 @@ pub(crate) mod tests {
         fx.answered = ["q1".to_string()].into();
         assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "answered");
         fx.answered.clear();
-        fx.web_answers.insert("q1".into(), WebAnswer { answer: "Stripe".into(), options: vec![], sources: vec![] });
+        fx.web_answers.insert("q1".into(), WebAnswer { answer: "Stripe".into(), ..Default::default() });
         assert!(!labels(&fx).contains(&"Retry the web research".to_string()), "an answer is there");
     }
 

@@ -312,6 +312,7 @@ impl Engine {
             model,
             retry: false,
             person: None,
+            question: None,
         };
         self.start_run(run, message, ToolPolicy::ReadOnly, None)
     }

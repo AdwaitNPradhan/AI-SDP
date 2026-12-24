@@ -233,6 +233,7 @@ fn seed_review(stage: &std::path::Path) -> String {
         features: vec![FeatureBrief { name: "Login".into(), summary: "Email login".into() }],
     };
     let web = WebAnswer {
+        question: "Which payment provider fits an EU B2B CRM?".into(),
         answer: "Stripe covers cards, SEPA Direct Debit and invoices in 1 account.".into(),
         options: vec!["Stripe".into(), "Adyen".into()],
         sources: vec![Source {

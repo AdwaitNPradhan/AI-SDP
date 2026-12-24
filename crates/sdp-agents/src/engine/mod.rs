@@ -4,6 +4,7 @@
 mod chats;
 mod discuss;
 mod feature_lock;
+mod private;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -183,6 +184,8 @@ struct RunInfo {
     /// The person's message (text, model) behind this run, so it can be sent again once if the
     /// CLI lost the conversation it was meant to continue.
     person: Option<(String, Option<ModelChoice>)>,
+    /// The text of the question that this research run answers.
+    question: Option<String>,
 }
 
 /// What the CLI prints when `--resume` names a conversation it does not have.
@@ -284,6 +287,7 @@ pub struct Engine {
     supervisor: Supervisor,
     backend: Arc<dyn Backend>,
     session_id: String,
+    private: private::PrivatePaths,
     author: String,
     updates: UnboundedSender<EngineUpdate>,
     io: Mutex<()>,
@@ -305,6 +309,7 @@ impl Engine {
         let library = AgentLibrary::load(&cfg.agents_dir)?;
         let author = git::user_name(&cfg.studio_root).unwrap_or_else(|| "owner".to_string());
         let engine = Arc::new(Engine {
+            private: private::PrivatePaths::new(&cfg.studio_root, std::env::home_dir().as_deref()),
             supervisor: Supervisor::new(cfg.max_parallel),
             backend: Arc::new(ClaudeBackend { program: cfg.claude_program.clone() }),
             session_id: uuid::Uuid::now_v7().to_string(),
@@ -391,7 +396,8 @@ impl Engine {
     /// The person accepted a suggested answer from question research. Only a question that has a
     /// web answer counts.
     pub fn mark_web_checked(&self, project: &str, stage: StageKind, question_id: &str) -> Result<(), EngineError> {
-        if !discuss::web_answers(self, project, stage)?.contains_key(question_id) {
+        let review = discuss::read_review(self, project, stage)?;
+        if !discuss::web_answers(self, project, stage, review.as_ref())?.contains_key(question_id) {
             return Err(EngineError::NotAllowed(format!("No web answer for question {question_id}.")));
         }
         self.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": question_id }));
@@ -781,6 +787,7 @@ impl Engine {
         }
         let review = discuss::read_review(self, project, StageKind::Discuss)?;
         let researched = discuss::researched(self, project, StageKind::Discuss, review.as_ref())?;
+        let web_answers = discuss::web_answers(self, project, StageKind::Discuss, review.as_ref())?;
         Ok(FlowData {
             cfg,
             stages,
@@ -788,7 +795,7 @@ impl Engine {
             researched,
             estimate: feature_lock::read_estimate(self, project)?,
             answered: discuss::answered(self, project, StageKind::Discuss)?,
-            web_answers: discuss::web_answers(self, project, StageKind::Discuss)?,
+            web_answers,
             runs: self.runs(project)?,
             limit: self.limit(),
         })
@@ -985,7 +992,9 @@ impl Engine {
             return Err(EngineError::NotAllowed(text.to_string()));
         }
         let from = format!("from-{}", stage.dir_name());
-        let files = self.studio.list_files(project, stage, "artifacts")?;
+        let mut files = self.studio.list_files(project, stage, "artifacts")?;
+        // Nobody may have checked a web answer. The checked ones are in inputs/answers.md.
+        files.retain(|f| !f.starts_with("answers/"));
         for f in &files {
             let bytes = self.studio.read_artifact(project, stage, f)?.unwrap_or_default();
             self.studio.write_input(project, next, &format!("{from}/{f}"), &bytes)?;
@@ -1070,6 +1079,7 @@ impl Engine {
             session,
             retry: false,
             person: Some((text, model)),
+            question: None,
         };
         self.start_run(info, message, ToolPolicy::ReadOnly, Some(self.studio.stage_dir(project, stage)))
     }
@@ -1211,6 +1221,8 @@ impl Engine {
             Some(AgentEvent::Error(e)) => (RunStatus::Failed, e, None),
             _ => (RunStatus::Failed, "The run ended without a result.".to_string(), None),
         };
+        let text = self.private.hide(&text);
+        let structured = structured.map(|v| self.private.hide_in(v));
         if let Err(e) = self.finish_inner(&info, status, &text, structured, facts) {
             self.notice(format!("Could not finish run {} of {}: {e}", info.run_id, info.agent));
         }
@@ -1243,6 +1255,7 @@ impl Engine {
         structured: Option<Value>,
         facts: RunFacts,
     ) -> Result<(), EngineError> {
+        let structured = structured.or_else(|| discuss::review_in_text(info, status, text));
         let ended = ThreadEntry::RunEnded {
             ts: Utc::now(),
             run_id: info.run_id.clone(),
@@ -1310,7 +1323,12 @@ impl Engine {
             match started {
                 Ok(()) => return,
                 // This message must not hold the ones behind it.
-                Err(e) => self.notice(format!("Could not start the next message for {}: {e}", key.agent)),
+                Err(e) => {
+                    self.notice(format!("Could not start the next message for {}: {e}", key.agent));
+                    if let Err(e) = self.note(&key.project, key.stage, chat, notes::not_started(&key.agent)) {
+                        self.notice(format!("Could not write to the chat: {e}"));
+                    }
+                }
             }
         }
     }
@@ -1390,6 +1408,8 @@ impl Engine {
     }
 
     fn note(&self, project: &str, stage: StageKind, chat: Option<&str>, text: String) -> Result<(), EngineError> {
+        // An error text can name a file with its full path.
+        let text = self.private.hide(&text);
         self.append(project, stage, chat, ThreadEntry::System { ts: Utc::now(), text })
     }
 
@@ -1412,7 +1432,7 @@ impl Engine {
             stage,
             run_id: run_id.map(str::to_string),
             kind,
-            data,
+            data: self.private.hide_in(data),
         };
         let _ = EventLog::new(&self.studio.project_dir(project), &self.session_id).append(&e);
     }
@@ -1488,6 +1508,10 @@ mod notes {
     }
     pub fn not_sent(agent: &str) -> String {
         format!("{}{agent}{}", NOT_SENT.0, NOT_SENT.1)
+    }
+    /// Comes after a "sending" note, which ended the wait.
+    pub fn not_started(agent: &str) -> String {
+        format!("Not sent to {agent}: the run could not start. Send the message again.")
     }
     fn agent_in<'a>(text: &'a str, (pre, post): (&str, &str)) -> Option<&'a str> {
         text.strip_prefix(pre)?.strip_suffix(post)

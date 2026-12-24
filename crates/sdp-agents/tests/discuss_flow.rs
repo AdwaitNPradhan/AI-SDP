@@ -93,6 +93,11 @@ async fn answers_during_live_score_are_queued() {
     h.submit(vec![ans("r1-q1", "Both")]).unwrap();
     h.until_runs_end(2).await;
     assert_eq!(score_runs(&h), 2);
+    let waited = notes(&h).iter().filter(|n| n.starts_with("Waiting for")).count();
+    assert_eq!(waited, 1, "the second score waits for the first");
+    let ended = h.thread().iter().position(|e| matches!(e, ThreadEntry::RunEnded { .. })).unwrap();
+    let second = h.thread().iter().rposition(|e| matches!(e, ThreadEntry::RunStarted { .. })).unwrap();
+    assert!(ended < second, "1 score at a time");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -459,9 +464,9 @@ async fn an_answered_web_question_is_not_researched() {
     assert!(answer_files(&h).is_empty());
 }
 
-/// The value after each `--model` flag, in call order.
+/// The value of each `--model` flag, in call order.
 fn models(h: &Harness) -> Vec<String> {
-    let model = |c: Vec<String>| c.iter().position(|a| a == "--model").map(|i| c[i + 1].clone());
+    let model = |c: Vec<String>| c.iter().find_map(|a| a.strip_prefix("--model=")).map(str::to_string);
     h.calls().into_iter().filter_map(model).collect()
 }
 
@@ -961,6 +966,9 @@ async fn pass_copies_artifacts_and_starts_next() {
     let mut h = Harness::new(&["schema.jsonl", "research.jsonl", "research.jsonl"], &[]);
     assert!(matches!(h.engine.pass_to_next(SLUG, StageKind::Discuss), Err(EngineError::NotAllowed(_))));
     h.pass_gate().await;
+    // A web answer that nobody checked must not look like a fact in the next stage.
+    std::fs::create_dir_all(h.stage_dir().join("artifacts/answers")).unwrap();
+    std::fs::write(h.stage_dir().join("artifacts/answers/r1-q2.json"), "{}").unwrap();
     h.engine.lock(SLUG, StageKind::Discuss).unwrap();
     assert_eq!(h.engine.pass_to_next(SLUG, StageKind::Discuss).unwrap(), StageKind::FeatureLock);
     let next = h.root().join("projects").join(SLUG).join("stages").join(StageKind::FeatureLock.dir_name());
@@ -968,6 +976,7 @@ async fn pass_copies_artifacts_and_starts_next() {
         toml::from_str(&std::fs::read_to_string(next.join("state.toml")).unwrap()).unwrap();
     assert_eq!(state.status, StageStatus::Active);
     assert!(next.join("inputs/from-01-discuss/plan-review.json").is_file());
+    assert!(!next.join("inputs/from-01-discuss/answers").exists());
     assert!(next.join(format!("inputs/from-01-discuss/{}", research_file("Billing"))).is_file());
     let thread = std::fs::read_to_string(next.join("thread.jsonl")).unwrap();
     assert!(thread.contains("Inputs from Discuss copied: 6 files."), "{thread}");
@@ -1104,4 +1113,200 @@ async fn research_starts_again_for_what_has_no_result() {
     h.until_runs_end(1).await;
     let err = h.engine.research_again(SLUG, StageKind::Discuss, Some("nope")).unwrap_err();
     assert!(err.to_string().contains(feature), "it names the features: {err}");
+}
+
+/// The text of every note of the app in Main.
+fn notes(h: &Harness) -> Vec<String> {
+    let text = |e| match e {
+        ThreadEntry::System { text, .. } => Some(text),
+        _ => None,
+    };
+    h.thread().into_iter().filter_map(text).collect()
+}
+
+/// After this no run of the project can start.
+fn break_project(h: &Harness) {
+    std::fs::write(h.root().join("projects").join(SLUG).join("project.toml"), "not toml").unwrap();
+}
+
+/// Adds a fixture that the test writes itself. The runs take the fixtures in the order of `n`.
+fn add_fixture(h: &Harness, n: usize, lines: &[serde_json::Value]) {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(h.dir.path().join("seq").join(format!("{n:02}-made.jsonl")), text).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_score_retry_that_cannot_start_fails_the_round() {
+    let seq = ["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.2"]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    break_project(&h);
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_score_retry_fails_the_round() {
+    let seq = ["schema-v2.jsonl", "research.jsonl", "research.jsonl", "bad.jsonl", "low.jsonl"];
+    let mut h = Harness::new(&seq, &["FAKE_DELAY=0.3"]);
+    h.pass_gate().await;
+    h.send("again").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.engine.live_run_ids().len() == 1).await;
+    h.engine.cancel_run(h.engine.live_run_ids().iter().next().unwrap());
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score_failed).await;
+    assert_eq!(h.state().status, StageStatus::Active);
+}
+
+/// The researcher is missing, so no research can start. The score still counts, and each feature is
+/// tried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_research_that_cannot_start_does_not_stop_the_rest() {
+    let h = Harness::new(&["schema-v2.jsonl"], &[]);
+    std::fs::remove_file(h.dir.path().join("agents/product-trend-researcher.md")).unwrap();
+    let engine = h.restart();
+    let msg = PersonMessage { text: "the plan".into(), ..Default::default() };
+    engine.send_message(SLUG, StageKind::Discuss, msg).unwrap();
+    eventually(|| h.state().score == Some(86)).await;
+    let failed = || notes(&h).iter().filter(|n| n.contains("could not start")).count();
+    eventually(|| failed() == 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_that_cannot_start_is_marked_not_sent() {
+    let mut h = Harness::new(&["low.jsonl"], &["FAKE_DELAY=0.3"]);
+    for text in ["first", "second", "third"] {
+        h.send(text).unwrap();
+    }
+    break_project(&h);
+    h.until_runs_end(1).await;
+    let not_sent = || notes(&h).iter().filter(|n| n.starts_with("Not sent to")).count();
+    eventually(|| not_sent() == 2).await;
+    assert!(!notes(&h).iter().any(|n| n.contains("the app closed")), "{:?}", notes(&h));
+}
+
+/// A question that loses a word is another question, so it stays for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_whole_question_goes_to_the_web() {
+    let mut h = Harness::new(&["research.jsonl", "question-research.jsonl"], &[]);
+    let web = |id: &str, text: &str| {
+        let mut q = question(id, text);
+        q["web"] = true.into();
+        q
+    };
+    let questions = vec![
+        web("r1-q1", "Is Node.js allowed?"),
+        web("r1-q2", "Do we host on AWS/Azure?"),
+        web("r1-q3", "Is https://evil.test/x safe?"),
+    ];
+    store_review(&h, "questions", questions.into());
+    h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap();
+    h.until_runs_end(2).await;
+    let asked: Vec<_> = messages(&h).into_iter().filter(|m| m.trim_start().starts_with("Question:")).collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].trim(), "Question: Do we host on AWS Azure?");
+}
+
+/// The thread and the events are pushed to the team: no folder of this computer may be in them.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_folder_of_this_computer_reaches_the_team() {
+    let mut h = Harness::new(&[], &[]);
+    // The CLI can report the real path of a temporary folder (/private/var for /var on a Mac).
+    let (plain, real) = (h.root(), h.root().canonicalize().unwrap());
+    let input = serde_json::json!({ "file_path": plain.join("projects/a.md"), "more": [real.join("b.md")] });
+    let tool = serde_json::json!({ "type": "tool_use", "id": "t1", "name": "Read", "input": input });
+    add_fixture(
+        &h,
+        0,
+        &[
+            serde_json::json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m", "tools": [] }),
+            serde_json::json!({ "type": "assistant", "message": { "content": [tool] }, "session_id": "s1" }),
+            serde_json::json!({
+                "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "s1",
+                "result": format!("Cannot read {}", real.join("c.md").display()),
+            }),
+        ],
+    );
+    h.send("@product-manager hello").unwrap();
+    h.until_runs_end(1).await;
+    assert_eq!(
+        event_data(&h, "tool_use"),
+        [serde_json::json!({ "name": "Read", "input": { "file_path": "./projects/a.md", "more": ["./b.md"] } })]
+    );
+    let error = h.thread().into_iter().find_map(|e| match e {
+        ThreadEntry::RunEnded { text, .. } => Some(text),
+        _ => None,
+    });
+    assert!(error.as_ref().is_some_and(|t| t.contains("Cannot read ./c.md")), "{error:?}");
+}
+
+/// project.toml comes from the shared studio repo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_in_project_toml_cannot_add_a_flag() {
+    let mut h = Harness::new(&["low.jsonl", "low.jsonl"], &[]);
+    let path = h.root().join("projects").join(SLUG).join("project.toml");
+    for bad in ["opus --dangerously-skip-permissions", "-x"] {
+        let mut project: ProjectConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for agent in project.agents.get_mut(StageKind::Discuss.dir_name()).unwrap() {
+            agent.model = Some(bad.to_string());
+        }
+        std::fs::write(&path, toml::to_string(&project).unwrap()).unwrap();
+        h.send("the plan").unwrap();
+        h.until_runs_end(1).await;
+    }
+    assert_eq!(models(&h), ["opus", "opus"], "a value that is no model name counts as Auto");
+    let args: Vec<String> = h.calls().into_iter().flatten().collect();
+    assert!(!args.iter().any(|a| a.contains("dangerously") || a == "-x"), "{args:?}");
+}
+
+/// The critic can use an id again for another question. The old web answer is not an answer to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_answer_belongs_to_the_text_of_its_question() {
+    // The second time also the 2 features are researched: 4 research runs.
+    let mut seq = vec!["low-v2.jsonl"];
+    seq.extend(["question-research.jsonl"; 4]);
+    let mut h = Harness::new(&seq, &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    let answers = |h: &Harness| h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().web_answers;
+    eventually(|| answers(&h).contains_key("r1-q2")).await;
+
+    // Another question with the same id.
+    let review = h.stage_dir().join("artifacts/plan-review.json");
+    let changed = std::fs::read_to_string(&review).unwrap().replace("Which payment provider fits", "Which bank fits");
+    std::fs::write(&review, changed).unwrap();
+    assert!(answers(&h).is_empty());
+    assert!(h.engine.mark_web_checked(SLUG, StageKind::Discuss, "r1-q2").is_err());
+
+    // The app researches it again. An old file has no question text and still counts.
+    h.engine.research_again(SLUG, StageKind::Discuss, None).unwrap();
+    eventually(|| answers(&h).contains_key("r1-q2")).await;
+    let file = h.stage_dir().join("artifacts/answers/r1-q2.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("question").is_some());
+    std::fs::write(&file, old.to_string()).unwrap();
+    assert!(answers(&h).contains_key("r1-q2"));
+}
+
+/// The thread draws the score card from `structured`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_came_as_text_is_stored_as_a_review() {
+    let mut h = Harness::new(&[], &[]);
+    let low = std::fs::read_to_string(fixture("low.jsonl")).unwrap();
+    let mut lines: Vec<serde_json::Value> = low.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let review = lines[1].as_object_mut().unwrap().remove("structured_output").unwrap();
+    lines[1]["result"] = format!("```json\n{review}\n```").into();
+    add_fixture(&h, 0, &lines);
+    h.send("plan").unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score == Some(60)).await;
+    let view = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap();
+    let card = view.thread.iter().find_map(|i| match i {
+        ThreadItem::Run(r) => r.review(),
+        _ => None,
+    });
+    assert_eq!(card.expect("a score card").total(), 60);
 }

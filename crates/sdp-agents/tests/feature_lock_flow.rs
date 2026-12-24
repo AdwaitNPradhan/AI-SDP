@@ -55,7 +55,7 @@ async fn pass_starts_feature_list_and_gate_passes() {
     let call = h.calls().pop().unwrap();
     let arg = |name: &str| call[call.iter().position(|a| a == name).unwrap() + 1].clone();
     assert!(arg("--json-schema").contains("effort_hours"));
-    assert_eq!(arg("--model"), "opus", "a gate run is Deep");
+    assert!(call.contains(&"--model=opus".to_string()), "a gate run is Deep");
     assert!(!call.join(" ").contains("Web"));
     assert!(h.cwds().pop().unwrap().ends_with("02-feature-lock"));
     let asked = messages(&h).pop().unwrap();

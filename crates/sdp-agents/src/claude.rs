@@ -53,10 +53,10 @@ impl Backend for ClaudeBackend {
             // Never --bare: it turns off OAuth, and so subscription login.
             .args(["--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#])
             .args(["--strict-mcp-config", "--disable-slash-commands"]);
+        // One token per flag, so a model name or an id can never be read as another flag.
         if let Some(model) = &spec.model {
-            cmd.args(["--model", model]);
+            cmd.arg(format!("--model={model}"));
         }
-        // One token per flag, so an id can never be read as another flag.
         cmd.arg(match &spec.session {
             SessionMode::New(id) => format!("--session-id={id}"),
             SessionMode::Resume(id) | SessionMode::Fork { from: id } => format!("--resume={id}"),
@@ -422,7 +422,7 @@ mod tests {
         let a = args(&spec(d.path(), ToolPolicy::ReadOnly, SessionMode::New(U1.into()), None));
         assert_eq!(&a[..4], ["-p", "--output-format", "stream-json", "--verbose"]);
         assert!(a.contains(&format!("--session-id={U1}")));
-        assert!(pair(&a, "--model", "opus"));
+        assert!(a.contains(&"--model=opus".to_string()));
         assert!(a.iter().any(|x| x == "--include-partial-messages"));
         assert!(!a.iter().any(|x| x == "--json-schema" || x.starts_with("--resume")));
         for banned in ["--dangerously-skip-permissions", "--bare", "--yolo", "Bash", "Write", "Edit", "WebFetch"] {

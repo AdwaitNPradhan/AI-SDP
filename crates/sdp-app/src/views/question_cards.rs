@@ -486,7 +486,7 @@ mod tests {
     }
 
     fn web(answer: &str) -> WebAnswer {
-        WebAnswer { answer: answer.into(), options: vec![], sources: vec![] }
+        WebAnswer { answer: answer.into(), ..Default::default() }
     }
 
     fn three() -> (Vec<Question>, BTreeMap<String, WebAnswer>) {
