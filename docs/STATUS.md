@@ -1,10 +1,10 @@
 # AI-SDP: Status
 
-Last update: 2026-12-25 02:04
+Last update: 2026-12-25 02:07
 
 **The work is not finished.** On `main`: milestones 1 and 2, and since 16:11 the first part of the app shell (Home, the Back button, first run, limits for agent runs). The Settings page, the office view with real data, "You" in the office, and the notifications followed on 25 December. Not on `main`: Agents page, command palette, and the stages from Prototype on.
 
-| Part | State at 02:04 |
+| Part | State at 02:07 |
 |---|---|
 | Milestone 2 | **Complete, on `main`: all 23 tasks and the fixes of 4 reviews.** Feature Lock starts its list by itself after Pass; the editable feature table with versions; XP, levels, streak and 8 achievements; the viewer for reports.  No review found a critical fault, and every important fault is fixed. What nobody tried yet is in section 6. |
 | App shell | **Part 1 is on `main`:** Home (what needs you, what works, what happened), the Back button on every page, menus and shortcuts, first run with setup checks, a safe settings file, time and money limits for agent runs, the app icon and the script that makes the `.app`. 844 tests pass. A full review by the strongest model found no critical fault, and nothing that blocks. **The Settings page is on `main` since 00:29** (studio folder and team remote, agents and models, cost and limits, look, shortcuts, about). A strong review found 3 faults and a second look found 1 more; all are fixed, each with a test. Not looked at on a screen after the fixes: the question before Remove, the start card with a bad agents folder, a small window, the Tab order, a real remote. **Notifications are on `main` since 01:44:** toasts, macOS notes, mute, the Dock number, a daily cost warning. The real macOS question and the notes were never seen on a screen. **Not built:** agent tuning, Agents page, command palette. Until then, Agents says in plain words that it is not in this build, and what works today. The empty stages from Prototype on say it too. |
@@ -17,9 +17,9 @@ Last update: 2026-12-25 02:04
 
 | Builder | Branch, last commit | Next step |
 |---|---|---|
-| Build stages | `build-a7` (`8a64dfc`), `build-a7fix`, `build-b4` (the branch `build-stages-4332e8` stopped at `b7ea9dc`: its session hangs since 00:23, see 25 December 01:15) | Phase A (records, gates, checks) is built, and its corrections are done; its 5 last points are done on `build-a7fix` (`e9243e6`). B2 (safety rules of the agent runs) is in work on `build-a7`, B4 (safe git layer) on `build-b4`. Then the sandbox exits test (needs an open screen), B3, B5 to B9 |
+| Build stages | `build-a7` (`3b1c4a8`), `build-a7fix` (`e9243e6`), `build-b4` (`175da6f`), `build-b5` | Phase A (records, gates, checks): done with all corrections. B4 (safe git layer): built, in review. B2 (safety rules of the agent runs) is in work on `build-a7`, B5 (prompts and messages) on `build-b5`. Then B3 (the sandbox proof on each Mac, now also for `launchctl` and `open`), B6 to B9. The briefs of phase C (setup card, task table, board) get written. The first session of this part works again and waits for the owner |
 | Ship & Care | design in `docs/superpowers/specs/2026-12-25-milestone-4-design.md` | The design is written, checked by a second reader (14 points) and corrected. 4 questions for the owner are in its section 14. Next: the plan, when phase B of the build stages shows the real engine code |
-| App shell | `app-shell-design-8caf6c`, `db8c62c` | The agent catalog in the engine, then the Agents page, agent tuning, command palette |
+| App shell | `app-shell-design-8caf6c`, `6bbd096` | Agents page: first version built; the form for a new or changed agent has no full test run yet. Paused to save the battery. Then agent tuning, command palette |
 | Release safety | `build-ui`, on `main` | Done: a clear text when macOS refuses the studio folder. The view of code changes with notes (task C5) is on `main` too, but no page opens it before task C4. Next: the parts of phase C that need no engine code |
 | Governor | `gov-main` = `main` | Review and land each finished part; then the release app, README and the final UI review |
 
@@ -96,6 +96,7 @@ Last update: 2026-12-25 02:04
 | 25 Dec, 01:45 | Notifications and "You" landed on `main` (`7022609`), 823 tests. |
 | 25 Dec, 01:55 | Phase A of the build stages: all points of 2 reviews corrected (796 tests on its branch, run by the helper). A security check and the last review found 3 more gaps in the rule for test commands; the fixes are in work. |
 | 25 Dec, 02:04 | A refused studio folder now gives a clear text and 2 buttons, on `main` with the view of code changes. 844 tests. Not tried with a real refusal by macOS. |
+| 25 Dec, 02:07 | Sandbox exits test: `open` and local sockets are blocked. `launchctl` answers, and it is not proven that it starts no job, so the app must prove it on each Mac before the first code run. The Mac is at 17% battery with no charger: at 15% the heavy builds stop. |
 
 Sessions that work now:
 

@@ -25,6 +25,16 @@ The app saves its settings in `~/Library/Application Support/AI-SDP`. To try the
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$(mktemp -d)" cargo run -p sdp-app
 ```
 
+### When macOS asks for a folder
+
+The app keeps all projects in 1 folder, the studio folder. When this folder is in Desktop, Documents or Downloads, macOS asks 1 time if AI-SDP can use that place. Click **Allow**. With **Don't Allow**, the app cannot read your projects. The files stay safe, and the app tells you what to do:
+
+1. Open **System Settings → Privacy & Security → Files and Folders**.
+2. Turn on the folder for AI-SDP.
+3. Start AI-SDP again.
+
+A studio folder in another place, for example `~/SDP-studio`, does not cause this question.
+
 `cargo run` shows no macOS notifications and no app icon. Make the app bundle for those.
 
 ## Test
@@ -41,7 +51,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The tests use temp folders and a fake CLI. 4 tests call the real Claude CLI and use your allowance. They run only when you ask for them:
+The tests use temp folders and a fake CLI. 5 tests call the real Claude CLI and use your allowance. They run only when you ask for them:
 
 ```bash
 SDP_LIVE=1 cargo test -p sdp-agents --test live -- --ignored --nocapture
