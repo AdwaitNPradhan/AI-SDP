@@ -146,6 +146,13 @@ struct RunInfo {
 /// What the CLI prints when `--resume` names a conversation it does not have.
 const LOST_SESSION: &str = "No conversation found";
 
+/// The message of a new score that no message of the person asked for.
+const RESCORE: &str = "Score the plan again. Read the latest answers and files in inputs/.";
+
+/// How long the app waits for its runs when it closes. A CLI that ignores the stop signal is
+/// killed after 2 seconds.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
 /// A resumed run that failed because the CLI no longer has that conversation.
 fn lost_session(info: &RunInfo, status: RunStatus, text: &str) -> bool {
     matches!(info.session, SessionMode::Resume(_)) && status == RunStatus::Failed && text.contains(LOST_SESSION)
@@ -156,6 +163,13 @@ struct LiveRun {
     /// The CLI process has started. Before that, the run waits for a free place.
     spawned: bool,
     canceller: RunCanceller,
+}
+
+/// What a retry needs to know about an ended run.
+struct RunToRetry {
+    agent: String,
+    purpose: RunPurpose,
+    asked: Option<String>,
 }
 
 struct Queued {
@@ -186,6 +200,8 @@ struct Inner {
     limit: Option<LimitStatus>,
     /// Runs that wait for the limit to reset, in start order. They live in memory only.
     held: VecDeque<Held>,
+    /// The app closes: live runs end as interrupted, and no run starts.
+    closing: bool,
 }
 
 pub struct Engine {
@@ -316,8 +332,8 @@ impl Engine {
         if stage != StageKind::Discuss {
             return Err(EngineError::NotAllowed(format!("{} has no score.", stage.label())));
         }
-        let text = "Score the plan again. Read the latest answers and files in inputs/.".to_string();
-        self.send(project, stage, PersonMessage { text, attachments: vec![], model: None }, false)
+        let msg = PersonMessage { text: RESCORE.to_string(), attachments: vec![], model: None };
+        self.send(project, stage, msg, false)
     }
 
     pub fn send_message(
@@ -477,6 +493,75 @@ impl Engine {
                 self.notice(format!("Could not start the waiting run of {agent}: {e}"));
             }
         }
+    }
+
+    /// Starts an ended run again: the same purpose, with the same input. A run of the person's
+    /// message sends that message again, in the same conversation.
+    pub fn retry_run(self: &Arc<Self>, run_id: &str) -> Result<(), EngineError> {
+        let _io = lock(&self.io);
+        let not_found = || EngineError::NotAllowed("This run is not in the studio repo.".into());
+        let (project, stage, run) = self.find_run(run_id)?.ok_or_else(not_found)?;
+        if self.studio.read_stage(&project, stage)?.status == StageStatus::Locked {
+            return Err(EngineError::NotAllowed(format!("{} is locked. Reopen it to start runs.", stage.label())));
+        }
+        let from_person = matches!(run.purpose, RunPurpose::Score | RunPurpose::Chat);
+        let busy = from_person && self.agent_busy(&project, stage, &run.agent);
+        if busy || self.purpose_live(&project, stage, &run.purpose) {
+            return Err(EngineError::NotAllowed(format!("{} is still working. Try again after that.", run.agent)));
+        }
+        match run.purpose {
+            RunPurpose::Research { .. } | RunPurpose::QuestionResearch { .. } => {
+                discuss::retry_research(self, &project, stage, run.purpose)
+            }
+            RunPurpose::Score => {
+                let text = run.asked.unwrap_or_else(|| RESCORE.to_string());
+                self.start_person_run(&project, stage, &run.agent, text, None)
+            }
+            RunPurpose::Chat => {
+                let old = || EngineError::NotAllowed("This run has no saved message. Send the message again.".into());
+                self.start_person_run(&project, stage, &run.agent, run.asked.ok_or_else(old)?, None)
+            }
+            RunPurpose::FeatureList | RunPurpose::ChatBrief => {
+                Err(EngineError::NotAllowed("This run cannot start again on its own.".into()))
+            }
+        }
+    }
+
+    /// Looks for a run in every thread. A run id is unique in the studio.
+    fn find_run(&self, run_id: &str) -> Result<Option<(String, StageKind, RunToRetry)>, EngineError> {
+        for project in self.studio.list_projects()? {
+            for stage in StageKind::ALL {
+                // The last message to each agent: a second try after a bad reply has none of its own.
+                let mut last_asked = HashMap::new();
+                for entry in self.studio.read_thread(&project.slug, stage)? {
+                    let ThreadEntry::RunStarted { run_id: id, agent, purpose, asked, .. } = entry else { continue };
+                    if asked.is_some() {
+                        last_asked.insert(agent.clone(), asked);
+                    }
+                    if id == run_id {
+                        let asked = last_asked.remove(&agent).flatten();
+                        return Ok(Some((project.slug, stage, RunToRetry { agent, purpose, asked })));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The app closes. Stops every live run and waits until each one is recorded as interrupted;
+    /// the thread then offers to start it again. Call it off the async runtime.
+    pub fn cancel_all(&self) {
+        {
+            let mut inner = lock(&self.inner);
+            inner.closing = true;
+            inner.live.values().for_each(|r| r.canceller.cancel());
+        }
+        let until = Instant::now() + CLOSE_WAIT;
+        while !lock(&self.inner).live.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The last run left the list before its record was written; the record holds this lock.
+        drop(lock(&self.io));
     }
 
     pub fn cancel_run(&self, run_id: &str) {
@@ -696,6 +781,13 @@ impl Engine {
 
     // ---- runs ----
 
+    /// A run with this purpose is live, or it waits for the usage limit.
+    fn purpose_live(&self, project: &str, stage: StageKind, purpose: &RunPurpose) -> bool {
+        let inner = lock(&self.inner);
+        let same = |i: &RunInfo| i.project == project && i.stage == stage && i.purpose == *purpose;
+        inner.live.values().any(|r| same(&r.info)) || inner.held.iter().any(|h| same(&h.info))
+    }
+
     /// An agent with a run that is live, or that waits for the usage limit, takes no second run.
     fn agent_busy(&self, project: &str, stage: StageKind, agent: &str) -> bool {
         let inner = lock(&self.inner);
@@ -752,6 +844,9 @@ impl Engine {
         policy: ToolPolicy,
         cwd: Option<PathBuf>,
     ) -> Result<(), EngineError> {
+        if lock(&self.inner).closing {
+            return Ok(());
+        }
         if let Some(at) = self.limit_reset() {
             return self.hold_run(Held { info, message, policy, cwd }, at);
         }
@@ -793,6 +888,7 @@ impl Engine {
             level: Some(info.level),
             model: Some(info.model.clone()),
             chat: None,
+            asked: info.person.as_ref().map(|(text, _)| text.clone()),
         };
         self.append(&info.project, info.stage, started)?;
         let data = json!({ "agent": info.agent, "purpose": info.purpose });
@@ -859,15 +955,25 @@ impl Engine {
 
     fn finish_run(self: &Arc<Self>, info: RunInfo, last: Option<AgentEvent>, facts: RunFacts) {
         let _io = lock(&self.io);
-        lock(&self.inner).live.remove(&info.run_id);
+        let closing = {
+            let mut inner = lock(&self.inner);
+            inner.live.remove(&info.run_id);
+            inner.closing
+        };
         let (status, text, structured) = match last {
             Some(AgentEvent::Done { result, structured }) => (RunStatus::Done, result, structured),
+            Some(AgentEvent::Error(e)) if e == "cancelled" && closing => {
+                (RunStatus::Interrupted, "The app closed during this run.".to_string(), None)
+            }
             Some(AgentEvent::Error(e)) if e == "cancelled" => (RunStatus::Cancelled, e, None),
             Some(AgentEvent::Error(e)) => (RunStatus::Failed, e, None),
             _ => (RunStatus::Failed, "The run ended without a result.".to_string(), None),
         };
         if let Err(e) = self.finish_inner(&info, status, &text, structured, facts) {
             self.notice(format!("Could not finish run {} of {}: {e}", info.run_id, info.agent));
+        }
+        if closing {
+            return; // The next commit of the project holds this run.
         }
         let word = match status {
             RunStatus::Done => "done",

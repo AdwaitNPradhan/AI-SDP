@@ -97,29 +97,67 @@ pub(super) fn after_score(
     if review.total() >= cfg.score_bar {
         for f in &review.features {
             let done = engine.studio.read_artifact(project, stage, &research_file(&f.name))?.is_some();
-            if done || research_live(engine, project, &f.name) {
+            let purpose = RunPurpose::Research { feature: f.name.clone() };
+            if done || engine.purpose_live(project, stage, &purpose) {
                 continue;
             }
-            let purpose = RunPurpose::Research { feature: f.name.clone() };
-            let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
-            let run = RunInfo {
-                run_id: new_run_id(),
-                project: project.to_string(),
-                stage,
-                agent: RESEARCHER.to_string(),
-                purpose,
-                session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
-                level,
-                model,
-                retry: false,
-                person: None,
-            };
-            // Search only, as for question research: a line in the plan must not make a run fetch a page.
-            engine.start_run(run, research_message(f, &review.summary), ToolPolicy::WebSearch, None)?;
+            start_research(engine, project, stage, purpose, research_message(f, &review.summary))?;
         }
     }
     start_question_research(engine, project, stage, &review)?;
     update_gate(engine, project, stage, Some(&review))
+}
+
+/// Starts 1 research run. It can search only: a line in the plan must not make a run fetch a page.
+fn start_research(
+    engine: &Arc<Engine>,
+    project: &str,
+    stage: StageKind,
+    purpose: RunPurpose,
+    message: String,
+) -> Result<(), EngineError> {
+    let cfg = engine.studio.read_project(project)?;
+    let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
+    let run = RunInfo {
+        run_id: new_run_id(),
+        project: project.to_string(),
+        stage,
+        agent: RESEARCHER.to_string(),
+        purpose,
+        session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
+        level,
+        model,
+        retry: false,
+        person: None,
+    };
+    engine.start_run(run, message, ToolPolicy::WebSearch, None)
+}
+
+/// Starts a research run again, with the feature or the question as the latest review has it.
+pub(super) fn retry_research(
+    engine: &Arc<Engine>,
+    project: &str,
+    stage: StageKind,
+    purpose: RunPurpose,
+) -> Result<(), EngineError> {
+    let review = read_review(engine, project, stage)?;
+    let message = review.as_ref().and_then(|r| match &purpose {
+        RunPurpose::Research { feature } => {
+            r.features.iter().find(|f| f.name == *feature).map(|f| research_message(f, &r.summary))
+        }
+        RunPurpose::QuestionResearch { question_id } => {
+            r.questions.iter().find(|q| q.id == *question_id).and_then(question_message)
+        }
+        _ => None,
+    });
+    let gone = || EngineError::NotAllowed("The latest plan review does not need this research any more.".into());
+    start_research(engine, project, stage, purpose, message.ok_or_else(gone)?)
+}
+
+/// Only the question: the plan and the inputs never go to an agent with web access.
+fn question_message(q: &sdp_core::Question) -> Option<String> {
+    let question = sdp_core::clean_question(&q.text);
+    (!question.is_empty()).then(|| format!("Question: {question}"))
 }
 
 /// Question research runs that 1 score may start.
@@ -138,34 +176,18 @@ fn start_question_research(
     review: &PlanReview,
 ) -> Result<(), EngineError> {
     let answered = answered(engine, project, stage)?;
-    let cfg = engine.studio.read_project(project)?;
     let mut started = 0;
     for q in review.questions.iter().filter(|q| q.web && !answered.contains(&q.id)) {
         if started == QUESTION_RESEARCH_CAP {
             break;
         }
-        let question = sdp_core::clean_question(&q.text);
         let found = engine.studio.read_artifact(project, stage, &web_answer_file(&q.id))?.is_some();
-        if question.is_empty() || found || question_research_live(engine, project, &q.id) {
+        let purpose = RunPurpose::QuestionResearch { question_id: q.id.clone() };
+        let Some(message) = question_message(q) else { continue };
+        if found || engine.purpose_live(project, stage, &purpose) {
             continue;
         }
-        let purpose = RunPurpose::QuestionResearch { question_id: q.id.clone() };
-        let (level, model) = engine.model_for(&cfg, stage, RESEARCHER, &purpose, None);
-        let run = RunInfo {
-            run_id: new_run_id(),
-            project: project.to_string(),
-            stage,
-            agent: RESEARCHER.to_string(),
-            purpose,
-            session: SessionMode::New(uuid::Uuid::new_v4().to_string()),
-            level,
-            model,
-            retry: false,
-            person: None,
-        };
-        // Only the question, and search only: the plan and the inputs never go to an agent with web
-        // access, and this run cannot fetch a page (see ToolPolicy::WebSearch).
-        engine.start_run(run, format!("Question: {question}"), ToolPolicy::WebSearch, None)?;
+        start_research(engine, project, stage, purpose, message)?;
         started += 1;
     }
     Ok(())
@@ -229,13 +251,6 @@ pub(super) fn web_answers(
         }
     }
     Ok(out)
-}
-
-fn question_research_live(engine: &Engine, project: &str, question_id: &str) -> bool {
-    super::lock(&engine.inner).live.values().any(|r| {
-        r.info.project == project
-            && matches!(&r.info.purpose, RunPurpose::QuestionResearch { question_id: q } if q == question_id)
-    })
 }
 
 pub(super) const ANSWERS_MD: &str = "answers.md";
@@ -345,12 +360,6 @@ fn research_message(f: &FeatureBrief, plan_summary: &str) -> String {
 /// Text from an agent, cut short and without control characters, before it goes into a message.
 fn clip(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
-}
-
-fn research_live(engine: &Engine, project: &str, feature: &str) -> bool {
-    super::lock(&engine.inner).live.values().any(|r| {
-        r.info.project == project && matches!(&r.info.purpose, RunPurpose::Research { feature: f } if f == feature)
-    })
 }
 
 /// The stored review. A file that does not parse or validate counts as no review: the studio repo is

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use sdp_agents::{Engine, EngineConfig, EngineError, EngineUpdate, PersonMessage};
 use sdp_core::{
-    Level, LimitState, ModelChoice, ProjectConfig, RunDot, RunPurpose, StageKind, StageStatus, StepAction, ThreadEntry,
-    Track,
+    Level, LimitState, ModelChoice, ProjectConfig, RunDot, RunPurpose, RunStatus, StageKind, StageStatus, StepAction,
+    ThreadEntry, Track,
 };
 use sdp_core::{Refusal, ThreadItem, research_file};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -306,6 +306,91 @@ async fn a_run_cut_by_quit_is_a_retry_step() {
     std::fs::write(h.stage_dir().join("thread.jsonl"), format!("{}\n", serde_json::to_string(&cut).unwrap())).unwrap();
     let next = h.restart().summary(SLUG).unwrap().next;
     assert_eq!(next.iter().map(|s| &s.action).collect::<Vec<_>>(), [&StepAction::RetryRun("r-cut".into())]);
+}
+
+/// What each run read, in start order.
+fn messages(h: &Harness) -> Vec<String> {
+    h.stdin().split("\n---\n").filter(|m| !m.is_empty()).map(Into::into).collect()
+}
+
+/// The ids of the runs that ended with `status`, in order.
+fn ended(h: &Harness, status: RunStatus) -> Vec<String> {
+    let of = |e: ThreadEntry| match e {
+        ThreadEntry::RunEnded { run_id, status: s, .. } if s == status => Some(run_id),
+        _ => None,
+    };
+    h.thread().into_iter().filter_map(of).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_research_retries_alone() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "error.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(3).await;
+    let failed = ended(&h, RunStatus::Failed);
+    assert_eq!(failed.len(), 1);
+    let steps = h.engine.next_steps(SLUG, StageKind::Discuss).unwrap();
+    assert!(steps.iter().any(|s| s.action == StepAction::RetryRun(failed[0].clone())), "{steps:?}");
+
+    h.engine.retry_run(&failed[0]).unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().status == StageStatus::GatePassed).await;
+    let runs = started(&h.thread());
+    assert_eq!(runs.len(), 4, "1 new run");
+    assert!(runs[..3].contains(&runs[3]), "the same research again: {runs:?}");
+    assert_eq!(score_runs(&h), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_sends_the_same_message_again() {
+    let mut h = Harness::new(&["error.jsonl", "low.jsonl", "error.jsonl", "text.jsonl"], &[]);
+    h.send("The plan is a CRM.").unwrap();
+    h.until_runs_end(1).await;
+    let score = ended(&h, RunStatus::Failed).pop().unwrap();
+    h.engine.retry_run(&score).unwrap();
+    h.until_runs_end(1).await;
+    eventually(|| h.state().score == Some(60)).await;
+    assert!(messages(&h)[1].starts_with("The plan is a CRM."));
+
+    h.send("@product-manager is the scope clear?").unwrap();
+    h.until_runs_end(1).await;
+    let chat = ended(&h, RunStatus::Failed).pop().unwrap();
+    h.engine.retry_run(&chat).unwrap();
+    h.until_runs_end(1).await;
+    let sent = messages(&h);
+    assert!(sent[2].contains("is the scope clear?") && sent[2] == sent[3], "{sent:?}");
+    let people = h.thread().iter().filter(|e| matches!(e, ThreadEntry::Person { .. })).count();
+    assert_eq!(people, 2, "a retry writes no new message of the person");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_is_refused_while_the_run_is_live_or_the_stage_is_locked() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &["FAKE_DELAY=0.1"]);
+    h.send("plan").unwrap();
+    let id = h.engine.summary(SLUG).unwrap().runs[0].run_id.clone();
+    assert!(h.engine.retry_run(&id).unwrap_err().to_string().contains("still working"));
+    assert!(h.engine.retry_run("no-such-run").is_err());
+    h.until_runs_end(3).await;
+    eventually(|| h.state().status == StageStatus::GatePassed).await;
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+    assert!(h.engine.retry_run(&id).unwrap_err().to_string().contains("locked"));
+}
+
+/// The app closes: each live run is stopped and ends as interrupted, and nothing new starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_all_ends_live_runs() {
+    let h = Harness::new(&["low.jsonl", "text.jsonl", "text.jsonl"], &["FAKE_DELAY=5"]);
+    h.send("plan").unwrap();
+    h.send("@product-manager is the scope clear?").unwrap();
+    h.send("a second message waits").unwrap();
+    eventually(|| h.calls().len() == 2).await;
+    h.engine.cancel_all();
+    // No waiting here: the app exits right after the call.
+    assert_eq!(ended(&h, RunStatus::Interrupted).len(), 2);
+    assert_eq!(started(&h.thread()).len(), 2, "the waiting message does not start");
+    assert!(h.engine.summary(SLUG).unwrap().runs.is_empty());
+    let next = h.restart().summary(SLUG).unwrap().next;
+    assert!(next.iter().any(|s| matches!(s.action, StepAction::RetryRun(_))), "{next:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

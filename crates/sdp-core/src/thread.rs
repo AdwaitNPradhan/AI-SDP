@@ -72,6 +72,9 @@ pub enum ThreadEntry {
         /// The chat that started the run. None: the main chat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
+        /// The person's message that the run answers, so that a retry can send it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
     },
     RunEnded {
         ts: DateTime<Utc>,
@@ -103,7 +106,7 @@ impl ThreadEntry {
     /// A run start with no level, model or chat recorded.
     pub fn run_started(ts: DateTime<Utc>, run_id: &str, agent: &str, purpose: RunPurpose) -> ThreadEntry {
         let (run_id, agent) = (run_id.to_string(), agent.to_string());
-        ThreadEntry::RunStarted { ts, run_id, agent, purpose, level: None, model: None, chat: None }
+        ThreadEntry::RunStarted { ts, run_id, agent, purpose, level: None, model: None, chat: None, asked: None }
     }
 
     /// A run end with no model or usage recorded.

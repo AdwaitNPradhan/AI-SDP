@@ -119,6 +119,7 @@ fn seed_review(stage: &std::path::Path) -> String {
             level: Some(sdp_core::Level::Deep),
             model: Some("opus".into()),
             chat: None,
+            asked: None,
         },
         ThreadEntry::RunEnded {
             ts,
