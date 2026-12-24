@@ -736,6 +736,17 @@ impl Engine {
         Ok(out)
     }
 
+    /// XP, streak and badges over the events of all projects. It reads every event file, so call it
+    /// away from the UI thread.
+    pub fn progress(&self) -> Result<sdp_core::game::Progress, EngineError> {
+        let mut projects = vec![];
+        for config in self.studio.list_projects()? {
+            let events = sdp_core::read_events(&self.studio.project_dir(&config.slug))?;
+            projects.push((config.slug, events));
+        }
+        Ok(sdp_core::game::progress(projects, chrono::Local::now().fixed_offset()))
+    }
+
     /// Reads what the app rules (`sdp_core::flow`) need for one project.
     pub(crate) fn flow_data(&self, project: &str) -> Result<FlowData, EngineError> {
         let cfg = self.studio.read_project(project)?;
@@ -876,9 +887,19 @@ impl Engine {
         }
         let action = StageAction::Lock { by: self.author.clone(), at: Utc::now(), input_hashes };
         let after = apply(&before, action, &NO_CTX)?;
+        let mut data = json!({ "version": after.version });
+        if stage == StageKind::Discuss {
+            // The badges read these facts from the event alone.
+            let flow = self.flow_data(project)?;
+            let questions: Vec<&str> = flow.review.iter().flat_map(|r| &r.questions).map(|q| q.id.as_str()).collect();
+            let known = |id: &&String| questions.contains(&id.as_str()) || flow.answered.contains(*id);
+            data["score"] = json!(after.score);
+            data["open_questions"] = json!(questions.iter().filter(|id| !flow.answered.contains(**id)).count());
+            data["web_answers"] = json!(flow.web_answers.keys().filter(known).collect::<Vec<_>>());
+        }
         self.set_stage(project, stage, &after)?;
         self.note(project, stage, None, sdp_core::locked_note(&self.author, after.version))?;
-        self.event(project, stage, None, EventKind::StageLocked, json!({ "version": after.version }));
+        self.event(project, stage, None, EventKind::StageLocked, data);
         self.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "end" }));
         let message = format!("Lock {} v{} ({project})", stage.dir_name(), after.version);
         self.commit(&Path::new("projects").join(project), &message);
@@ -1206,10 +1227,11 @@ impl Engine {
             model: facts.model,
             usage: facts.usage,
         };
-        self.append(&info.project, info.stage, info.chat.as_deref(), ended)?;
+        // First the event: who hears the news below may read the events.
         let kind = if status == RunStatus::Done { EventKind::RunDone } else { EventKind::RunFailed };
-        let data = json!({ "agent": info.agent, "status": status });
+        let data = json!({ "agent": info.agent, "status": status, "purpose": info.purpose });
         self.event(&info.project, info.stage, Some(&info.run_id), kind, data);
+        self.append(&info.project, info.stage, info.chat.as_deref(), ended)?;
 
         // A new session that never finished may not exist in the CLI; start fresh next time.
         if let SessionMode::New(id) = &info.session

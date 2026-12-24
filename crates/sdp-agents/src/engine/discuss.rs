@@ -326,6 +326,11 @@ pub(super) fn save_answers(
     let web_checked = answers.iter().filter(|a| a.from_web).count();
     let data = json!({ "round": round, "count": answers.len(), "web_checked": web_checked });
     engine.event(project, stage, None, EventKind::AnswersSubmitted, data);
+    // An answer on a web card is a check, also when the person wrote another text.
+    let web = web_answers(engine, project, stage)?;
+    for id in answers.iter().map(|a| &a.question_id).filter(|id| web.contains_key(*id)) {
+        engine.event(project, stage, None, EventKind::WebAnswerChecked, json!({ "question_id": id }));
+    }
 
     let done = sdp_core::answered_ids(&String::from_utf8_lossy(&md));
     let review = read_review(engine, project, stage)?;
@@ -443,7 +448,13 @@ pub(super) fn update_gate(
     let Ok(after) = apply(&before, action, &MachineCtx { feature_lock_locked: false }) else { return Ok(()) };
     engine.set_stage(project, stage, &after)?;
     if after.status == StageStatus::GatePassed && before.status != StageStatus::GatePassed {
-        engine.event(project, stage, None, EventKind::GatePassed, json!({ "score": after.score }));
+        engine.event(
+            project,
+            stage,
+            None,
+            EventKind::GatePassed,
+            json!({ "score": after.score, "version": after.version }),
+        );
         engine.event(project, stage, None, EventKind::WaitingOnPerson, json!({ "phase": "start" }));
     }
     Ok(())

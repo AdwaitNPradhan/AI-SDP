@@ -9,6 +9,7 @@ pub mod docx;
 pub mod estimate;
 pub mod events;
 pub mod flow;
+pub mod game;
 pub mod level;
 pub mod machine;
 pub mod project;

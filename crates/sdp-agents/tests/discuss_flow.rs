@@ -895,6 +895,54 @@ async fn lock_records_hashes_and_commits() {
     assert!(matches!(h.send("one more thing"), Err(EngineError::NotAllowed(_))));
 }
 
+/// The game layer reads only events, so the lock says what the badges need.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_hold_what_the_game_layer_needs() {
+    let mut h = Harness::new(&["schema-v2.jsonl", "research.jsonl", "research.jsonl"], &[]);
+    h.pass_gate().await;
+    let review = h.engine.stage_view(SLUG, StageKind::Discuss).unwrap().review.unwrap();
+    let id = review.questions[0].id.clone();
+    let answers = h.stage_dir().join("artifacts/answers");
+    std::fs::create_dir_all(&answers).unwrap();
+    let web = serde_json::json!({ "answer": "Stripe", "options": [], "sources": [{ "title": "Stripe", "url": "https://stripe.com" }] });
+    std::fs::write(answers.join(format!("{id}.json")), web.to_string()).unwrap();
+    // The critic dropped this question, so nobody can check its answer any more.
+    std::fs::write(answers.join("r0-q9.json"), web.to_string()).unwrap();
+    h.engine.lock(SLUG, StageKind::Discuss).unwrap();
+
+    let open = review.questions.len();
+    let expected =
+        serde_json::json!({ "version": 1, "score": review.total(), "open_questions": open, "web_answers": [id] });
+    assert_eq!(event_data(&h, "stage_locked"), [expected]);
+    assert_eq!(event_data(&h, "gate_passed"), [serde_json::json!({ "score": review.total(), "version": 1 })]);
+    let research = |d: &&serde_json::Value| d["purpose"]["research"].is_object();
+    assert_eq!(event_data(&h, "run_done").iter().filter(research).count(), 2);
+
+    let progress = h.engine.progress().unwrap();
+    let xp = u32::from(review.total()) + 2 * 25 + 50 + 100;
+    assert_eq!((progress.projects, progress.streak), (vec![(SLUG.to_string(), xp)], 1));
+    assert!(progress.badges.iter().any(|b| b.id == "first-lock" && b.earned.is_some()));
+}
+
+/// The person can also write another answer on a web card: that is a check too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_a_web_question_counts_as_checked() {
+    let mut h = Harness::new(&["low-v2.jsonl", "question-research.jsonl", "low-v2.jsonl"], &[]);
+    h.send("plan").unwrap();
+    h.until_runs_end(2).await;
+    eventually(|| answer_files(&h) == ["r1-q2.json"]).await;
+    eventually(|| h.engine.live_runs(SLUG, StageKind::Discuss) == 0).await;
+    let answer = |id: &str| sdp_core::Answer {
+        question_id: id.into(),
+        criterion: "goal".into(),
+        question: "Which?".into(),
+        text: "Another one".into(),
+        from_web: false,
+    };
+    h.engine.submit_answers(SLUG, StageKind::Discuss, vec![answer("r1-q1"), answer("r1-q2")]).unwrap();
+    assert_eq!(event_data(&h, "web_answer_checked"), [serde_json::json!({ "question_id": "r1-q2" })]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lock_refused_before_gate() {
     let h = Harness::new(&[], &[]);

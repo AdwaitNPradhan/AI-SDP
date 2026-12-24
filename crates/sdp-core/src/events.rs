@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::StageKind;
+use crate::{StageKind, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +80,27 @@ impl EventLog {
     }
 }
 
+/// Every event of a project, in the order of time. A line that cannot be read is skipped: a sync or
+/// a later version of the app wrote it. A symlink is never read.
+pub fn read_events(project_dir: &Path) -> Result<Vec<Event>, StoreError> {
+    let dir = project_dir.join("events");
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => {}
+        _ => return Ok(vec![]),
+    }
+    let mut events: Vec<Event> = vec![];
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+            let bytes = fs::read(&path)?;
+            events.extend(bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()));
+        }
+    }
+    events.sort_by_key(|e| e.ts);
+    Ok(events)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +140,24 @@ mod tests {
     fn kinds_serialize_snake_case() {
         assert_eq!(serde_json::to_value(EventKind::WaitingOnPerson).unwrap(), "waiting_on_person");
         assert_eq!(serde_json::to_value(EventKind::GatePassed).unwrap(), "gate_passed");
+    }
+
+    #[test]
+    fn read_events_sorts_and_skips_bad_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_events(dir.path()).unwrap(), vec![], "a new project has no folder yet");
+        let (mut a, b) = (ev(Some("r1"), EventKind::RunStarted), ev(None, EventKind::StageLocked));
+        a.ts = b.ts + chrono::Duration::seconds(5);
+        let log = EventLog::new(dir.path(), "s1");
+        log.append(&a).unwrap();
+        log.append(&b).unwrap();
+        let events = dir.path().join("events");
+        fs::write(events.join("half.jsonl"), b"{\"ts\": \"20\n\xff\xfe\n{\"kind\": \"from_a_later_version\"}\n")
+            .unwrap();
+        fs::write(events.join("notes.txt"), serde_json::to_string(&a).unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(events.join("r1.jsonl"), events.join("link.jsonl")).unwrap();
+        assert_eq!(read_events(dir.path()).unwrap(), vec![b, a]);
     }
 
     #[cfg(unix)]
